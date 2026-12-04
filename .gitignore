@@ -1,0 +1,20 @@
+# Desktop CMake build
+orbitsim/build/
+build/
+
+# Android generated build outputs, downloaded SDL2 & compiled assets
+android/.gradle/
+android/local.properties
+android/third_party/
+android/app/build/
+android/app/.cxx/
+android/app/src/main/java/org/libsdl/
+android/app/src/main/assets/shaders/*.spv
+android/app/src/main/assets/sounds/*.wav
+
+# Runtime saves
+worlds/
+crafts/*.craft
+orbitsim_settings.cfg
+*.apk
+*.jks

@@ -1,0 +1,184 @@
+name: Build OrbitSim Android APK
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+    inputs:
+      abis:
+        description: 'Target Android ABIs (comma-separated, e.g. arm64-v8a or arm64-v8a,armeabi-v7a)'
+        required: false
+        default: 'arm64-v8a'
+
+env:
+  SDL2_VERSION: '2.30.10'
+  ANDROID_COMPILE_SDK: '34'
+  ANDROID_BUILD_TOOLS: '34.0.0'
+  ANDROID_NDK_VERSION: '26.3.11579264'
+  ANDROID_CMAKE_VERSION: '3.22.1'
+
+jobs:
+  build-android:
+    name: Build Android APK (SDK 34 + NDK r26d + Vulkan + SDL2)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Set up Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Ensure Android SDK 34, Build-Tools, NDK r26d & CMake 3.22.1
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$SDK_ROOT/ndk/$ANDROID_NDK_VERSION" >> "$GITHUB_ENV"
+
+          SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then
+            SDKMANAGER="$(find "$SDK_ROOT" -name sdkmanager -type f 2>/dev/null | head -n 1)"
+          fi
+          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null || true
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" \
+            "platforms;android-${ANDROID_COMPILE_SDK}" \
+            "build-tools;${ANDROID_BUILD_TOOLS}" \
+            "ndk;${ANDROID_NDK_VERSION}" \
+            "cmake;${ANDROID_CMAKE_VERSION}"
+
+      - name: Cache SDL2 ${{ env.SDL2_VERSION }} source tarball
+        id: cache-sdl2
+        uses: actions/cache@v4
+        with:
+          path: android/third_party/SDL2-${{ env.SDL2_VERSION }}.tar.gz
+          key: sdl2-src-${{ env.SDL2_VERSION }}
+
+      - name: Fetch SDL2 ${{ env.SDL2_VERSION }} & sync matching Android Java glue
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p android/third_party
+          TARBALL="android/third_party/SDL2-${SDL2_VERSION}.tar.gz"
+          if [ ! -f "$TARBALL" ]; then
+            curl -fSL "https://github.com/libsdl-org/SDL/releases/download/release-${SDL2_VERSION}/SDL2-${SDL2_VERSION}.tar.gz" \
+              -o "$TARBALL"
+          fi
+          rm -rf android/third_party/SDL2
+          tar -xzf "$TARBALL" -C android/third_party
+          mv "android/third_party/SDL2-${SDL2_VERSION}" android/third_party/SDL2
+
+          # Copy official SDL2 Java classes matching the exact compiled libSDL2.so ABI
+          rm -rf android/app/src/main/java/org/libsdl
+          mkdir -p android/app/src/main/java/org
+          cp -r android/third_party/SDL2/android-project/app/src/main/java/org/libsdl \
+                android/app/src/main/java/org/libsdl
+
+      - name: Compile all 23 Vulkan GLSL 450 shaders -> APK assets/shaders/*.spv
+        shell: bash
+        run: |
+          set -euo pipefail
+          GLSLC="$ANDROID_NDK_HOME/shader-tools/linux-x86_64/glslc"
+          python3 orbitsim/tools/extract_and_compile_shaders.py \
+            --cmake orbitsim/CMakeLists.txt \
+            --out android/app/src/main/assets/shaders \
+            --compiler "$GLSLC" \
+            --target-env vulkan1.0
+          ls -lh android/app/src/main/assets/shaders
+
+      - name: Generate procedural SFX & Space Ambient WAV audio -> APK assets/sounds/*.wav
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p android/app/src/main/assets/sounds
+          python3 orbitsim/tools/gen_sfx_wav.py --out android/app/src/main/assets/sounds
+          python3 orbitsim/tools/gen_music_wav.py --out android/app/src/main/assets/sounds
+          ls -lh android/app/src/main/assets/sounds
+
+      - name: Prepare Release Keystore (from repo secret or ephemeral installable key)
+        shell: bash
+        env:
+          SECRET_KS_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          SECRET_KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
+          SECRET_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          SECRET_KEY_PASS: ${{ secrets.ANDROID_KEY_PASS }}
+        run: |
+          set -euo pipefail
+          KS_PATH="$RUNNER_TEMP/orbitsim_release.jks"
+          if [ -n "${SECRET_KS_B64:-}" ]; then
+            printf '%s' "$SECRET_KS_B64" | base64 --decode > "$KS_PATH"
+            echo "ORBITSIM_KEYSTORE_PASS=${SECRET_KS_PASS:-orbitsim123}" >> "$GITHUB_ENV"
+            echo "ORBITSIM_KEY_ALIAS=${SECRET_KEY_ALIAS:-orbitsim}" >> "$GITHUB_ENV"
+            echo "ORBITSIM_KEY_PASS=${SECRET_KEY_PASS:-orbitsim123}" >> "$GITHUB_ENV"
+          else
+            keytool -genkeypair -v -keystore "$KS_PATH" -storetype PKCS12 \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -alias orbitsim -storepass orbitsim123 -keypass orbitsim123 \
+              -dname "CN=OrbitSim, OU=Dev, O=vsvs11, L=Minusinsk, C=RU"
+            echo "ORBITSIM_KEYSTORE_PASS=orbitsim123" >> "$GITHUB_ENV"
+            echo "ORBITSIM_KEY_ALIAS=orbitsim" >> "$GITHUB_ENV"
+            echo "ORBITSIM_KEY_PASS=orbitsim123" >> "$GITHUB_ENV"
+          fi
+          echo "ORBITSIM_KEYSTORE_PATH=$KS_PATH" >> "$GITHUB_ENV"
+
+      - name: Build Debug & Signed Release APKs with Gradle
+        working-directory: android
+        shell: bash
+        run: |
+          set -euo pipefail
+          ABIS="${{ github.event.inputs.abis || 'arm64-v8a' }}"
+          gradle assembleDebug assembleRelease \
+            -PorbitsimAbis="$ABIS" \
+            --stacktrace \
+            --no-daemon
+
+      - name: Verify APK signatures, native SDL_main export & bundled assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          APKSIGNER="$ANDROID_HOME/build-tools/$ANDROID_BUILD_TOOLS/apksigner"
+          DBG_APK="android/app/build/outputs/apk/debug/app-debug.apk"
+          REL_APK="android/app/build/outputs/apk/release/app-release.apk"
+
+          test -f "$DBG_APK"
+          test -f "$REL_APK"
+          "$APKSIGNER" verify --print-certs "$REL_APK"
+          ls -lh "$DBG_APK" "$REL_APK"
+
+          echo "=== Verifying native libs & shaders inside Release APK ==="
+          unzip -l "$REL_APK" | grep -E "libmain\.so|libSDL2\.so|assets/shaders/|assets/sounds/" | head -n 45
+
+          echo "=== Verifying SDL_main export in libmain.so ==="
+          TMP_SO="$RUNNER_TEMP/verify_so"
+          rm -rf "$TMP_SO" && mkdir -p "$TMP_SO"
+          unzip -j "$REL_APK" "lib/arm64-v8a/libmain.so" -d "$TMP_SO" >/dev/null || true
+          if [ -f "$TMP_SO/libmain.so" ]; then
+            LLVM_NM="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm"
+            "$LLVM_NM" -D --defined-only "$TMP_SO/libmain.so" | grep -E " SDL_main$"
+          fi
+
+      - name: Upload Release APK (installable on Android phone)
+        uses: actions/upload-artifact@v4
+        with:
+          name: OrbitSim-Android-Release-APK
+          path: android/app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error
+
+      - name: Upload Debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: OrbitSim-Android-Debug-APK
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
