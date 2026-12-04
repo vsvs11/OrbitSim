@@ -2758,7 +2758,7 @@ static bool draw_frame(VkApp *app, const SimCamera *map_cam, SimWorld *world,
 #endif
         app->framebuffer_resized = false;
         if (!recreate_swapchain(app)) return false;
-    } else if (pres != VK_SUCCESS) {
+    } else if (pres != VK_SUCCESS && pres != VK_SUBOPTIMAL_KHR) {
         fprintf(stderr, "[Vulkan ERROR] vkQueuePresentKHR failed (%d)\n", (int)pres);
         return false;
     }
