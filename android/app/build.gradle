@@ -23,7 +23,7 @@ android {
 
         externalNativeBuild {
             cmake {
-                arguments "-DANDROID_STL=none",
+                arguments "-DANDROID_STL=c++_static",
                           "-DORBITSIM_SKIP_SHADER_BUILD=ON",
                           "-DORBITSIM_SDL2_DIR=${rootProject.projectDir}/third_party/SDL2"
                 cFlags "-std=c11 -O2"
