@@ -1,4 +1,5 @@
 #include "sim_touch.h"
+#include "sim_i18n.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -415,7 +416,7 @@ static void st_draw_btn(SimHudGpuBatch *b, const float r[4], float fs,
                         float tr, float tg, float tb, const char *lbl) {
     sim_hud_gpu_rect(b, r[0], r[1], r[2], r[3], br, bg, bb, ba);
     sim_hud_gpu_rect(b, r[0], r[1], r[2], 1.5f, 0.45f, 0.72f, 0.94f, 0.75f);
-    float tw = (float)strlen(lbl) * fs * 0.64f;
+    float tw = (float)sim_hud_utf8_len(lbl) * fs * 0.64f;
     float tx = r[0] + fmaxf(4.0f, (r[2] - tw) * 0.5f);
     float ty = r[1] + (r[3] - fs) * 0.5f;
     sim_hud_gpu_text(b, tx, ty, fs, tr, tg, tb, 1.0f, lbl);
@@ -457,8 +458,8 @@ void sim_touch_append_hud(const SimTouchState *t,
                         sel ? 0.18f : 0.06f, sel ? 0.48f : 0.12f, sel ? 0.72f : 0.20f, 0.88f,
                         0.96f, 0.98f, 1.0f, vl[i]);
         }
-        st_draw_btn(batch, L.iva_ext,  fs * 0.92f, 0.14f, 0.36f, 0.56f, 0.88f, 0.96f, 0.98f, 1.0f, "EXT");
-        st_draw_btn(batch, L.iva_menu, fs * 0.92f, 0.12f, 0.18f, 0.28f, 0.88f, 0.96f, 0.98f, 1.0f, "MENU");
+        st_draw_btn(batch, L.iva_ext,  fs * 0.92f, 0.14f, 0.36f, 0.56f, 0.88f, 0.96f, 0.98f, 1.0f, SIM_TR("EXT", "НАРУЖ"));
+        st_draw_btn(batch, L.iva_menu, fs * 0.92f, 0.12f, 0.18f, 0.28f, 0.88f, 0.96f, 0.98f, 1.0f, SIM_TR("MENU", "МЕНЮ"));
         st_draw_stick(t, &L, batch);
         return;
     }
@@ -475,38 +476,38 @@ void sim_touch_append_hud(const SimTouchState *t,
                          act->vessel.chute_state == SIM_CHUTE_REEFED));
 
     /* Right-side flight control grid (strictly ABOVE bottom-right NavBall) */
-    st_draw_btn(batch, L.btn_menu, fs, 0.08f, 0.14f, 0.22f, 0.86f, 0.92f, 0.96f, 1.0f, "MENU");
-    st_draw_btn(batch, L.btn_vab,  fs, 0.10f, 0.22f, 0.36f, 0.86f, 0.92f, 0.96f, 1.0f, "VAB");
+    st_draw_btn(batch, L.btn_menu, fs, 0.08f, 0.14f, 0.22f, 0.86f, 0.92f, 0.96f, 1.0f, SIM_TR("MENU", "МЕНЮ"));
+    st_draw_btn(batch, L.btn_vab,  fs, 0.10f, 0.22f, 0.36f, 0.86f, 0.92f, 0.96f, 1.0f, SIM_TR("VAB", "АНГАР"));
 
     st_draw_btn(batch, L.btn_map,  fs, in_map ? 0.18f : 0.08f, in_map ? 0.46f : 0.14f, in_map ? 0.68f : 0.22f, 0.88f,
-                0.96f, 0.98f, 1.0f, in_map ? "FLY" : "MAP");
-    st_draw_btn(batch, L.btn_iva,  fs, 0.10f, 0.26f, 0.42f, 0.86f, 0.82f, 0.96f, 1.0f, "CAM/IVA");
+                0.96f, 0.98f, 1.0f, in_map ? SIM_TR("FLY", "ПОЛЕТ") : SIM_TR("MAP", "КАРТА"));
+    st_draw_btn(batch, L.btn_iva,  fs, 0.10f, 0.26f, 0.42f, 0.86f, 0.82f, 0.96f, 1.0f, SIM_TR("CAM/IVA", "КАМ/ИВА"));
 
-    st_draw_btn(batch, L.btn_gnc,  fs, 0.08f, 0.22f, 0.32f, 0.86f, 0.72f, 0.96f, 1.0f, "GNC");
+    st_draw_btn(batch, L.btn_gnc,  fs, 0.08f, 0.22f, 0.32f, 0.86f, 0.72f, 0.96f, 1.0f, SIM_TR("GNC", "БЦВМ"));
     st_draw_btn(batch, L.btn_sas,  fs, sas_on ? 0.12f : 0.10f, sas_on ? 0.46f : 0.12f, sas_on ? 0.24f : 0.16f, 0.88f,
-                0.95f, 1.0f, 0.95f, sas_on ? "SAS:ON" : "SAS");
+                0.95f, 1.0f, 0.95f, sas_on ? SIM_TR("SAS:ON", "САС:ВКЛ") : SIM_TR("SAS", "САС"));
 
-    st_draw_btn(batch, L.btn_w_dn, fs, 0.08f, 0.14f, 0.22f, 0.86f, 0.95f, 0.95f, 1.0f, "W-");
-    st_draw_btn(batch, L.btn_w_up, fs, 0.08f, 0.14f, 0.22f, 0.86f, 0.95f, 0.95f, 1.0f, "W+");
+    st_draw_btn(batch, L.btn_w_dn, fs, 0.08f, 0.14f, 0.22f, 0.86f, 0.95f, 0.95f, 1.0f, SIM_TR("W-", "У-"));
+    st_draw_btn(batch, L.btn_w_up, fs, 0.08f, 0.14f, 0.22f, 0.86f, 0.95f, 0.95f, 1.0f, SIM_TR("W+", "У+"));
     st_draw_btn(batch, L.btn_rcs,  fs, rcs_on ? 0.10f : 0.10f, rcs_on ? 0.38f : 0.12f, rcs_on ? 0.56f : 0.16f, 0.88f,
-                0.94f, 0.98f, 1.0f, rcs_on ? "RCS:ON" : "RCS");
+                0.94f, 0.98f, 1.0f, rcs_on ? SIM_TR("RCS:ON", "РСУ:ВКЛ") : SIM_TR("RCS", "РСУ"));
 
     st_draw_btn(batch, L.btn_stage, fs * 1.12f,
                 chute_ready ? 0.16f : 0.68f,
                 chute_ready ? 0.52f : 0.24f,
                 chute_ready ? 0.26f : 0.10f, 0.92f,
-                1.0f, 0.96f, 0.92f, chute_ready ? "CHUTE" : "STAGE");
+                1.0f, 0.96f, 0.92f, chute_ready ? SIM_TR("CHUTE", "ПАРАШУТ") : SIM_TR("STAGE", "СТУПЕНЬ"));
 
     /* Left-side flight stick + Roll Q/E + Throttle quick pills (hidden in MAP view) */
     if (!in_map) {
         st_draw_stick(t, &L, batch);
         st_draw_btn(batch, L.roll_q, fs * 0.92f,
                     (t->roll_cmd < -0.5f) ? 0.28f : 0.08f, (t->roll_cmd < -0.5f) ? 0.48f : 0.14f, 0.24f, 0.86f,
-                    0.94f, 0.98f, 1.0f, "ROL-");
+                    0.94f, 0.98f, 1.0f, SIM_TR("ROL-", "КРН-"));
         st_draw_btn(batch, L.roll_e, fs * 0.92f,
                     (t->roll_cmd > 0.5f) ? 0.28f : 0.08f, (t->roll_cmd > 0.5f) ? 0.48f : 0.14f, 0.24f, 0.86f,
-                    0.94f, 0.98f, 1.0f, "ROL+");
+                    0.94f, 0.98f, 1.0f, SIM_TR("ROL+", "КРН+"));
         st_draw_btn(batch, L.thr_full, fs * 0.90f, 0.14f, 0.42f, 0.20f, 0.86f, 0.95f, 1.0f, 0.92f, "100%");
-        st_draw_btn(batch, L.thr_cut,  fs * 0.90f, 0.46f, 0.14f, 0.14f, 0.86f, 1.0f, 0.92f, 0.92f, "CUT");
+        st_draw_btn(batch, L.thr_cut,  fs * 0.90f, 0.46f, 0.14f, 0.14f, 0.86f, 1.0f, 0.92f, 0.92f, SIM_TR("CUT", "СТОП"));
     }
 }

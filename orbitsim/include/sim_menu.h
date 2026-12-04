@@ -7,6 +7,7 @@
 #include "sim_mods.h"
 #include "sim_audio.h"
 #include "sim_hud_gpu.h"
+#include "sim_i18n.h"
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -54,6 +55,7 @@ typedef struct {
     float sfx_vol;              /* [0..1] */
     float music_vol;            /* [0..1] */
 
+    int32_t language;           /* 0 = RU (Русский), 1 = EN (English) */
     bool autosave_enabled;
     double autosave_interval_s;
 

@@ -11,6 +11,7 @@
 
 #define SIM_VAB_NAME_MAX        40U
 #define SIM_VAB_MAX_OVERLAY_V   2048U
+#define SIM_VAB_UNDO_CAP        12U
 
 /* Action Group bitmask constants (AG 1..10 + Gear G + Lights U) */
 #define SIM_AG_1                (1U << 0)
@@ -109,9 +110,19 @@ typedef struct {
     int32_t selected_part;      /* -1 if none */
     bool mesh_dirty;
 
+    /* Undo History Ring */
+    struct {
+        SimVabPart parts[SIM_MAX_PARTS];
+        int32_t part_count;
+        int32_t selected_part;
+    } undo_stack[SIM_VAB_UNDO_CAP];
+    int32_t undo_count;
+
     /* Builder Tools */
     SimPartCategory active_cat;
     int32_t catalog_scroll;
+    int32_t parts_scroll;
+    int32_t preset_idx;         /* 0=Orbital-9, 1=Lunar-V, 2=Aero-X1, 3=Selena-2, 4=StarDart */
     int32_t symmetry_mode;      /* 1, 2, 3, 4, 6, 8 */
     bool angle_snap;
     float snap_step_deg;        /* 15 deg default */
@@ -140,8 +151,14 @@ void sim_vab_open(SimVabState *vab, const SimModManager *mods,
                   const SimCraftBlueprint *initial_bp, bool sph_mode);
 void sim_vab_close(SimVabState *vab);
 
-/* Loads a stock preset (0=Orbital-9, 1=Lunar-V, 2=Aero-X1, 3=StarDart SPH) */
+/* Loads a stock preset (0=Orbital-9, 1=Lunar-V, 2=Aero-X1, 3=Selena-2 Moon, 4=StarDart SPH) */
 void sim_vab_load_preset(SimVabState *vab, const SimModManager *mods, int32_t preset_idx);
+
+/* Easy Builder helpers: 1-click stage builder, auto-fix diagnostics, reorder & undo */
+bool sim_vab_undo(SimVabState *vab);
+bool sim_vab_move_part(SimVabState *vab, int32_t part_idx, int32_t delta);
+bool sim_vab_add_quick_stage(SimVabState *vab, const SimModManager *mods);
+bool sim_vab_auto_fix(SimVabState *vab, const SimModManager *mods);
 
 /* Loads a custom or modded craft file from disk */
 bool sim_vab_load_file(SimVabState *vab, const SimModManager *mods, const char *file_path);

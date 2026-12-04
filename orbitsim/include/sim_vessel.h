@@ -354,6 +354,52 @@ static inline void sim_bp_build_preset(SimCraftBlueprint *bp, int32_t preset_idx
                         0.20f, 0.52f, 0.86f, 1800.0, 0.0, 0.0, 0.0, 0.0, 0.0);
         sim_bp_add_part(bp, SIM_PART_PARACHUTE, 1, 0.36f, 0.22f, 0.55f, 42.9f, 0.0f, 1,
                         0.92f, 0.36f, 0.14f, 120.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+    } else if (preset_idx == 3) {
+        /* Preset 3: Selena-2 Moon (4-Stage Lunar Mission + Powered Lander, ~17.2 km/s vac dV) */
+        bp->name = "Selena-2 Moon";
+        /* Stage 0: Heavy Core Booster + 4x Clydesdale SRB + 4x Stabilizer Fins */
+        sim_bp_add_part(bp, SIM_PART_ENGINE, 0, 1.70f, 1.875f, 2.8f, 0.0f, 0.0f, 1,
+                        0.16f, 0.17f, 0.20f, 5200.0, 0.0, 7.60e6, 8.45e6, 292.0, 328.0);
+        sim_bp_add_part(bp, SIM_PART_TANK, 0, 1.875f, 1.875f, 22.0f, 2.8f, 0.0f, 1,
+                        0.92f, 0.93f, 0.95f, 14500.0, 280000.0, 0.0, 0.0, 0.0, 0.0);
+        sim_bp_add_part(bp, SIM_PART_BOOSTER, 0, 0.95f, 0.95f, 17.5f, 6.1f, 2.71f, 4,
+                        0.84f, 0.42f, 0.16f, 3800.0, 48000.0, 2.25e6, 2.55e6, 265.0, 292.0);
+        sim_bp_add_part(bp, SIM_PART_FIN, 0, 0.24f, 0.06f, 2.4f, 6.1f, 2.09f, 4,
+                        0.16f, 0.17f, 0.20f, 140.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+        sim_bp_add_part(bp, SIM_PART_TANK, 0, 1.875f, 1.875f, 22.0f, 24.8f, 0.0f, 1,
+                        0.92f, 0.93f, 0.95f, 14500.0, 280000.0, 0.0, 0.0, 0.0, 0.0);
+        sim_bp_add_part(bp, SIM_PART_DECOUPLER, 0, 1.875f, 1.875f, 2.6f, 46.8f, 0.0f, 1,
+                        0.16f, 0.17f, 0.20f, 1100.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+
+        /* Stage 1: LEO Orbital Insertion Core */
+        sim_bp_add_part(bp, SIM_PART_ENGINE, 1, 1.15f, 1.25f, 2.4f, 49.4f, 0.0f, 1,
+                        0.16f, 0.17f, 0.20f, 3400.0, 0.0, 2.85e6, 3.25e6, 290.0, 328.0);
+        sim_bp_add_part(bp, SIM_PART_TANK, 1, 1.25f, 1.25f, 16.0f, 51.8f, 0.0f, 1,
+                        0.84f, 0.42f, 0.16f, 5400.0, 96000.0, 0.0, 0.0, 0.0, 0.0);
+        sim_bp_add_part(bp, SIM_PART_TANK, 1, 1.25f, 1.25f, 10.5f, 67.8f, 0.0f, 1,
+                        0.92f, 0.93f, 0.95f, 3200.0, 48000.0, 0.0, 0.0, 0.0, 0.0);
+        sim_bp_add_part(bp, SIM_PART_DECOUPLER, 1, 1.25f, 1.25f, 1.8f, 78.3f, 0.0f, 1,
+                        0.16f, 0.17f, 0.20f, 480.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+
+        /* Stage 2: Trans-Lunar Injection (TLI) & Lunar Orbit Insertion */
+        sim_bp_add_part(bp, SIM_PART_ENGINE, 2, 1.05f, 1.25f, 1.85f, 80.1f, 0.0f, 1,
+                        0.16f, 0.17f, 0.20f, 1250.0, 0.0, 380.0e3, 860.0e3, 240.0, 375.0);
+        sim_bp_add_part(bp, SIM_PART_TANK, 2, 1.25f, 1.25f, 10.5f, 81.95f, 0.0f, 1,
+                        0.92f, 0.93f, 0.95f, 3200.0, 48000.0, 0.0, 0.0, 0.0, 0.0);
+        sim_bp_add_part(bp, SIM_PART_DECOUPLER, 2, 0.625f, 0.625f, 0.75f, 92.45f, 0.0f, 1,
+                        0.16f, 0.17f, 0.20f, 120.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+
+        /* Stage 3: Lunar Lander + Return Pod + Chute + 4 Landing Legs */
+        sim_bp_add_part(bp, SIM_PART_ENGINE, 3, 0.52f, 0.625f, 1.15f, 93.2f, 0.0f, 1,
+                        0.16f, 0.17f, 0.20f, 420.0, 0.0, 95.0e3, 210.0e3, 220.0, 355.0);
+        sim_bp_add_part(bp, SIM_PART_TANK, 3, 0.625f, 0.625f, 7.2f, 94.35f, 0.0f, 1,
+                        0.92f, 0.93f, 0.95f, 1100.0, 12000.0, 0.0, 0.0, 0.0, 0.0);
+        sim_bp_add_part(bp, SIM_PART_CAPSULE, 3, 0.625f, 0.312f, 1.45f, 101.55f, 0.0f, 1,
+                        0.92f, 0.93f, 0.95f, 840.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+        sim_bp_add_part(bp, SIM_PART_PARACHUTE, 3, 0.44f, 0.28f, 0.65f, 103.0f, 0.0f, 1,
+                        0.84f, 0.42f, 0.16f, 160.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+        sim_bp_add_part(bp, SIM_PART_FIN, 3, 0.22f, 0.12f, 2.8f, 95.43f, 0.82f, 4,
+                        0.56f, 0.59f, 0.64f, 160.0, 0.0, 0.0, 0.0, 0.0, 0.0);
     } else {
         /* Preset 0 (Default): Orbital-9 (2-Stage Falcon-class LEO Launcher, ~10.1 km/s dv) */
         bp->name = "Orbital-9 LEO";
@@ -478,6 +524,8 @@ static inline void sim_orbit_compute_full(Vec3d r_vec, Vec3d v_vec, double mu, S
         out->pe_m = p / (1.0 + ecc);
         out->ap_m = -1.0;
         out->period_s = 0.0;
+        double abs_a = fabs(out->a_m);
+        out->n_rads = (abs_a > 1.0 && abs_a < 1.0e20) ? sqrt(mu / (abs_a * abs_a * abs_a)) : 0.0;
     }
     out->valid = true;
 }
@@ -795,8 +843,10 @@ static inline void sim_vessel_spawn_custom_on_pad(SimVessel *v, const SimSolarSy
     v->att = sim_quatd_from_basis(north, up, east);
 
     sim_vessel_refresh_telemetry(v, sys);
-    fprintf(stdout, "[OrbitSim] Rolled out %s on %s launchpad (TWR=%.2f, Vac dV=%.0f m/s)\n",
-            v->bp.name ? v->bp.name : "CustomCraft", b->name, v->current_twr, v->total_dv_mps);
+    double vac_dv_sum = 0.0;
+    for (int k = v->current_stage; k < v->bp.stage_count; ++k) vac_dv_sum += sim_vessel_stage_dv(v, k, 0.0);
+    fprintf(stdout, "[OrbitSim] Rolled out %s on %s launchpad (TWR=%.2f, Pad dV=%.0f / Vac dV=%.0f m/s)\n",
+            (v->bp.name && v->bp.name[0]) ? v->bp.name : "CustomCraft", b->name, v->current_twr, v->total_dv_mps, vac_dv_sum);
 }
 
 /* Spawns rocket upright on sunlit equatorial launchpad of target body */
@@ -960,7 +1010,9 @@ static inline void sim_vessel_check_soi(SimVessel *v, const SimSolarSystem *sys)
             v->soi_body = i;
             v->rel_pos_m = d;
             v->rel_vel_mps = vec3d_sub(v->vel_mps, sys->bodies[i].vel_mps);
-            fprintf(stdout, "[SOI] Entered %s Sphere of Influence!\n", sys->bodies[i].name);
+            sim_vessel_refresh_telemetry(v, sys);
+            fprintf(stdout, "[SOI] Entered %s Sphere of Influence! (Pe=%.1f km, e=%.3f)\n",
+                    sys->bodies[i].name, (v->orbit.pe_m - sys->bodies[i].radius_m) * 1e-3, v->orbit.ecc);
             return;
         }
     }
@@ -971,6 +1023,7 @@ static inline void sim_vessel_check_soi(SimVessel *v, const SimSolarSystem *sys)
         v->soi_body = parent;
         v->rel_pos_m = vec3d_sub(v->pos_m, sys->bodies[parent].pos_m);
         v->rel_vel_mps = vec3d_sub(v->vel_mps, sys->bodies[parent].vel_mps);
+        sim_vessel_refresh_telemetry(v, sys);
         fprintf(stdout, "[SOI] Escaped to %s Sphere of Influence!\n", sys->bodies[parent].name);
     }
 }
@@ -979,12 +1032,15 @@ static inline void sim_vessel_step(SimVessel *v, SimSolarSystem *sys, double dt_
                                    double pitch_in, double yaw_in, double roll_in) {
     const SimCelestialBody *b = &sys->bodies[v->soi_body];
 
-    /* Enforce safe physics warp when thrusting, landed, or inside atmosphere */
-    bool in_atmo = (v->altitude_m < b->atmo_height_m);
+    /* Enforce safe physics warp: allow up to 10000x on pad (launch windows!), 10x in atmo, 1x on burn */
+    bool in_atmo = (v->state == SIM_FLIGHT_FLYING && v->altitude_m < b->atmo_height_m);
     bool thrusting = (v->stage_ignited && !v->engine_shutdown && v->throttle > 1.0e-3 &&
                       v->stage_fuel_kg[v->current_stage] > 1.0e-3);
-    if ((in_atmo || thrusting || v->state == SIM_FLIGHT_LANDED) && sys->warp_index > 1) {
-        sys->warp_index = 1; /* Clamp to max 10x in atmosphere/burn (actually 1x if thrusting) */
+    if (v->state == SIM_FLIGHT_LANDED && !thrusting && sys->warp_index > 4) {
+        sys->warp_index = 4; /* Up to 10000x on launchpad for waiting on Moon/planet launch windows */
+    }
+    if (in_atmo && sys->warp_index > 1) {
+        sys->warp_index = 1; /* Max 10x while flying inside atmosphere */
     }
     if (thrusting && sys->warp_index > 0) {
         sys->warp_index = 0; /* 1x during active burn for exact Tsiolkovsky accuracy */
@@ -1105,7 +1161,7 @@ static inline void sim_vessel_step(SimVessel *v, SimSolarSystem *sys, double dt_
             v->reentry_heat = 0.0;
             v->heat_scorch = 0.0;
             fprintf(stdout, "[OVERHEAT] %s disintegrated from atmospheric thermal overload!\n",
-                    v->bp.name ? v->bp.name : "Vessel");
+                    (v->bp.name && v->bp.name[0]) ? v->bp.name : "Debris");
             sim_vessel_refresh_telemetry(v, sys);
             return;
         }

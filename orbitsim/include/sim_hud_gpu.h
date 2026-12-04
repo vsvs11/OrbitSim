@@ -5,6 +5,7 @@
 #include "sim_solar.h"
 #include "sim_gfx_proc.h"
 #include "sim_vessel.h"
+#include "sim_i18n.h"
 
 #include <math.h>
 #include <stdbool.h>
@@ -14,10 +15,11 @@
 #include <string.h>
 
 #define SIM_FONT_ATLAS_W    512U
-#define SIM_FONT_ATLAS_H    256U
+#define SIM_FONT_ATLAS_H    512U
 #define SIM_FONT_COLS       16U
-#define SIM_FONT_ROWS       8U
+#define SIM_FONT_ROWS       16U
 #define SIM_FONT_CELL_PX    32U
+#define SIM_FONT_CYR_BASE   128  /* Slots 128..159: А..Я, 160: Ё, 161: Δ, 162: °, 163: № */
 
 #define SIM_NAVBALL_TEX_W   512U
 #define SIM_NAVBALL_TEX_H   256U
@@ -176,6 +178,77 @@ static inline float sim_glyph_centerline_dist(int slot, float x, float y) {
     #define SEG(x0,y0,x1,y1) do { float dd__ = sim_sdf_seg(x,y,(x0),(y0),(x1),(y1)); if (dd__ < d) d = dd__; } while(0)
     #define DOT(cx,cy)       do { float dd__ = sim_sdf_seg(x,y,(cx),(cy),(cx),(cy)); if (dd__ < d) d = dd__; } while(0)
     #define ARC(cx,cy,rx,ry,a0,a1) do { float dd__ = sim_sdf_arc_box(x,y,(cx),(cy),(rx),(ry),(a0),(a1)); if (dd__ < d) d = dd__; } while(0)
+
+    /* Cyrillic uppercase А..Я (128..159), Ё (160), Δ (161), ° (162), № (163) */
+    if (slot >= SIM_FONT_CYR_BASE) {
+        const float L = 0.22f, R = 0.78f, MX = 0.50f;
+        const float T = 0.17f, B = 0.83f, MY = 0.50f;
+        int c = slot - SIM_FONT_CYR_BASE;
+        switch (c) {
+        case 0:  /* А */ SEG(L, B, MX, T); SEG(MX, T, R, B); SEG(0.32f, 0.62f, 0.68f, 0.62f); break;
+        case 1:  /* Б */ SEG(L, T, L, B); SEG(L, T, R, T); SEG(L, 0.48f, 0.58f, 0.48f); SEG(L, B, 0.58f, B);
+                         ARC(0.58f, 0.655f, 0.20f, 0.175f, -1.57f, 1.57f); break;
+        case 2:  /* В */ SEG(L, T, L, B); SEG(L, T, 0.56f, T); SEG(L, 0.49f, 0.58f, 0.49f); SEG(L, B, 0.58f, B);
+                         ARC(0.56f, 0.33f, 0.19f, 0.16f, -1.57f, 1.57f);
+                         ARC(0.58f, 0.66f, 0.20f, 0.17f, -1.57f, 1.57f); break;
+        case 3:  /* Г */ SEG(L, T, L, B); SEG(L, T, R, T); break;
+        case 4:  /* Д */ SEG(0.28f, 0.74f, 0.38f, T); SEG(0.38f, T, 0.70f, T); SEG(0.70f, T, 0.70f, 0.74f);
+                         SEG(0.18f, 0.74f, 0.82f, 0.74f); SEG(0.18f, 0.74f, 0.18f, 0.86f); SEG(0.82f, 0.74f, 0.82f, 0.86f); break;
+        case 5:  /* Е */ SEG(L, T, L, B); SEG(L, T, R, T); SEG(L, MY, 0.68f, MY); SEG(L, B, R, B); break;
+        case 6:  /* Ж */ SEG(MX, T, MX, B); SEG(0.17f, T, MX, MY); SEG(0.83f, T, MX, MY);
+                         SEG(0.17f, B, MX, MY); SEG(0.83f, B, MX, MY); break;
+        case 7:  /* З */ ARC(MX, 0.33f, 0.25f, 0.16f, -2.65f, 1.57f);
+                         ARC(MX, 0.66f, 0.26f, 0.17f, -1.57f, 2.65f); break;
+        case 8:  /* И */ SEG(L, T, L, B); SEG(L, B, R, T); SEG(R, T, R, B); break;
+        case 9:  /* Й */ SEG(L, 0.25f, L, B); SEG(L, B, R, 0.25f); SEG(R, 0.25f, R, B);
+                         ARC(MX, 0.10f, 0.14f, 0.08f, 0.2f, 2.94f); break;
+        case 10: /* К */ SEG(L, T, L, B); SEG(R, T, L, 0.54f); SEG(0.42f, 0.45f, R, B); break;
+        case 11: /* Л */ SEG(0.22f, B, 0.36f, T); SEG(0.36f, T, R, T); SEG(R, T, R, B); break;
+        case 12: /* М */ SEG(0.18f, B, 0.18f, T); SEG(0.18f, T, MX, 0.58f);
+                         SEG(MX, 0.58f, 0.82f, T); SEG(0.82f, T, 0.82f, B); break;
+        case 13: /* Н */ SEG(L, T, L, B); SEG(R, T, R, B); SEG(L, MY, R, MY); break;
+        case 14: /* О */ d = sim_sdf_ellipse_ring(x, y, MX, MY, 0.27f, 0.33f); break;
+        case 15: /* П */ SEG(L, B, L, T); SEG(L, T, R, T); SEG(R, T, R, B); break;
+        case 16: /* Р */ SEG(L, T, L, B); SEG(L, T, 0.56f, T); SEG(L, 0.52f, 0.56f, 0.52f);
+                         ARC(0.56f, 0.345f, 0.20f, 0.175f, -1.57f, 1.57f); break;
+        case 17: /* С */ ARC(MX + 0.03f, MY, 0.27f, 0.33f, 0.55f, 5.73f); break;
+        case 18: /* Т */ SEG(0.18f, T, 0.82f, T); SEG(MX, T, MX, B); break;
+        case 19: /* У */ SEG(L, T, MX, 0.56f); SEG(R, T, 0.34f, B); break;
+        case 20: /* Ф */ SEG(MX, 0.14f, MX, 0.86f);
+                         d = fminf(d, sim_sdf_ellipse_ring(x, y, MX, 0.48f, 0.30f, 0.21f)); break;
+        case 21: /* Х */ SEG(L, T, R, B); SEG(R, T, L, B); break;
+        case 22: /* Ц */ SEG(L, T, L, 0.76f); SEG(L, 0.76f, 0.82f, 0.76f);
+                         SEG(0.72f, T, 0.72f, 0.76f); SEG(0.82f, 0.76f, 0.82f, 0.88f); break;
+        case 23: /* Ч */ SEG(L, T, L, 0.48f); SEG(L, 0.48f, R, 0.48f); SEG(R, T, R, B); break;
+        case 24: /* Ш */ SEG(0.18f, T, 0.18f, B); SEG(MX, T, MX, B); SEG(0.82f, T, 0.82f, B);
+                         SEG(0.18f, B, 0.82f, B); break;
+        case 25: /* Щ */ SEG(0.16f, T, 0.16f, 0.76f); SEG(0.46f, T, 0.46f, 0.76f); SEG(0.76f, T, 0.76f, 0.76f);
+                         SEG(0.16f, 0.76f, 0.85f, 0.76f); SEG(0.85f, 0.76f, 0.85f, 0.88f); break;
+        case 26: /* Ъ */ SEG(0.16f, T, 0.34f, T); SEG(0.34f, T, 0.34f, B);
+                         SEG(0.34f, 0.48f, 0.60f, 0.48f); SEG(0.34f, B, 0.60f, B);
+                         ARC(0.60f, 0.655f, 0.18f, 0.175f, -1.57f, 1.57f); break;
+        case 27: /* Ы */ SEG(0.18f, T, 0.18f, B); SEG(0.18f, 0.48f, 0.42f, 0.48f); SEG(0.18f, B, 0.42f, B);
+                         ARC(0.42f, 0.655f, 0.16f, 0.175f, -1.57f, 1.57f);
+                         SEG(0.80f, T, 0.80f, B); break;
+        case 28: /* Ь */ SEG(0.26f, T, 0.26f, B); SEG(0.26f, 0.48f, 0.56f, 0.48f); SEG(0.26f, B, 0.56f, B);
+                         ARC(0.56f, 0.655f, 0.19f, 0.175f, -1.57f, 1.57f); break;
+        case 29: /* Э */ ARC(MX - 0.03f, MY, 0.26f, 0.33f, -2.55f, 2.55f); SEG(0.36f, MY, 0.74f, MY); break;
+        case 30: /* Ю */ SEG(0.18f, T, 0.18f, B); SEG(0.18f, MY, 0.36f, MY);
+                         d = fminf(d, sim_sdf_ellipse_ring(x, y, 0.60f, MY, 0.22f, 0.31f)); break;
+        case 31: /* Я */ SEG(R, T, R, B); SEG(R, T, 0.44f, T); SEG(R, 0.52f, 0.44f, 0.52f);
+                         ARC(0.44f, 0.345f, 0.20f, 0.175f, 1.57f, 4.71f);
+                         SEG(0.48f, 0.52f, L, B); break;
+        case 32: /* Ё */ SEG(L, 0.25f, L, B); SEG(L, 0.25f, R, 0.25f); SEG(L, 0.54f, 0.68f, 0.54f);
+                         SEG(L, B, R, B); DOT(0.36f, 0.12f); DOT(0.64f, 0.12f); break;
+        case 33: /* Δ */ SEG(L, B, MX, T); SEG(MX, T, R, B); SEG(L, B, R, B); break;
+        case 34: /* ° */ d = sim_sdf_ring(x, y, MX, 0.28f, 0.11f); break;
+        case 35: /* № */ SEG(0.16f, B, 0.16f, T); SEG(0.16f, T, 0.50f, B); SEG(0.50f, B, 0.50f, T);
+                         d = fminf(d, sim_sdf_ring(x, y, 0.72f, 0.36f, 0.12f));
+                         SEG(0.60f, 0.60f, 0.84f, 0.60f); break;
+        default: return 10.0f;
+        }
+        return d;
+    }
 
     /* Vector HUD Icons (slots 96..103) */
     if (slot >= 96) {
@@ -443,13 +516,13 @@ static inline bool sim_sdf_font_generate(SimSdfFontAtlas *out) {
     const float spread   = 0.18f;
     const float inv_c    = 1.0f / (float)SIM_FONT_CELL_PX;
 
-    for (int slot = 0; slot < 104; ++slot) {
-        if (slot > 94 && slot < 96) continue;
+    for (int slot = 0; slot < 164; ++slot) {
+        if (slot == 95 || (slot >= 104 && slot < SIM_FONT_CYR_BASE)) continue;
         uint32_t col = (uint32_t)slot % SIM_FONT_COLS;
         uint32_t row = (uint32_t)slot / SIM_FONT_COLS;
         uint32_t ox = col * SIM_FONT_CELL_PX;
         uint32_t oy = row * SIM_FONT_CELL_PX;
-        float r_use = (slot >= 96) ? 0.044f : stroke_r;
+        float r_use = (slot >= 96 && slot < 104) ? 0.044f : stroke_r;
 
         for (uint32_t py = 0; py < SIM_FONT_CELL_PX; ++py) {
             float ny = ((float)py + 0.5f) * inv_c;
@@ -762,14 +835,73 @@ static inline void sim_hud_gpu_glyph(SimHudGpuBatch *b, int slot, float x, float
     sim_hud_gpu_push_tri(b, x, y, u0, v0, x + w, y + h, u1, v1, x, y + h, u0, v1, r, g, bl, a);
 }
 
+static inline uint32_t sim_hud_utf8_next(const char **p) {
+    const unsigned char *s = (const unsigned char *)(*p);
+    if (!s || !s[0]) return 0U;
+    unsigned char c0 = s[0];
+    if (c0 < 0x80U) {
+        *p += 1;
+        return (uint32_t)c0;
+    }
+    if ((c0 & 0xE0U) == 0xC0U && s[1]) {
+        uint32_t cp = (((uint32_t)(c0 & 0x1FU)) << 6) | (uint32_t)(s[1] & 0x3FU);
+        *p += 2;
+        return cp;
+    }
+    if ((c0 & 0xF0U) == 0xE0U && s[1] && s[2]) {
+        uint32_t cp = (((uint32_t)(c0 & 0x0FU)) << 12) |
+                      (((uint32_t)(s[1] & 0x3FU)) << 6) |
+                      (uint32_t)(s[2] & 0x3FU);
+        *p += 3;
+        return cp;
+    }
+    if ((c0 & 0xF8U) == 0xF0U && s[1] && s[2] && s[3]) {
+        uint32_t cp = (((uint32_t)(c0 & 0x07U)) << 18) |
+                      (((uint32_t)(s[1] & 0x3FU)) << 12) |
+                      (((uint32_t)(s[2] & 0x3FU)) << 6) |
+                      (uint32_t)(s[3] & 0x3FU);
+        *p += 4;
+        return cp;
+    }
+    *p += 1;
+    return '?';
+}
+
+static inline uint32_t sim_hud_utf8_len(const char *text) {
+    if (!text) return 0U;
+    uint32_t n = 0U;
+    const char *p = text;
+    while (*p) {
+        sim_hud_utf8_next(&p);
+        n++;
+    }
+    return n;
+}
+
+static inline int sim_hud_codepoint_to_slot(uint32_t cp) {
+    if (cp >= 33U && cp <= 126U) return (int)(cp - 32U);
+    if (cp >= 0x0410U && cp <= 0x042FU) return SIM_FONT_CYR_BASE + (int)(cp - 0x0410U); /* А..Я */
+    if (cp >= 0x0430U && cp <= 0x044FU) return SIM_FONT_CYR_BASE + (int)(cp - 0x0430U); /* а..я */
+    if (cp == 0x0401U || cp == 0x0451U) return SIM_FONT_CYR_BASE + 32; /* Ё / ё */
+    if (cp == 0x0394U) return SIM_FONT_CYR_BASE + 33; /* Δ */
+    if (cp == 0x00B0U) return SIM_FONT_CYR_BASE + 34; /* ° */
+    if (cp == 0x2116U) return SIM_FONT_CYR_BASE + 35; /* № */
+    if (cp == 0x2013U || cp == 0x2014U) return (int)('-' - 32);
+    if (cp == 0x2192U) return (int)('>' - 32);
+    return -1;
+}
+
 static inline void sim_hud_gpu_text(SimHudGpuBatch *b, float x, float y, float size_px,
                                     float r, float g, float bl, float a, const char *text) {
+    if (!text) return;
     float cx = x;
     float adv = size_px * 0.64f;
-    while (*text) {
-        int ch = (int)(unsigned char)(*text++);
-        if (ch >= 33 && ch <= 126) {
-            sim_hud_gpu_glyph(b, ch - 32, cx, y, size_px, size_px, r, g, bl, a);
+    const char *p = text;
+    while (*p) {
+        uint32_t cp = sim_hud_utf8_next(&p);
+        int slot = sim_hud_codepoint_to_slot(cp);
+        if (slot >= 0) {
+            sim_hud_gpu_glyph(b, slot, cx, y, size_px, size_px, r, g, bl, a);
         }
         cx += adv;
     }
@@ -793,17 +925,20 @@ static inline void sim_hud_gpu_build(SimHudGpuBatch *b, const SimVessel *v, cons
     /* 1. Top Telemetry Bar */
     sim_hud_gpu_panel(b, 14.0f, 10.0f, win_w - 28.0f, 52.0f, 0.22f, 0.72f, 0.98f);
 
+    const char *u_km  = SIM_TR("KM", "КМ");
+    const char *u_m   = SIM_TR("M", "М");
+    const char *u_mps = SIM_TR("M/S", "М/С");
     char alt_s[32], ap_s[32], pe_s[32];
-    if (v->altitude_m >= 1.0e5) snprintf(alt_s, sizeof(alt_s), "%.1f KM", v->altitude_m * 1.0e-3);
-    else snprintf(alt_s, sizeof(alt_s), "%.0f M", v->altitude_m);
+    if (v->altitude_m >= 1.0e5) snprintf(alt_s, sizeof(alt_s), "%.1f %s", v->altitude_m * 1.0e-3, u_km);
+    else snprintf(alt_s, sizeof(alt_s), "%.0f %s", v->altitude_m, u_m);
 
     double ap_alt = (v->orbit.valid && !v->orbit.is_hyperbolic) ? (v->orbit.ap_m - body->radius_m) : -1.0;
     double pe_alt = v->orbit.valid ? (v->orbit.pe_m - body->radius_m) : -1.0;
-    if (v->orbit.is_hyperbolic) snprintf(ap_s, sizeof(ap_s), "ESC");
-    else if (ap_alt > 0.0) snprintf(ap_s, sizeof(ap_s), "%.1f KM", ap_alt * 1.0e-3);
+    if (v->orbit.is_hyperbolic) snprintf(ap_s, sizeof(ap_s), "%s", SIM_TR("ESC", "ОТЛЕТ"));
+    else if (ap_alt > 0.0) snprintf(ap_s, sizeof(ap_s), "%.1f %s", ap_alt * 1.0e-3, u_km);
     else snprintf(ap_s, sizeof(ap_s), "---");
 
-    if (v->orbit.valid && pe_alt > -body->radius_m * 0.5) snprintf(pe_s, sizeof(pe_s), "%.1f KM", pe_alt * 1.0e-3);
+    if (v->orbit.valid && pe_alt > -body->radius_m * 0.5) snprintf(pe_s, sizeof(pe_s), "%.1f %s", pe_alt * 1.0e-3, u_km);
     else snprintf(pe_s, sizeof(pe_s), "---");
 
     bool use_orb = (v->altitude_m > body->atmo_height_m * 0.75 || body->atmo_height_m < 1.0);
@@ -813,19 +948,23 @@ static inline void sim_hud_gpu_build(SimHudGpuBatch *b, const SimVessel *v, cons
     int mm = ((int)(v->met_s / 60.0)) % 60;
     int ms = ((int)v->met_s) % 60;
 
-    char line1[160], line2[160];
-    snprintf(line1, sizeof(line1), "SOI:%s  |  ALT:%s  |  %s:%.0f M/S  |  AP:%s  |  PE:%s",
-             body->name, alt_s, use_orb ? "ORB" : "SRF", disp_v, ap_s, pe_s);
+    char line1[192], line2[192];
+    snprintf(line1, sizeof(line1), "%s:%s | %s:%s | %s:%.0f %s | %s:%s | %s:%s",
+             SIM_TR("SOI", "ТЕЛО"), body->name,
+             SIM_TR("ALT", "ВЫС"), alt_s,
+             use_orb ? SIM_TR("ORB", "ОРБ") : SIM_TR("SRF", "ПОВ"), disp_v, u_mps,
+             SIM_TR("AP", "АП"), ap_s, SIM_TR("PE", "ПЕ"), pe_s);
     sim_hud_gpu_text(b, 26.0f, 16.0f, fs, 0.92f, 0.97f, 1.00f, 1.0f, line1);
 
-    const char *st_str = (v->state == SIM_FLIGHT_LANDED) ? "PAD"
-                       : ((v->state == SIM_FLIGHT_CRASHED) ? "CRASH"
-                       : (v->on_rails ? "RAILS" : "FLY"));
-    snprintf(line2, sizeof(line2), "%s  |  MET T+%02d:%02d:%02d  |  WARP:%.0fX%s  |  Q:%.1f KPA  |  %s  |  %.0f FPS",
+    const char *st_str = (v->state == SIM_FLIGHT_LANDED) ? SIM_TR("PAD", "СТАРТ")
+                       : ((v->state == SIM_FLIGHT_CRASHED) ? SIM_TR("CRASH", "АВАРИЯ")
+                       : (v->on_rails ? SIM_TR("RAILS", "ОРБИТА") : SIM_TR("FLY", "ПОЛЕТ")));
+    snprintf(line2, sizeof(line2), "%s | T+%02d:%02d:%02d | %s:%.0fX%s | Q:%.1f %s | %s | %.0f FPS",
              v->bp.name, mh, mm, ms,
-             sim_solar_current_warp(sys), sys->paused ? " PAUSE" : "",
-             v->dyn_pressure_pa * 1.0e-3,
-             ui->map_mode ? "MAP" : st_str,
+             SIM_TR("WARP", "УСК"), sim_solar_current_warp(sys),
+             sys->paused ? SIM_TR(" PAUSE", " ПАУЗА") : "",
+             v->dyn_pressure_pa * 1.0e-3, SIM_TR("KPA", "КПА"),
+             ui->map_mode ? SIM_TR("MAP", "КАРТА") : st_str,
              ui->fps);
     sim_hud_gpu_text(b, 26.0f, 38.0f, fs * 0.84f, 0.62f, 0.85f, 0.98f, 0.95f, line2);
 
@@ -842,15 +981,15 @@ static inline void sim_hud_gpu_build(SimHudGpuBatch *b, const SimVessel *v, cons
         float tg = (v->throttle > 0.85) ? 0.44f : 0.72f;
         sim_hud_gpu_rect(b, tx + 2.0f, ty + th - fill_h, tw - 4.0f, fill_h, tr, tg, 0.14f, 0.98f);
     }
-    sim_hud_gpu_text(b, tx - 3.0f, py + 10.0f, 12.0f, 0.95f, 0.82f, 0.42f, 1.0f, "THR");
-    char buf[64];
+    sim_hud_gpu_text(b, tx - 3.0f, py + 10.0f, 11.5f, 0.95f, 0.82f, 0.42f, 1.0f, SIM_TR("THR", "ТЯГА"));
+    char buf[96];
     snprintf(buf, sizeof(buf), "%3.0f%%", v->throttle * 100.0);
     sim_hud_gpu_text(b, tx - 4.0f, ty + th + 6.0f, 12.0f, 0.95f, 0.88f, 0.58f, 1.0f, buf);
 
     float sx = px + 48.0f;
-    snprintf(buf, sizeof(buf), "STAGE %d/%d  %s",
-             v->current_stage + 1, v->bp.stage_count,
-             v->stage_ignited ? "ACTIVE" : "SAFE");
+    snprintf(buf, sizeof(buf), "%s %d/%d  %s",
+             SIM_TR("STAGE", "СТУП"), v->current_stage + 1, v->bp.stage_count,
+             v->stage_ignited ? SIM_TR("ACTIVE", "АКТИВ") : SIM_TR("SAFE", "СТОП"));
     sim_hud_gpu_text(b, sx, py + 12.0f, 15.0f,
                      v->stage_ignited ? 0.34f : 0.96f,
                      v->stage_ignited ? 0.96f : 0.76f,
@@ -868,26 +1007,29 @@ static inline void sim_hud_gpu_build(SimHudGpuBatch *b, const SimVessel *v, cons
         sim_hud_gpu_rect(b, sx + 2.0f, py + 36.0f, 206.0f * (float)fuel_f, 10.0f, fc_r, fc_g, fc_b, 0.98f);
     }
 
-    snprintf(buf, sizeof(buf), "FUEL:%3.0f%%   TWR:%.2f", fuel_f * 100.0, v->current_twr);
+    snprintf(buf, sizeof(buf), "%s:%3.0f%%  TWR:%.2f", SIM_TR("FUEL", "ТОПЛ"), fuel_f * 100.0, v->current_twr);
     sim_hud_gpu_text(b, sx, py + 56.0f, 13.5f, 0.88f, 0.94f, 1.00f, 1.0f, buf);
 
-    snprintf(buf, sizeof(buf), "STG DV: %5.0f M/S", v->stage_dv_mps);
+    snprintf(buf, sizeof(buf), "%s: %5.0f %s", SIM_TR("STG DV", "СТП ΔV"), v->stage_dv_mps, u_mps);
     sim_hud_gpu_text(b, sx, py + 76.0f, 13.5f, 0.56f, 0.92f, 1.00f, 1.0f, buf);
 
-    snprintf(buf, sizeof(buf), "TOT DV: %5.0f M/S", v->total_dv_mps);
+    snprintf(buf, sizeof(buf), "%s: %5.0f %s", SIM_TR("TOT DV", "ВСЕ ΔV"), v->total_dv_mps, u_mps);
     sim_hud_gpu_text(b, sx, py + 96.0f, 13.5f, 0.44f, 0.84f, 0.98f, 1.0f, buf);
 
-    snprintf(buf, sizeof(buf), "MASS:%.1f T   G:%.1f", v->current_mass_kg * 1.0e-3, v->g_force);
+    snprintf(buf, sizeof(buf), "%s:%.1f %s  G:%.1f", SIM_TR("MASS", "МАСС"), v->current_mass_kg * 1.0e-3, SIM_TR("T", "Т"), v->g_force);
     sim_hud_gpu_text(b, sx, py + 116.0f, 13.5f, 0.78f, 0.85f, 0.94f, 1.0f, buf);
 
-    snprintf(buf, sizeof(buf), "V/S:%+.0f M/S", v->vert_speed_mps);
+    snprintf(buf, sizeof(buf), "%s:%+.0f %s", SIM_TR("V/S", "ВЕРТ"), v->vert_speed_mps, u_mps);
     sim_hud_gpu_text(b, sx, py + 136.0f, 13.5f, 0.76f, 0.88f, 0.96f, 1.0f, buf);
 
     /* Status indicator pills (SAS / SHD / BLM) */
     float pill_y = py + 154.0f;
-    sim_hud_gpu_text(b, sx,         pill_y, 11.5f, v->sas_damp ? 0.30f : 0.92f, v->sas_damp ? 0.96f : 0.42f, 0.40f, 1.0f, v->sas_damp ? "SAS:ON" : "SAS:OFF");
-    sim_hud_gpu_text(b, sx + 74.0f, pill_y, 11.5f, ui->shadows_on ? 0.38f : 0.65f, ui->shadows_on ? 0.88f : 0.68f, 0.98f, 1.0f, ui->shadows_on ? "SHD:ON" : "SHD:OFF");
-    sim_hud_gpu_text(b, sx + 148.0f,pill_y, 11.5f, ui->bloom_on ? 0.98f : 0.65f, ui->bloom_on ? 0.78f : 0.68f, 0.36f, 1.0f, ui->bloom_on ? "BLM:ON" : "BLM:OFF");
+    sim_hud_gpu_text(b, sx,         pill_y, 11.5f, v->sas_damp ? 0.30f : 0.92f, v->sas_damp ? 0.96f : 0.42f, 0.40f, 1.0f,
+                     v->sas_damp ? SIM_TR("SAS:ON", "САС:ВКЛ") : SIM_TR("SAS:OFF", "САС:ВЫК"));
+    sim_hud_gpu_text(b, sx + 74.0f, pill_y, 11.5f, ui->shadows_on ? 0.38f : 0.65f, ui->shadows_on ? 0.88f : 0.68f, 0.98f, 1.0f,
+                     ui->shadows_on ? SIM_TR("SHD:ON", "ТЕН:ВКЛ") : SIM_TR("SHD:OFF", "ТЕН:ВЫК"));
+    sim_hud_gpu_text(b, sx + 148.0f,pill_y, 11.5f, ui->bloom_on ? 0.98f : 0.65f, ui->bloom_on ? 0.78f : 0.68f, 0.36f, 1.0f,
+                     ui->bloom_on ? SIM_TR("BLM:ON", "БЛМ:ВКЛ") : SIM_TR("BLM:OFF", "БЛМ:ВЫК"));
 
     /* 3. 3D NavBall Bezel, Vector Markers & Digital Readout
      *    Desktop : Bottom-Center (classic KSP position)
@@ -955,7 +1097,7 @@ static inline void sim_hud_gpu_build(SimHudGpuBatch *b, const SimVessel *v, cons
     sim_hud_gpu_rect(b, nb_cx - 2.0f, nb_cy - 2.0f, 4.0f, 4.0f, 1.00f, 0.86f, 0.25f, 1.0f);
 
     /* Digital Heading & Pitch box under NavBall (right-clamped on mobile so it never clips off-screen) */
-    snprintf(buf, sizeof(buf), "HDG %03.0f   PIT %+03.0f", v->heading_deg, v->pitch_deg);
+    snprintf(buf, sizeof(buf), "%s %03.0f  %s %+03.0f", SIM_TR("HDG", "КУР"), v->heading_deg, SIM_TR("PIT", "ТАН"), v->pitch_deg);
     float hdg_w = ui->mobile_layout ? (176.0f * nb_sc) : 192.0f;
     float hdg_h = ui->mobile_layout ? (20.0f  * nb_sc) : 20.0f;
     float hdg_x = nb_cx - hdg_w * 0.5f;
@@ -972,7 +1114,7 @@ static inline void sim_hud_gpu_build(SimHudGpuBatch *b, const SimVessel *v, cons
     if (ui->show_help) {
         float hx = win_w - 252.0f, hy = 72.0f;
         sim_hud_gpu_panel(b, hx, hy, 238.0f, 178.0f, 0.22f, 0.72f, 0.98f);
-        const char *lines[10] = {
+        const char *lines_en[10] = {
             "SPACE : STAGE / IGNITE",
             "Z / X : FULL / CUT THR",
             "SHFT/CTL : THROTTLE",
@@ -981,9 +1123,22 @@ static inline void sim_hud_gpu_build(SimHudGpuBatch *b, const SimVessel *v, cons
             "F1-F3 : ROCKET PRESET",
             "F6:PAD F7:LEO F8:MOON",
             ", / . : WARP  P : PAUSE",
-            "F : SHADOWS  B : BLOOM",
-            "H : HIDE HELP  G : ATMO"
+            "V : VAB   C : CAM / IVA",
+            "H : HIDE HELP  K : GNC"
         };
+        const char *lines_ru[10] = {
+            "ПРОБЕЛ : СТУПЕНЬ / ПУСК",
+            "Z / X : 100% / СТОП ТЯГИ",
+            "SHIFT/CTRL : ТЯГА +/-",
+            "WASDQE : ОРИЕНТАЦИЯ",
+            "T : САС   M : КАРТА",
+            "F1-F3 : ПРЕСЕТЫ РАКЕТ",
+            "F6:СТАРТ F7:НОО F8:ЛУНА",
+            ", / . : УСКОР  P : ПАУЗА",
+            "V : АНГАР  C : КАМЕРА/ИВА",
+            "H : СКРЫТЬ  K : БЦВМ GNC"
+        };
+        const char **lines = sim_lang_is_ru() ? lines_ru : lines_en;
         for (int i = 0; i < 10; ++i) {
             sim_hud_gpu_text(b, hx + 10.0f, hy + 8.0f + (float)i * 16.5f,
                              12.5f, 0.80f, 0.90f, 0.98f, 0.95f, lines[i]);

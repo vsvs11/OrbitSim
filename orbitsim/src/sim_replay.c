@@ -1,4 +1,5 @@
 #include "sim_replay.h"
+#include "sim_i18n.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -456,10 +457,10 @@ void sim_replay_append_hud(const SimReplaySystem *rp, SimHudGpuBatch *batch,
     if (cs->elapsed_s > 0.35 && cs->menu_alpha < 0.85f) {
         float a_sig = sim_smoothstepf(0.35f, 0.90f, (float)cs->elapsed_s) * (1.0f - cs->menu_alpha);
         if (a_sig > 0.02f) {
-            sim_hud_gpu_text(batch, win_w * 0.5f - 118.0f, win_h * 0.46f, 18.0f,
-                             0.95f, 0.24f, 0.14f, a_sig, "TELEMETRY SIGNAL LOST");
-            sim_hud_gpu_text(batch, win_w * 0.5f - 108.0f, win_h * 0.52f, 12.0f,
-                             0.65f, 0.68f, 0.72f, a_sig * 0.85f, "[CLICK OR SPACE TO SKIP]");
+            sim_hud_gpu_text(batch, win_w * 0.5f - 124.0f, win_h * 0.46f, 18.0f,
+                             0.95f, 0.24f, 0.14f, a_sig, SIM_TR("TELEMETRY SIGNAL LOST", "СВЯЗЬ С КОРАБЛЕМ ПОТЕРЯНА"));
+            sim_hud_gpu_text(batch, win_w * 0.5f - 114.0f, win_h * 0.52f, 12.0f,
+                             0.65f, 0.68f, 0.72f, a_sig * 0.85f, SIM_TR("[CLICK OR SPACE TO SKIP]", "[КЛИК ИЛИ ПРОБЕЛ - ПРОПУСТИТЬ]"));
         }
     }
 
@@ -475,36 +476,37 @@ void sim_replay_append_hud(const SimReplaySystem *rp, SimHudGpuBatch *batch,
     sim_hud_gpu_rect(batch, px, py, pw, 3.0f, 0.96f, 0.24f, 0.14f, 0.95f * ma);
     sim_hud_gpu_rect(batch, px, py + ph - 2.0f, pw, 2.0f, 0.96f, 0.24f, 0.14f, 0.55f * ma);
 
-    sim_hud_gpu_text(batch, px + 18.0f, py + 14.0f, 16.0f, 1.00f, 0.36f, 0.22f, ma, "MISSION FAILURE - CRAFT LOST");
+    sim_hud_gpu_text(batch, px + 18.0f, py + 14.0f, 16.0f, 1.00f, 0.36f, 0.22f, ma,
+                     SIM_TR("MISSION FAILURE - CRAFT LOST", "АВАРИЯ - КОРАБЛЬ УНИЧТОЖЕН"));
     sim_hud_gpu_text(batch, px + 18.0f, py + 36.0f, 12.0f, 0.94f, 0.74f, 0.46f, ma, cs->cause_label);
 
     /* Impact Telemetry Box */
     sim_hud_gpu_rect(batch, px + 16.0f, py + 58.0f, pw - 32.0f, 76.0f, 0.07f, 0.09f, 0.13f, 0.90f * ma);
-    char l1[72], l2[72], l3[72];
+    char l1[96], l2[96], l3[96];
     int mh = (int)(cs->met_s / 3600.0);
     int mm = ((int)(cs->met_s / 60.0)) % 60;
     int ms = ((int)cs->met_s) % 60;
-    snprintf(l1, sizeof(l1), "CRAFT: %.20s  |  BODY: %s", cs->craft_name, cs->body_name);
-    snprintf(l2, sizeof(l2), "IMPACT VELOCITY: %.1f M/S  |  PEAK: %.0f G", cs->impact_speed_mps, cs->peak_g_est);
-    snprintf(l3, sizeof(l3), "MISSION ELAPSED TIME: T+%02d:%02d:%02d", mh, mm, ms);
+    snprintf(l1, sizeof(l1), "%s: %.20s | %s: %s", SIM_TR("CRAFT", "АППАРАТ"), cs->craft_name, SIM_TR("BODY", "ТЕЛО"), cs->body_name);
+    snprintf(l2, sizeof(l2), "%s: %.1f %s | %.0f G", SIM_TR("IMPACT", "УДАР"), cs->impact_speed_mps, SIM_TR("M/S", "М/С"), cs->peak_g_est);
+    snprintf(l3, sizeof(l3), "%s: T+%02d:%02d:%02d", SIM_TR("MISSION TIME", "ВРЕМЯ ПОЛЕТА"), mh, mm, ms);
     sim_hud_gpu_text(batch, px + 26.0f, py + 68.0f,  12.0f, 0.92f, 0.96f, 1.00f, ma, l1);
     sim_hud_gpu_text(batch, px + 26.0f, py + 88.0f,  12.0f, 1.00f, 0.62f, 0.36f, ma, l2);
     sim_hud_gpu_text(batch, px + 26.0f, py + 108.0f, 11.5f, 0.72f, 0.84f, 0.94f, ma, l3);
 
     /* 4 Recovery Action Buttons */
     const SimWorldSnapshot *anc = sim_replay_latest_anchor(rp);
-    char anc_btn[64];
+    char anc_btn[80];
     if (anc) {
-        snprintf(anc_btn, sizeof(anc_btn), "LOAD ANCHOR: %.26s", anc->label);
+        snprintf(anc_btn, sizeof(anc_btn), "%s: %.22s", SIM_TR("LOAD ANCHOR", "ТОЧКА"), anc->label);
     } else {
-        snprintf(anc_btn, sizeof(anc_btn), "LOAD LAST ANCHOR (NONE)");
+        snprintf(anc_btn, sizeof(anc_btn), "%s", SIM_TR("LOAD LAST ANCHOR (NONE)", "ТОЧКА СОХРАНЕНИЯ (НЕТ)"));
     }
 
     const char *labels[4] = {
-        "REWIND 15 SECONDS BACK",
+        SIM_TR("REWIND 15 SECONDS BACK", "ОТМОТАТЬ НА 15 СЕК НАЗАД"),
         anc_btn,
-        "REVERT TO LAUNCHPAD",
-        "RETURN TO VAB HANGAR"
+        SIM_TR("REVERT TO LAUNCHPAD", "ВЕРНУТЬСЯ НА СТАРТ"),
+        SIM_TR("RETURN TO VAB HANGAR", "ВЕРНУТЬСЯ В АНГАР VAB")
     };
     const bool enabled[4] = {
         (rp->ring_count > 0),

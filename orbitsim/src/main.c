@@ -298,7 +298,7 @@ static void android_prepare_storage_and_assets(void) {
     mkdir("texturepacks", 0755);
 
     /* Refresh extracted assets whenever asset stamp version changes */
-    const char *stamp_file = ".orbitsim_assets_v061";
+    const char *stamp_file = ".orbitsim_assets_v062";
     struct stat st_chk;
     bool need_extract = (stat(stamp_file, &st_chk) != 0);
 
@@ -2753,12 +2753,15 @@ static bool draw_frame(VkApp *app, const SimCamera *map_cam, SimWorld *world,
     VkResult pres = vkQueuePresentKHR(app->present_queue, &pi);
 #ifdef __ANDROID__
     if (pres == VK_ERROR_OUT_OF_DATE_KHR || app->framebuffer_resized) {
-#else
-    if (pres == VK_ERROR_OUT_OF_DATE_KHR || pres == VK_SUBOPTIMAL_KHR || app->framebuffer_resized) {
-#endif
         app->framebuffer_resized = false;
         if (!recreate_swapchain(app)) return false;
     } else if (pres != VK_SUCCESS && pres != VK_SUBOPTIMAL_KHR) {
+#else
+    if (pres == VK_ERROR_OUT_OF_DATE_KHR || pres == VK_SUBOPTIMAL_KHR || app->framebuffer_resized) {
+        app->framebuffer_resized = false;
+        if (!recreate_swapchain(app)) return false;
+    } else if (pres != VK_SUCCESS) {
+#endif
         fprintf(stderr, "[Vulkan ERROR] vkQueuePresentKHR failed (%d)\n", (int)pres);
         return false;
     }
@@ -3228,7 +3231,7 @@ int main(int argc, char **argv) {
                                 world->name, sim_world_count_active(world));
                     }
                 } else if (key == SDLK_F1 || key == SDLK_F2 || key == SDLK_F3) {
-                    int32_t preset = (key == SDLK_F1) ? 0 : ((key == SDLK_F2) ? 1 : 2);
+                    int32_t preset = (key == SDLK_F1) ? 0 : ((key == SDLK_F2) ? 1 : (shift ? 3 : 2));
                     world->solar.warp_index = 0;
                     vstate.pad_body = SIM_BODY_EARTH;
                     sim_gnc_abort(&gnc);

@@ -1,4 +1,5 @@
 #include "sim_gnc.h"
+#include "sim_i18n.h"
 
 #include <ctype.h>
 #include <math.h>
@@ -349,9 +350,10 @@ void sim_gnc_recompute_solutions(SimGncState *g, const SimWorld *w) {
     if (tb_idx >= 0 && tb_idx < SIM_BODY_COUNT && tb_idx != v->soi_body) {
         const SimCelestialBody *tb = &w->solar.bodies[tb_idx];
         if (tb->parent_idx == v->soi_body) {
-            /* Direct satellite transfer (e.g., Earth LEO -> Moon) */
+            /* Direct satellite transfer (e.g., Earth LEO -> Moon) using actual elliptic radius */
             double r1 = fmax(vec3d_len(v->rel_pos_m), b->radius_m + 100000.0);
-            double r2 = tb->a_m;
+            double r2_cur = vec3d_len(vec3d_sub(tb->pos_m, b->pos_m));
+            double r2 = (r2_cur > b->radius_m * 2.0) ? (0.5 * (tb->a_m + r2_cur)) : tb->a_m;
             if (r2 > r1 * 1.1) {
                 double a_tr = 0.5 * (r1 + r2);
                 double v_circ = sqrt(b->mu_m3s2 / r1);
@@ -459,11 +461,26 @@ static void gnc_step_ascent(SimGncState *g, SimWorld *w, SimWorldEntity *ent, Si
         snprintf(g->status_line, sizeof(g->status_line), "ASC: VERTICAL CLIMB");
     } else if (g->asc_phase == SIM_ASC_GRAV_TURN) {
         double h0 = g->asc_turn_start_km * 1000.0;
-        double h1 = fmax(g->asc_turn_end_km * 1000.0, h0 + 5000.0);
-        double frac = gnc_clampd((alt_m - h0) / (h1 - h0), 0.0, 1.0);
-        /* Smooth power-law gravity turn pitch schedule: 90 deg -> 2 deg */
-        double pitch_cmd = 90.0 * pow(1.0 - frac, 0.72);
-        if (pitch_cmd < 2.0) pitch_cmd = 2.0;
+        double h1 = fmax(g->asc_turn_end_km * 1000.0, h0 + 20000.0);
+        double pitch_cmd;
+        if (alt_m < h1) {
+            /* Atmospheric gravity turn: 90 deg -> 26 deg smoothly */
+            double frac = gnc_clampd((alt_m - h0) / (h1 - h0), 0.0, 1.0);
+            pitch_cmd = 90.0 - 64.0 * pow(frac, 0.78);
+        } else {
+            /* Closed-loop upper-atmosphere PEG-style T_ap hold (prevents diving back into atmo!) */
+            double t_ap = gnc_time_to_apsis(&v->orbit, true);
+            if (v->vert_speed_mps < 0.0) {
+                pitch_cmd = 22.0;
+            } else if (t_ap < 35.0) {
+                pitch_cmd = 16.0 + (35.0 - t_ap) * 0.45;
+            } else if (t_ap > 75.0) {
+                pitch_cmd = 4.0 - (t_ap - 75.0) * 0.12;
+            } else {
+                pitch_cmd = 16.0 - (t_ap - 35.0) * 0.30;
+            }
+            pitch_cmd = gnc_clampd(pitch_cmd, -5.0, 30.0);
+        }
 
         Vec3d tgt = gnc_enu_dir_from_pitch_hdg(v, &w->solar, pitch_cmd, g->asc_azimuth_deg);
         gnc_steer_toward(v, tgt, false, vec3d_make(0, 0, 0), io_ctrl);
@@ -471,20 +488,21 @@ static void gnc_step_ascent(SimGncState *g, SimWorld *w, SimWorldEntity *ent, Si
         /* Dynamic pressure (Max-Q) throttle limiter */
         double thr = 1.0;
         double q_kpa = v->dyn_pressure_pa * 1.0e-3;
-        if (g->asc_max_q_kpa > 1.0 && q_kpa > g->asc_max_q_kpa * 0.85) {
-            double excess = (q_kpa - g->asc_max_q_kpa * 0.85) / (g->asc_max_q_kpa * 0.30);
-            thr = gnc_clampd(1.0 - excess * 0.65, 0.35, 1.0);
+        if (g->asc_max_q_kpa > 1.0 && q_kpa > g->asc_max_q_kpa * 0.90) {
+            double excess = (q_kpa - g->asc_max_q_kpa * 0.90) / (g->asc_max_q_kpa * 0.30);
+            thr = gnc_clampd(1.0 - excess * 0.45, 0.55, 1.0);
         }
-        /* Fine throttle near target Ap */
-        if (target_ap_m - ap_alt_m < 8000.0) {
-            thr = fmin(thr, gnc_clampd((target_ap_m - ap_alt_m) / 8000.0, 0.15, 1.0));
+        /* Fine throttle near target Ap ONLY when climbing cleanly */
+        if (target_ap_m - ap_alt_m < 4000.0 && v->vert_speed_mps > 25.0) {
+            thr = fmin(thr, gnc_clampd((target_ap_m - ap_alt_m) / 4000.0, 0.35, 1.0));
         }
         v->throttle = thr;
-        snprintf(g->status_line, sizeof(g->status_line), "ASC: TURN PIT %.0f DEG", pitch_cmd);
+        snprintf(g->status_line, sizeof(g->status_line), "%s %.0f",
+                 SIM_TR("ASC: TURN PIT", "ВЫВОД: ТАНГ"), pitch_cmd);
     } else if (g->asc_phase == SIM_ASC_COAST_AP) {
         v->throttle = 0.0;
-        Vec3d pro = vec3d_norm(v->rel_vel_mps);
-        gnc_steer_toward(v, pro, false, vec3d_make(0, 0, 0), io_ctrl);
+        Vec3d horiz = gnc_enu_dir_from_pitch_hdg(v, &w->solar, 0.0, g->asc_azimuth_deg);
+        gnc_steer_toward(v, horiz, false, vec3d_make(0, 0, 0), io_ctrl);
 
         double t_ap = gnc_time_to_apsis(&v->orbit, true);
         double r_ap = v->orbit.valid ? v->orbit.ap_m : (b->radius_m + target_ap_m);
@@ -493,32 +511,35 @@ static void gnc_step_ascent(SimGncState *g, SimWorld *w, SimWorldEntity *ent, Si
         double circ_dv = fmax(v_circ - v_at_ap, 0.0);
         double tb = sim_gnc_calc_burn_time_s(v, circ_dv);
 
-        if (t_ap <= fmax(tb * 0.52, 8.0) || v->vert_speed_mps < 2.0) {
+        if (t_ap <= fmax(tb * 0.55 + 4.0, 10.0) || v->vert_speed_mps < -2.0) {
             g->asc_phase = SIM_ASC_CIRC_BURN;
         }
-        snprintf(g->status_line, sizeof(g->status_line), "ASC: COAST AP T-%.0fS", t_ap);
+        snprintf(g->status_line, sizeof(g->status_line), "%s T-%.0fS",
+                 SIM_TR("ASC: COAST AP", "ДРЕЙФ К АП"), t_ap);
     } else if (g->asc_phase == SIM_ASC_CIRC_BURN) {
-        /* Point prograde & burn until periapsis reaches target_ap - 4 km */
-        Vec3d east, north, up;
-        sim_vessel_enu_basis(v, &w->solar, &east, &north, &up);
-        Vec3d h_vel = vec3d_sub(v->rel_vel_mps, vec3d_scale(up, vec3d_dot(v->rel_vel_mps, up)));
-        Vec3d burn_dir = (vec3d_len(h_vel) > 10.0) ? vec3d_norm(h_vel) : vec3d_norm(v->rel_vel_mps);
+        /* Horizontal burn with gentle vertical-speed pitch hold to stay safely out of atmosphere */
+        double pitch_circ = (v->vert_speed_mps < -5.0) ? gnc_clampd(-v->vert_speed_mps * 0.25, 2.0, 14.0) : 0.0;
+        Vec3d burn_dir = gnc_enu_dir_from_pitch_hdg(v, &w->solar, pitch_circ, g->asc_azimuth_deg);
         double err = gnc_steer_toward(v, burn_dir, false, vec3d_make(0, 0, 0), io_ctrl);
 
+        double safe_pe = fmax(b->atmo_height_m + 45000.0, target_ap_m - 20000.0);
         double pe_err = target_ap_m - pe_alt_m;
-        if (pe_err <= 2500.0 && pe_alt_m > b->atmo_height_m + 15000.0) {
+        if ((pe_alt_m >= safe_pe && (pe_err <= 20000.0 || ap_alt_m >= target_ap_m + 20000.0)) ||
+            (pe_alt_m >= target_ap_m - 3000.0)) {
             v->throttle = 0.0;
             g->asc_phase = SIM_ASC_COMPLETE;
             g->mode = SIM_GNC_OFF;
-            snprintf(g->status_line, sizeof(g->status_line), "ORBIT CIRCULARIZED!");
+            snprintf(g->status_line, sizeof(g->status_line), "%s",
+                     SIM_TR("ORBIT CIRCULARIZED!", "ОРБИТА ДОСТИГНУТА!"));
             return;
         }
-        if (err < 0.22) {
-            v->throttle = gnc_clampd(pe_err / 25000.0, 0.12, 1.0);
+        if (err < 0.28) {
+            v->throttle = (pe_err < 28000.0) ? gnc_clampd(pe_err / 28000.0, 0.20, 1.0) : 1.0;
         } else {
             v->throttle = 0.0;
         }
-        snprintf(g->status_line, sizeof(g->status_line), "ASC: CIRC PE %.0f KM", pe_alt_m * 1.0e-3);
+        snprintf(g->status_line, sizeof(g->status_line), "%s %.0f %s",
+                 SIM_TR("ASC: CIRC PE", "КРУГ ПЕ"), pe_alt_m * 1.0e-3, SIM_TR("KM", "КМ"));
     }
 }
 
@@ -560,6 +581,12 @@ static void gnc_step_maneuver(SimGncState *g, SimWorld *w, SimWorldEntity *ent,
         }
         snprintf(g->status_line, sizeof(g->status_line), "NODE T-%.0fS (TB %.1fS)", fmax(t_rem, 0.0), tb);
     } else {
+        /* Track live orbital prograde/retrograde for long pure-tangent burns (minimizes TLI losses!) */
+        if (fabs(g->node_dv_nrm_mps) < 1.0 && fabs(g->node_dv_rad_mps) < 1.0 &&
+            fabs(g->node_dv_pro_mps) > 50.0 && vec3d_len(v->rel_vel_mps) > 10.0) {
+            Vec3d live_pro = vec3d_norm(v->rel_vel_mps);
+            g->node_burn_dir_w = (g->node_dv_pro_mps >= 0.0) ? live_pro : vec3d_scale(live_pro, -1.0);
+        }
         /* Subtract true thrust acceleration applied on previous step (gravity-free dV metering!) */
         if (v->current_thrust_n > 1.0 && v->current_mass_kg > 10.0 && dt_sim > 0.0) {
             Vec3d nose_w = quatd_rotate_vec3(v->att, vec3d_make(0.0, 1.0, 0.0));
@@ -1314,12 +1341,15 @@ void sim_gnc_append_hud(const SimGncState *g, const SimWorld *w,
                       active_ap ? 0.28f : 0.22f, active_ap ? 0.94f : 0.72f, active_ap ? 0.52f : 0.98f);
 
     /* Title bar + Close button */
-    sim_hud_gpu_text(batch, px + 10.0f, py + 7.0f, 13.0f, 0.95f, 0.98f, 1.00f, 1.0f, "GNC FLIGHT COMPUTER [K]");
+    sim_hud_gpu_text(batch, px + 10.0f, py + 7.0f, 13.0f, 0.95f, 0.98f, 1.00f, 1.0f,
+                     SIM_TR("GNC FLIGHT COMPUTER [K]", "БЦВМ АВТОПИЛОТ [K]"));
     sim_hud_gpu_rect(batch, px + pw - 24.0f, py + 4.0f, 18.0f, 18.0f, 0.45f, 0.12f, 0.14f, 0.92f);
     sim_hud_gpu_text(batch, px + pw - 20.0f, py + 6.5f, 12.0f, 1.00f, 0.88f, 0.88f, 1.0f, "X");
 
     /* 4 Tabs */
-    const char *tabs[4] = { "ASCENT", "MANV", "XFER", "ATT/LND" };
+    const char *tabs_en[4] = { "ASCENT", "MANV", "XFER", "ATT/LND" };
+    const char *tabs_ru[4] = { "ВЫВОД",  "МАНЕВР", "ПЕРЕЛЕТ", "ОРИЕНТ" };
+    const char **tabs = sim_lang_is_ru() ? tabs_ru : tabs_en;
     float tw = (pw - 12.0f) * 0.25f;
     for (int i = 0; i < 4; ++i) {
         bool sel = ((int)g->active_tab == i);
@@ -1335,59 +1365,67 @@ void sim_gnc_append_hud(const SimGncState *g, const SimWorld *w,
     char buf[72];
 
     if (g->active_tab == SIM_GNC_TAB_ASCENT) {
-        gnc_draw_field_row(g, w, batch, SIM_GNC_F_ASC_AP_KM,         "TARGET AP (KM)", g->asc_target_ap_km,  px, cy + 0.0f,  pw);
-        gnc_draw_field_row(g, w, batch, SIM_GNC_F_ASC_AZIMUTH,       "AZIMUTH (DEG)",  g->asc_azimuth_deg,   px, cy + 23.0f, pw);
-        gnc_draw_field_row(g, w, batch, SIM_GNC_F_ASC_TURN_START_KM, "TURN ST (KM)",   g->asc_turn_start_km, px, cy + 46.0f, pw);
-        gnc_draw_field_row(g, w, batch, SIM_GNC_F_ASC_TURN_END_KM,   "TURN END (KM)",  g->asc_turn_end_km,   px, cy + 69.0f, pw);
-        gnc_draw_field_row(g, w, batch, SIM_GNC_F_ASC_MAX_Q_KPA,     "MAX-Q (KPA)",    g->asc_max_q_kpa,     px, cy + 92.0f, pw);
+        gnc_draw_field_row(g, w, batch, SIM_GNC_F_ASC_AP_KM,         SIM_TR("TARGET AP (KM)", "АПОГЕЙ (КМ)"),  g->asc_target_ap_km,  px, cy + 0.0f,  pw);
+        gnc_draw_field_row(g, w, batch, SIM_GNC_F_ASC_AZIMUTH,       SIM_TR("AZIMUTH (DEG)",  "АЗИМУТ (ГРАД)"),g->asc_azimuth_deg,   px, cy + 23.0f, pw);
+        gnc_draw_field_row(g, w, batch, SIM_GNC_F_ASC_TURN_START_KM, SIM_TR("TURN ST (KM)",   "НАЧ ПОВ (КМ)"), g->asc_turn_start_km, px, cy + 46.0f, pw);
+        gnc_draw_field_row(g, w, batch, SIM_GNC_F_ASC_TURN_END_KM,   SIM_TR("TURN END (KM)",  "КОН ПОВ (КМ)"), g->asc_turn_end_km,   px, cy + 69.0f, pw);
+        gnc_draw_field_row(g, w, batch, SIM_GNC_F_ASC_MAX_Q_KPA,     SIM_TR("MAX-Q (KPA)",    "МАКС-Q (КПА)"), g->asc_max_q_kpa,     px, cy + 92.0f, pw);
 
         float cby = cy + 120.0f;
-        sim_hud_gpu_text(batch, px + 10.0f, cby + 3.0f, 11.5f,
+        sim_hud_gpu_text(batch, px + 10.0f, cby + 3.0f, 11.0f,
                          g->asc_auto_stage ? 0.36f : 0.70f, g->asc_auto_stage ? 0.96f : 0.74f, 0.56f, 1.0f,
-                         g->asc_auto_stage ? "[X] AUTO-STAGE" : "[ ] AUTO-STAGE");
-        sim_hud_gpu_text(batch, px + pw * 0.52f, cby + 3.0f, 11.5f,
+                         g->asc_auto_stage ? SIM_TR("[X] AUTO-STAGE", "[X] АВТО-СТУП") : SIM_TR("[ ] AUTO-STAGE", "[ ] АВТО-СТУП"));
+        sim_hud_gpu_text(batch, px + pw * 0.52f, cby + 3.0f, 11.0f,
                          g->asc_auto_circ ? 0.36f : 0.70f, g->asc_auto_circ ? 0.96f : 0.74f, 0.56f, 1.0f,
-                         g->asc_auto_circ ? "[X] AUTO-CIRC" : "[ ] AUTO-CIRC");
+                         g->asc_auto_circ ? SIM_TR("[X] AUTO-CIRC", "[X] КРУГОВАЯ") : SIM_TR("[ ] AUTO-CIRC", "[ ] КРУГОВАЯ"));
 
         sim_hud_gpu_rect(batch, px + 8.0f, btn_y, pw * 0.52f, 24.0f, 0.12f, 0.46f, 0.28f, 0.95f);
-        sim_hud_gpu_text(batch, px + 26.0f, btn_y + 6.0f, 12.0f, 0.92f, 1.00f, 0.94f, 1.0f, "ENGAGE ASCENT");
+        sim_hud_gpu_text(batch, px + 24.0f, btn_y + 6.0f, 12.0f, 0.92f, 1.00f, 0.94f, 1.0f,
+                         SIM_TR("ENGAGE ASCENT", "ПУСК НА ОРБИТУ"));
         sim_hud_gpu_rect(batch, px + pw * 0.58f, btn_y, pw * 0.39f, 24.0f, 0.48f, 0.14f, 0.16f, 0.95f);
-        sim_hud_gpu_text(batch, px + pw * 0.68f, btn_y + 6.0f, 12.0f, 1.00f, 0.90f, 0.90f, 1.0f, "ABORT");
+        sim_hud_gpu_text(batch, px + pw * 0.66f, btn_y + 6.0f, 12.0f, 1.00f, 0.90f, 0.90f, 1.0f,
+                         SIM_TR("ABORT", "ОТМЕНА"));
     } else if (g->active_tab == SIM_GNC_TAB_MANEUVER) {
         double dt_node = fmax(g->node_ut_s - w->solar.sim_time_s, 0.0);
-        gnc_draw_field_row(g, w, batch, SIM_GNC_F_MAN_PRO_MPS, "PROGRADE (M/S)", g->node_dv_pro_mps, px, cy + 0.0f,  pw);
-        gnc_draw_field_row(g, w, batch, SIM_GNC_F_MAN_NRM_MPS, "NORMAL (M/S)",   g->node_dv_nrm_mps, px, cy + 23.0f, pw);
-        gnc_draw_field_row(g, w, batch, SIM_GNC_F_MAN_RAD_MPS, "RADIAL (M/S)",   g->node_dv_rad_mps, px, cy + 46.0f, pw);
-        gnc_draw_field_row(g, w, batch, SIM_GNC_F_MAN_DT_S,    "T-NODE (SEC)",   dt_node,            px, cy + 69.0f, pw);
+        gnc_draw_field_row(g, w, batch, SIM_GNC_F_MAN_PRO_MPS, SIM_TR("PROGRADE (M/S)", "ПО КУРСУ (М/С)"), g->node_dv_pro_mps, px, cy + 0.0f,  pw);
+        gnc_draw_field_row(g, w, batch, SIM_GNC_F_MAN_NRM_MPS, SIM_TR("NORMAL (M/S)",   "НОРМАЛЬ (М/С)"),  g->node_dv_nrm_mps, px, cy + 23.0f, pw);
+        gnc_draw_field_row(g, w, batch, SIM_GNC_F_MAN_RAD_MPS, SIM_TR("RADIAL (M/S)",   "РАДИАЛ (М/С)"),   g->node_dv_rad_mps, px, cy + 46.0f, pw);
+        gnc_draw_field_row(g, w, batch, SIM_GNC_F_MAN_DT_S,    SIM_TR("T-NODE (SEC)",   "ДО УЗЛА (СЕК)"),  dt_node,            px, cy + 69.0f, pw);
 
         float qy = cy + 96.0f;
         float third = (pw - 16.0f) / 3.0f;
-        const char *ql[3] = { "AT AP", "AT PE", "CLEAR" };
+        const char *ql_en[3] = { "AT AP", "AT PE", "CLEAR" };
+        const char *ql_ru[3] = { "В АП",  "В ПЕ",  "СБРОС" };
+        const char **ql = sim_lang_is_ru() ? ql_ru : ql_en;
         for (int i = 0; i < 3; ++i) {
             float bx = px + 8.0f + (float)i * third;
             sim_hud_gpu_rect(batch, bx, qy, third - 4.0f, 20.0f, 0.12f, 0.22f, 0.34f, 0.95f);
             sim_hud_gpu_text(batch, bx + 18.0f, qy + 4.5f, 11.0f, 0.88f, 0.96f, 1.00f, 1.0f, ql[i]);
         }
 
-        snprintf(buf, sizeof(buf), "DV:%.1f M/S  |  BURN:%.1f S", g->node_total_dv_mps, g->node_burn_time_s);
+        snprintf(buf, sizeof(buf), "ΔV:%.1f %s | %s:%.1f С", g->node_total_dv_mps,
+                 SIM_TR("M/S", "М/С"), SIM_TR("BURN", "ИМП"), g->node_burn_time_s);
         sim_hud_gpu_text(batch, px + 10.0f, cy + 126.0f, 11.5f, 0.98f, 0.84f, 0.36f, 1.0f, buf);
 
         if (g->preview_orbit.valid && !g->preview_orbit.is_hyperbolic) {
             double rad = w->solar.bodies[g->preview_soi_body].radius_m;
-            snprintf(buf, sizeof(buf), "NEW AP:%.0f KM  PE:%.0f KM",
-                     (g->preview_orbit.ap_m - rad) * 1.0e-3, (g->preview_orbit.pe_m - rad) * 1.0e-3);
+            snprintf(buf, sizeof(buf), "%s:%.0f %s  %s:%.0f %s",
+                     SIM_TR("NEW AP", "НОВ АП"), (g->preview_orbit.ap_m - rad) * 1.0e-3, SIM_TR("KM", "КМ"),
+                     SIM_TR("PE", "ПЕ"),         (g->preview_orbit.pe_m - rad) * 1.0e-3, SIM_TR("KM", "КМ"));
             sim_hud_gpu_text(batch, px + 10.0f, cy + 144.0f, 11.0f, 0.62f, 0.92f, 1.00f, 1.0f, buf);
         }
 
         sim_hud_gpu_rect(batch, px + 8.0f, btn_y, pw * 0.52f, 24.0f, 0.16f, 0.44f, 0.66f, 0.95f);
-        sim_hud_gpu_text(batch, px + 36.0f, btn_y + 6.0f, 12.0f, 0.95f, 1.00f, 1.00f, 1.0f, "EXEC NODE");
+        sim_hud_gpu_text(batch, px + 26.0f, btn_y + 6.0f, 12.0f, 0.95f, 1.00f, 1.00f, 1.0f,
+                         SIM_TR("EXEC NODE", "ВЫПОЛНИТЬ"));
         sim_hud_gpu_rect(batch, px + pw * 0.58f, btn_y, pw * 0.39f, 24.0f, 0.48f, 0.14f, 0.16f, 0.95f);
-        sim_hud_gpu_text(batch, px + pw * 0.68f, btn_y + 6.0f, 12.0f, 1.00f, 0.90f, 0.90f, 1.0f, "ABORT");
+        sim_hud_gpu_text(batch, px + pw * 0.66f, btn_y + 6.0f, 12.0f, 1.00f, 0.90f, 0.90f, 1.0f,
+                         SIM_TR("ABORT", "ОТМЕНА"));
     } else if (g->active_tab == SIM_GNC_TAB_TRANSFER) {
         const char *bname = (g->transfer_target_body >= 0 && g->transfer_target_body < SIM_BODY_COUNT)
                                 ? w->solar.bodies[g->transfer_target_body].name
                                 : "---";
-        snprintf(buf, sizeof(buf), "BODY: %s", bname);
+        snprintf(buf, sizeof(buf), "%s: %s", SIM_TR("BODY", "ЦЕЛЬ"), bname);
         sim_hud_gpu_text(batch, px + 10.0f, cy + 4.0f, 12.5f, 0.92f, 0.97f, 1.00f, 1.0f, buf);
         sim_hud_gpu_rect(batch, px + pw - 96.0f, cy, 42.0f, 20.0f, 0.12f, 0.22f, 0.34f, 0.95f);
         sim_hud_gpu_text(batch, px + pw - 82.0f, cy + 4.0f, 12.0f, 0.94f, 0.98f, 1.00f, 1.0f, "<");
@@ -1395,33 +1433,40 @@ void sim_gnc_append_hud(const SimGncState *g, const SimWorld *w,
         sim_hud_gpu_text(batch, px + pw - 36.0f, cy + 4.0f, 12.0f, 0.94f, 0.98f, 1.00f, 1.0f, ">");
 
         if (g->xfer_valid) {
-            snprintf(buf, sizeof(buf), "HOHMANN DV: %.0f M/S", g->xfer_dv_mps);
+            snprintf(buf, sizeof(buf), "%s: %.0f %s", SIM_TR("HOHMANN DV", "ГОМАН ΔV"), g->xfer_dv_mps, SIM_TR("M/S", "М/С"));
             sim_hud_gpu_text(batch, px + 10.0f, cy + 28.0f, 11.5f, 0.56f, 0.94f, 1.00f, 1.0f, buf);
-            snprintf(buf, sizeof(buf), "TOF: %.1f HR  PHASE: %.0f/%.0f",
-                     g->xfer_time_s / 3600.0, g->xfer_phase_cur_deg, g->xfer_phase_req_deg);
+            snprintf(buf, sizeof(buf), "%s:%.1f %s  %s:%.0f/%.0f",
+                     SIM_TR("TOF", "ПОЛЕТ"), g->xfer_time_s / 3600.0, SIM_TR("HR", "Ч"),
+                     SIM_TR("PHASE", "ФАЗА"), g->xfer_phase_cur_deg, g->xfer_phase_req_deg);
             sim_hud_gpu_text(batch, px + 10.0f, cy + 48.0f, 11.0f, 0.84f, 0.92f, 0.98f, 1.0f, buf);
             sim_hud_gpu_rect(batch, px + 8.0f, cy + 80.0f, pw - 16.0f, 22.0f, 0.18f, 0.38f, 0.56f, 0.95f);
-            sim_hud_gpu_text(batch, px + 68.0f, cy + 85.0f, 11.5f, 0.96f, 0.98f, 1.00f, 1.0f, "PLAN HOHMANN NODE");
+            sim_hud_gpu_text(batch, px + 44.0f, cy + 85.0f, 11.5f, 0.96f, 0.98f, 1.00f, 1.0f,
+                             SIM_TR("PLAN HOHMANN NODE", "ПОСТРОИТЬ УЗЕЛ ГОМАНА"));
         } else {
-            sim_hud_gpu_text(batch, px + 10.0f, cy + 32.0f, 11.5f, 0.72f, 0.76f, 0.84f, 1.0f, "SELECT SIBLING OR MOON");
+            sim_hud_gpu_text(batch, px + 10.0f, cy + 32.0f, 11.5f, 0.72f, 0.76f, 0.84f, 1.0f,
+                             SIM_TR("SELECT SIBLING OR MOON", "ВЫБЕРИТЕ ЛУНУ ИЛИ ПЛАНЕТУ"));
         }
 
         const SimWorldEntity *tgt = sim_world_target_const(w);
         const SimWorldEntity *act = sim_world_active_const(w);
         if (tgt && act) {
             double d = vec3d_len(vec3d_sub(tgt->vessel.pos_m, act->vessel.pos_m));
-            snprintf(buf, sizeof(buf), "TGT: %.14s (%.0fM)", tgt->name, d);
+            snprintf(buf, sizeof(buf), "%s: %.14s (%.0f%s)", SIM_TR("TGT", "ЦЕЛЬ"), tgt->name, d, SIM_TR("M", "М"));
         } else {
-            snprintf(buf, sizeof(buf), "TGT VESSEL: NONE");
+            snprintf(buf, sizeof(buf), "%s", SIM_TR("TGT VESSEL: NONE", "ЦЕЛЕВОЙ КОРАБЛЬ: НЕТ"));
         }
         sim_hud_gpu_text(batch, px + 10.0f, cy + 124.0f, 11.5f, 1.00f, 0.70f, 0.86f, 1.0f, buf);
 
         sim_hud_gpu_rect(batch, px + 8.0f, btn_y, pw * 0.56f, 24.0f, 0.14f, 0.44f, 0.34f, 0.95f);
-        sim_hud_gpu_text(batch, px + 22.0f, btn_y + 6.0f, 11.5f, 0.94f, 1.00f, 0.96f, 1.0f, "ENGAGE DOCK/RDV");
+        sim_hud_gpu_text(batch, px + 22.0f, btn_y + 6.0f, 11.5f, 0.94f, 1.00f, 0.96f, 1.0f,
+                         SIM_TR("ENGAGE DOCK/RDV", "СБЛИЖЕНИЕ/СТЫК"));
         sim_hud_gpu_rect(batch, px + pw * 0.62f, btn_y, pw * 0.35f, 24.0f, 0.48f, 0.14f, 0.16f, 0.95f);
-        sim_hud_gpu_text(batch, px + pw * 0.70f, btn_y + 6.0f, 12.0f, 1.00f, 0.90f, 0.90f, 1.0f, "ABORT");
+        sim_hud_gpu_text(batch, px + pw * 0.68f, btn_y + 6.0f, 12.0f, 1.00f, 0.90f, 0.90f, 1.0f,
+                         SIM_TR("ABORT", "ОТМЕНА"));
     } else {
-        const char *hl[8] = { "PYR", "PRO", "RET", "NRM", "ANM", "RD+", "RD-", "TGT" };
+        const char *hl_en[8] = { "PYR", "PRO", "RET", "NRM", "ANM", "RD+", "RD-", "TGT" };
+        const char *hl_ru[8] = { "УГЛ", "ПРО", "РЕТ", "НРМ", "АНМ", "РД+", "РД-", "ЦЕЛ" };
+        const char **hl = sim_lang_is_ru() ? hl_ru : hl_en;
         static const SimGncHoldMode hm[8] = {
             SIM_HOLD_MANUAL_PYR, SIM_HOLD_PROGRADE, SIM_HOLD_RETROGRADE, SIM_HOLD_NORMAL,
             SIM_HOLD_ANTINORMAL, SIM_HOLD_RADIAL_OUT, SIM_HOLD_RADIAL_IN, SIM_HOLD_TARGET
@@ -1436,20 +1481,23 @@ void sim_gnc_append_hud(const SimGncState *g, const SimWorld *w,
             sim_hud_gpu_text(batch, bx + 16.0f, by + 4.0f, 11.0f, 0.92f, 0.98f, 1.00f, 1.0f, hl[i]);
         }
 
-        gnc_draw_field_row(g, w, batch, SIM_GNC_F_ATT_PITCH_DEG,  "PITCH (DEG)",    g->att_pitch_deg,      px, cy + 48.0f,  pw);
-        gnc_draw_field_row(g, w, batch, SIM_GNC_F_ATT_HDG_DEG,    "HEADING (DEG)",  g->att_hdg_deg,        px, cy + 71.0f,  pw);
-        gnc_draw_field_row(g, w, batch, SIM_GNC_F_ATT_ROLL_DEG,   "ROLL (DEG)",     g->att_roll_deg,       px, cy + 94.0f,  pw);
-        gnc_draw_field_row(g, w, batch, SIM_GNC_F_LAND_SPEED_MPS, "TOUCHDOWN M/S",  g->land_touchdown_mps, px, cy + 117.0f, pw);
+        gnc_draw_field_row(g, w, batch, SIM_GNC_F_ATT_PITCH_DEG,  SIM_TR("PITCH (DEG)",   "ТАНГАЖ (ГРАД)"), g->att_pitch_deg,      px, cy + 48.0f,  pw);
+        gnc_draw_field_row(g, w, batch, SIM_GNC_F_ATT_HDG_DEG,    SIM_TR("HEADING (DEG)", "КУРС (ГРАД)"),   g->att_hdg_deg,        px, cy + 71.0f,  pw);
+        gnc_draw_field_row(g, w, batch, SIM_GNC_F_ATT_ROLL_DEG,   SIM_TR("ROLL (DEG)",    "КРЕН (ГРАД)"),   g->att_roll_deg,       px, cy + 94.0f,  pw);
+        gnc_draw_field_row(g, w, batch, SIM_GNC_F_LAND_SPEED_MPS, SIM_TR("TOUCHDOWN M/S", "ПОСАДКА М/С"),   g->land_touchdown_mps, px, cy + 117.0f, pw);
 
         float third = (pw - 16.0f) / 3.0f;
         sim_hud_gpu_rect(batch, px + 8.0f, btn_y, third - 3.0f, 24.0f, 0.14f, 0.42f, 0.58f, 0.95f);
-        sim_hud_gpu_text(batch, px + 18.0f, btn_y + 6.0f, 11.0f, 0.94f, 0.98f, 1.00f, 1.0f, "HOLD ATT");
+        sim_hud_gpu_text(batch, px + 16.0f, btn_y + 6.0f, 11.0f, 0.94f, 0.98f, 1.00f, 1.0f,
+                         SIM_TR("HOLD ATT", "ДЕРЖАТЬ"));
 
         sim_hud_gpu_rect(batch, px + 8.0f + third, btn_y, third - 3.0f, 24.0f, 0.58f, 0.34f, 0.10f, 0.95f);
-        sim_hud_gpu_text(batch, px + 14.0f + third, btn_y + 6.0f, 11.0f, 1.00f, 0.94f, 0.80f, 1.0f, "SUICIDE");
+        sim_hud_gpu_text(batch, px + 14.0f + third, btn_y + 6.0f, 11.0f, 1.00f, 0.94f, 0.80f, 1.0f,
+                         SIM_TR("SUICIDE", "ПОСАДКА"));
 
         sim_hud_gpu_rect(batch, px + 8.0f + third * 2.0f, btn_y, third - 3.0f, 24.0f, 0.48f, 0.14f, 0.16f, 0.95f);
-        sim_hud_gpu_text(batch, px + 26.0f + third * 2.0f, btn_y + 6.0f, 11.0f, 1.00f, 0.90f, 0.90f, 1.0f, "ABORT");
+        sim_hud_gpu_text(batch, px + 22.0f + third * 2.0f, btn_y + 6.0f, 11.0f, 1.00f, 0.90f, 0.90f, 1.0f,
+                         SIM_TR("ABORT", "ОТМЕНА"));
     }
 
     /* Live GNC status footer bar */
