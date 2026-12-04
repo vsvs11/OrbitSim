@@ -1759,8 +1759,8 @@ if(ANDROID)
     # Header shim so #include <SDL2/SDL.h> and <SDL2/SDL_vulkan.h> work identically on Android NDK
     set(SDL2_SHIM_DIR "${CMAKE_BINARY_DIR}/sdl2_shim")
     file(MAKE_DIRECTORY "${SDL2_SHIM_DIR}/SDL2")
-    file(WRITE "${SDL2_SHIM_DIR}/SDL2/SDL.h" "#include \"SDL.h\"\n")
-    file(WRITE "${SDL2_SHIM_DIR}/SDL2/SDL_vulkan.h" "#include \"SDL_vulkan.h\"\n")
+    file(WRITE "${SDL2_SHIM_DIR}/SDL2/SDL.h" "#include <SDL.h>\n")
+    file(WRITE "${SDL2_SHIM_DIR}/SDL2/SDL_vulkan.h" "#include <SDL_vulkan.h>\n")
 
     target_include_directories(main PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/include"
