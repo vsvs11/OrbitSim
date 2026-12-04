@@ -997,7 +997,13 @@ static bool create_swapchain_and_targets(VkApp *app, bool create_render_pass_nee
     } else {
         sci.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
     }
+#ifdef __ANDROID__
+    sci.preTransform = (caps.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR)
+                           ? VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR
+                           : caps.currentTransform;
+#else
     sci.preTransform = caps.currentTransform;
+#endif
     sci.compositeAlpha = comp_alpha;
     sci.presentMode = present_mode;
     sci.clipped = VK_TRUE;
@@ -2745,7 +2751,11 @@ static bool draw_frame(VkApp *app, const SimCamera *map_cam, SimWorld *world,
     pi.pImageIndices = &img_idx;
 
     VkResult pres = vkQueuePresentKHR(app->present_queue, &pi);
+#ifdef __ANDROID__
+    if (pres == VK_ERROR_OUT_OF_DATE_KHR || app->framebuffer_resized) {
+#else
     if (pres == VK_ERROR_OUT_OF_DATE_KHR || pres == VK_SUBOPTIMAL_KHR || app->framebuffer_resized) {
+#endif
         app->framebuffer_resized = false;
         if (!recreate_swapchain(app)) return false;
     } else if (pres != VK_SUCCESS) {
