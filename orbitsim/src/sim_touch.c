@@ -41,6 +41,8 @@ typedef struct {
     float btn_w_dn[4];
     float btn_w_up[4];
     float btn_rcs[4];
+    float btn_legs[4];
+    float btn_solar[4];
     float btn_stage[4];
     /* Top-right IVA preset strip (used only in SIM_CAM_IVA) */
     float iva_v[4][4];
@@ -102,9 +104,14 @@ static void st_compute_layout(float win_w, float win_h, TouchLayout *L) {
     L->btn_w_up[0]  = x0 + hw + 4.0f * sc; L->btn_w_up[1] = y3; L->btn_w_up[2] = hw; L->btn_w_up[3] = bh;
     L->btn_rcs[0]   = x1;              L->btn_rcs[1]  = y3; L->btn_rcs[2]  = bw; L->btn_rcs[3]  = bh;
 
-    float y4 = y3 + bh + gap + 2.0f * sc;
-    float stg_h = 42.0f * sc;
-    L->btn_stage[0] = x0; L->btn_stage[1] = y4; L->btn_stage[2] = bw * 2.0f + gap; L->btn_stage[3] = stg_h;
+    float y4 = y3 + bh + gap;
+    float ut_h = 26.0f * sc;
+    L->btn_legs[0]  = x0; L->btn_legs[1]  = y4; L->btn_legs[2]  = bw; L->btn_legs[3]  = ut_h;
+    L->btn_solar[0] = x1; L->btn_solar[1] = y4; L->btn_solar[2] = bw; L->btn_solar[3] = ut_h;
+
+    float y5 = y4 + ut_h + gap;
+    float stg_h = 40.0f * sc;
+    L->btn_stage[0] = x0; L->btn_stage[1] = y5; L->btn_stage[2] = bw * 2.0f + gap; L->btn_stage[3] = stg_h;
 
     /* Top-right IVA quick strip (V1..V4, EXT, MENU) */
     float ibw = 42.0f * sc, ibh = 30.0f * sc, ig = 5.0f * sc;
@@ -265,6 +272,8 @@ bool sim_touch_handle_finger_down(SimTouchState *t,
     else if (st_in_rect(x_px, y_px, L.btn_w_dn[0],  L.btn_w_dn[1],  L.btn_w_dn[2],  L.btn_w_dn[3]))  hit_act = SIM_TOUCH_ACT_WARP_DOWN;
     else if (st_in_rect(x_px, y_px, L.btn_w_up[0],  L.btn_w_up[1],  L.btn_w_up[2],  L.btn_w_up[3]))  hit_act = SIM_TOUCH_ACT_WARP_UP;
     else if (st_in_rect(x_px, y_px, L.btn_rcs[0],   L.btn_rcs[1],   L.btn_rcs[2],   L.btn_rcs[3]))   hit_act = SIM_TOUCH_ACT_RCS_TOGGLE;
+    else if (st_in_rect(x_px, y_px, L.btn_legs[0],  L.btn_legs[1],  L.btn_legs[2],  L.btn_legs[3]))  hit_act = SIM_TOUCH_ACT_LEGS_TOGGLE;
+    else if (st_in_rect(x_px, y_px, L.btn_solar[0], L.btn_solar[1], L.btn_solar[2], L.btn_solar[3])) hit_act = SIM_TOUCH_ACT_SOLAR_TOGGLE;
     else if (st_in_rect(x_px, y_px, L.btn_stage[0], L.btn_stage[1], L.btn_stage[2], L.btn_stage[3])) hit_act = SIM_TOUCH_ACT_STAGE;
 
     if (hit_act != SIM_TOUCH_ACT_NONE) {
@@ -491,6 +500,14 @@ void sim_touch_append_hud(const SimTouchState *t,
     st_draw_btn(batch, L.btn_w_up, fs, 0.08f, 0.14f, 0.22f, 0.86f, 0.95f, 0.95f, 1.0f, SIM_TR("W+", "У+"));
     st_draw_btn(batch, L.btn_rcs,  fs, rcs_on ? 0.10f : 0.10f, rcs_on ? 0.38f : 0.12f, rcs_on ? 0.56f : 0.16f, 0.88f,
                 0.94f, 0.98f, 1.0f, rcs_on ? SIM_TR("RCS:ON", "РСУ:ВКЛ") : SIM_TR("RCS", "РСУ"));
+    bool legs_on  = (act && sim_vessel_has_legs(&act->vessel) && act->vessel.gear_deployed);
+    bool solar_on = (act && sim_vessel_has_solar(&act->vessel) && act->vessel.solar_deployed);
+    st_draw_btn(batch, L.btn_legs,  fs * 0.88f,
+                legs_on ? 0.14f : 0.08f, legs_on ? 0.48f : 0.12f, legs_on ? 0.24f : 0.17f, 0.88f,
+                0.95f, 1.0f, 0.95f, SIM_TR("LEGS", "ОПОР"));
+    st_draw_btn(batch, L.btn_solar, fs * 0.86f,
+                solar_on ? 0.12f : 0.08f, solar_on ? 0.34f : 0.12f, solar_on ? 0.60f : 0.17f, 0.88f,
+                0.92f, 0.96f, 1.0f, SIM_TR("SOLAR", "ПАНЕЛ"));
 
     st_draw_btn(batch, L.btn_stage, fs * 1.12f,
                 chute_ready ? 0.16f : 0.68f,

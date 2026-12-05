@@ -134,6 +134,13 @@ typedef struct {
     int32_t load_scroll;
     int32_t active_ag_tab;      /* -1 = Staging view, 0..11 = Action Group editor */
 
+    /* Stage 7 Advanced Hangar Mechanics: Attach Mode + Live Leg/Solar Animation Preview */
+    int32_t attach_mode;        /* 0 = AUTO/STACK TOP, 1 = INSERT ABOVE SEL, 2 = FORCE RADIAL */
+    bool preview_gear_deployed;
+    double preview_gear_deploy;
+    bool preview_solar_deployed;
+    double preview_solar_deploy;
+
     /* Live Engineer Report & Status Banner */
     SimVabReport report;
     char status_msg[96];
@@ -154,9 +161,13 @@ void sim_vab_close(SimVabState *vab);
 /* Loads a stock preset (0=Orbital-9, 1=Lunar-V, 2=Aero-X1, 3=Selena-2 Moon, 4=StarDart SPH) */
 void sim_vab_load_preset(SimVabState *vab, const SimModManager *mods, int32_t preset_idx);
 
-/* Easy Builder helpers: 1-click stage builder, auto-fix diagnostics, reorder & undo */
+/* Easy & Advanced Builder helpers: stage builder, clone, nudge, resize, focus, anim preview */
 bool sim_vab_undo(SimVabState *vab);
 bool sim_vab_move_part(SimVabState *vab, int32_t part_idx, int32_t delta);
+bool sim_vab_clone_part(SimVabState *vab, int32_t part_idx);
+bool sim_vab_nudge_selected_y(SimVabState *vab, float dy_m);
+bool sim_vab_scale_selected_radius(SimVabState *vab, int32_t dir);
+void sim_vab_focus_selected(SimVabState *vab);
 bool sim_vab_add_quick_stage(SimVabState *vab, const SimModManager *mods);
 bool sim_vab_auto_fix(SimVabState *vab, const SimModManager *mods);
 

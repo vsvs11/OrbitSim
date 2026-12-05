@@ -304,7 +304,7 @@ static void android_prepare_storage_and_assets(void) {
     mkdir("texturepacks", 0755);
 
     /* Refresh extracted assets whenever asset stamp version changes */
-    const char *stamp_file = ".orbitsim_assets_v067";
+    const char *stamp_file = ".orbitsim_assets_v068";
     struct stat st_chk;
     bool need_extract = (stat(stamp_file, &st_chk) != 0);
 
@@ -2737,32 +2737,62 @@ static bool draw_frame(VkApp *app, const SimCamera *map_cam, SimWorld *world,
             Vec3d c_ves = quatd_rotate_vec3(sim_quatd_conj(vessel->att), vec3d_sub(cam_pos_m, vessel->pos_m));
 
             float thr = (float)vessel->throttle;
-            float flicker = 0.94f + 0.08f * sinf((float)vstate->real_time_s * 58.0f) +
-                            0.05f * cosf((float)vstate->real_time_s * 103.0f);
+            float t_now = (float)vstate->real_time_s;
             float vac_flare = 1.0f + (1.0f - p_atm_clamped) * 1.45f;
-            float stage_r = (vessel->preset_idx == 1 && vessel->current_stage == 0) ? 2.35f : 1.12f;
-            float sx = stage_r * (0.45f + 0.55f * thr) * vac_flare;
-            float sy = (0.38f + 1.35f * thr) * flicker * (vessel->current_stage == 0 ? 1.55f : 0.92f) *
-                       (1.0f + (1.0f - p_atm_clamped) * 0.35f);
+            float y_shift = (float)sim_vessel_active_bottom_y(vessel);
+            bool plume_bound = false;
 
-            Mat4f p_mvp = mat4f_mul(v_mvp, mat4f_scale(sx, sy, sx));
-            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, app->pipeline_plume);
+            /* Render individual live volumetric plumes on EVERY active engine AND orange side SRB! */
+            for (int pi = 0; pi < vessel->bp.part_count; ++pi) {
+                const SimPartSpec *pp = &vessel->bp.parts[pi];
+                if (pp->stage_idx != vessel->current_stage) continue;
+                if (pp->type != SIM_PART_ENGINE && pp->type != SIM_PART_BOOSTER) continue;
+                if (pp->thrust_vac_n <= 1.0) continue;
 
-            SimPlumePush plpc = {0};
-            memcpy(plpc.mvp, p_mvp.m, sizeof(plpc.mvp));
-            plpc.cam_pos[0] = (float)(c_ves.x / fmax((double)sx, 0.05));
-            plpc.cam_pos[1] = (float)(c_ves.y / fmax((double)sy, 0.05));
-            plpc.cam_pos[2] = (float)(c_ves.z / fmax((double)sx, 0.05));
-            plpc.cam_pos[3] = sy;
-            plpc.plume_params[0] = (float)vstate->real_time_s;
-            plpc.plume_params[1] = thr;
-            plpc.plume_params[2] = p_atm_clamped;
-            plpc.plume_params[3] = vac_flare;
+                bool is_srb = (pp->type == SIM_PART_BOOSTER);
+                int sym = (pp->symmetry > 0) ? pp->symmetry : 1;
+                float y0 = pp->y_bottom_m - y_shift;
+                float y_exit = is_srb ? (y0 - 1.15f) : y0;
+                float base_r = is_srb ? (pp->radius_m * 0.78f) : fmaxf(pp->radius_m * 0.72f, 0.42f);
+                float sx = base_r * (0.48f + 0.52f * thr) * (is_srb ? (1.0f + (1.0f - p_atm_clamped) * 0.75f) : vac_flare);
+                float sy = (0.36f + 1.25f * thr) * (is_srb ? 1.45f : (vessel->current_stage == 0 ? 1.50f : 0.92f)) *
+                           (0.75f + 0.35f * fminf(pp->radius_m, 2.2f)) *
+                           (1.0f + (1.0f - p_atm_clamped) * 0.35f);
 
-            vkCmdPushConstants(cmd, app->plume_pipe_layout,
-                               VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
-                               0, sizeof(SimPlumePush), &plpc);
-            draw_mesh_cmd(cmd, &app->plume_mesh);
+                if (!plume_bound) {
+                    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, app->pipeline_plume);
+                    plume_bound = true;
+                }
+
+                for (int s = 0; s < sym; ++s) {
+                    double ang = 2.0 * SIM_PI * (double)s / (double)sym;
+                    float cx = pp->radial_offset_m * (float)cos(ang);
+                    float cz = pp->radial_offset_m * (float)sin(ang);
+                    float phase = (float)(pi * 7 + s * 3) * 0.83f;
+                    float flicker = 0.93f + 0.08f * sinf(t_now * 58.0f + phase) +
+                                    0.05f * cosf(t_now * 103.0f - phase);
+                    float sy_i = sy * flicker;
+
+                    Mat4f loc_m = mat4f_mul(mat4f_translate(cx, y_exit, cz), mat4f_scale(sx, sy_i, sx));
+                    Mat4f p_mvp = mat4f_mul(v_mvp, loc_m);
+
+                    SimPlumePush plpc = {0};
+                    memcpy(plpc.mvp, p_mvp.m, sizeof(plpc.mvp));
+                    plpc.cam_pos[0] = (float)((c_ves.x - (double)cx) / fmax((double)sx, 0.05));
+                    plpc.cam_pos[1] = (float)((c_ves.y - (double)y_exit) / fmax((double)sy_i, 0.05));
+                    plpc.cam_pos[2] = (float)((c_ves.z - (double)cz) / fmax((double)sx, 0.05));
+                    plpc.cam_pos[3] = sy_i;
+                    plpc.plume_params[0] = t_now + phase;
+                    plpc.plume_params[1] = is_srb ? fminf(thr * 1.15f + 0.15f, 1.25f) : thr;
+                    plpc.plume_params[2] = is_srb ? fmaxf(p_atm_clamped, 0.72f) : p_atm_clamped;
+                    plpc.plume_params[3] = vac_flare;
+
+                    vkCmdPushConstants(cmd, app->plume_pipe_layout,
+                                       VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                                       0, sizeof(SimPlumePush), &plpc);
+                    draw_mesh_cmd(cmd, &app->plume_mesh);
+                }
+            }
         }
 
         /* Two-pass 3D particles: thick dark explosion smoke + fireball/sparks/pyro/RCS */
@@ -3161,8 +3191,10 @@ int main(int argc, char **argv) {
                         }
                         break;
                     case SIM_TOUCH_ACT_GNC_TOGGLE: sim_gnc_toggle(&gnc); break;
-                    case SIM_TOUCH_ACT_SAS_TOGGLE: if (act) act->vessel.sas_damp = !act->vessel.sas_damp; break;
-                    case SIM_TOUCH_ACT_RCS_TOGGLE: if (act) act->rcs.enabled = !act->rcs.enabled; break;
+                    case SIM_TOUCH_ACT_SAS_TOGGLE:   if (act) act->vessel.sas_damp = !act->vessel.sas_damp; break;
+                    case SIM_TOUCH_ACT_RCS_TOGGLE:   if (act) act->rcs.enabled = !act->rcs.enabled; break;
+                    case SIM_TOUCH_ACT_LEGS_TOGGLE:  if (act) sim_vessel_toggle_legs(&act->vessel); break;
+                    case SIM_TOUCH_ACT_SOLAR_TOGGLE: if (act) sim_vessel_toggle_solar(&act->vessel); break;
                     case SIM_TOUCH_ACT_WARP_DOWN:  sim_solar_step_warp(&world->solar, -1); break;
                     case SIM_TOUCH_ACT_WARP_UP:    sim_solar_step_warp(&world->solar,  1); break;
                     case SIM_TOUCH_ACT_VAB_OPEN:
@@ -3335,11 +3367,21 @@ int main(int argc, char **argv) {
                 } else if (key == SDLK_b) {
                     vstate.enable_bloom = !vstate.enable_bloom;
                 } else if (key == SDLK_g) {
-                    vstate.show_atmosphere = !vstate.show_atmosphere;
+                    if (shift || !act || !sim_vessel_has_legs(&act->vessel)) {
+                        vstate.show_atmosphere = !vstate.show_atmosphere;
+                    } else {
+                        sim_vessel_toggle_legs(&act->vessel);
+                        sim_audio_play_oneshot(audio, SIM_SND_UI_CLICK, 0.85f, 0.90f);
+                    }
                 } else if (key == SDLK_n && shift) {
                     vstate.enable_bump = !vstate.enable_bump;
-                } else if (key == SDLK_l && shift) {
-                    vstate.low_ambient = !vstate.low_ambient;
+                } else if (key == SDLK_l) {
+                    if (shift) {
+                        vstate.low_ambient = !vstate.low_ambient;
+                    } else if (act && sim_vessel_has_solar(&act->vessel)) {
+                        sim_vessel_toggle_solar(&act->vessel);
+                        sim_audio_play_oneshot(audio, SIM_SND_UI_CLICK, 0.85f, 1.15f);
+                    }
                 } else if (key == SDLK_o) {
                     vstate.show_orbits = !vstate.show_orbits;
                 } else if (key == SDLK_v) {
@@ -3576,7 +3618,11 @@ int main(int argc, char **argv) {
             } else if (e.type == SDL_MOUSEMOTION) {
                 scale_mouse_to_drawable(app.window, app.swapchain_extent, e.motion.x, e.motion.y, &mouse_x, &mouse_y);
                 if (!sim_menu_is_open(menu) && !sim_touch_is_ui_busy(&touch)) {
-                    if (vab->open && dragging) {
+                    if (vab->open && iva_look_drag) {
+                        /* RMB / MMB drag up/down pans hangar camera smoothly along rocket height! */
+                        double pan_scale = 0.065 * fmax(vab->cam_dist_m / 36.0, 0.35);
+                        sim_vab_cam_pan_y(vab, (double)e.motion.yrel * pan_scale);
+                    } else if (vab->open && dragging) {
                         sim_vab_cam_orbit(vab, (double)e.motion.xrel, (double)e.motion.yrel);
                     } else if (vstate.map_view_active && dragging) {
                         sim_camera_orbit(&map_cam, -(double)e.motion.xrel * 0.005, (double)e.motion.yrel * 0.005);

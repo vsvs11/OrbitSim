@@ -762,6 +762,11 @@ static void sm_populate_stock_catalog(SimModManager *mgr) {
                             0.45f, 0.45f, 0.55f, 120.0, 0.0, 0, 0, 0, 0);
     if (e) { e->torque_knm = 2.0; e->electric_cap_ec = 60.0; }
 
+    e = sm_add_catalog_part(mgr, "pod_lander", "Mk2 Lander Can", "Lightweight 2-crew lunar lander cabin",
+                            "Stock", SIM_CAT_PODS, SIM_SKIN_GOLD_MLI, SIM_PART_CAPSULE,
+                            1.25f, 1.05f, 1.85f, 1450.0, 0.0, 0, 0, 0, 0);
+    if (e) { e->torque_knm = 12.0; e->electric_cap_ec = 140.0; e->monoprop_cap_kg = 110.0; }
+
     e = sm_add_catalog_part(mgr, "cockpit_sph", "Mk2 Spaceplane Cockpit", "Aerodynamic 2-crew SPH flight deck",
                             "Stock", SIM_CAT_PODS, SIM_SKIN_WHITE, SIM_PART_CAPSULE,
                             1.25f, 0.30f, 3.80f, 2100.0, 0.0, 0, 0, 0, 0);
@@ -786,9 +791,12 @@ static void sm_populate_stock_catalog(SimModManager *mgr) {
     sm_add_catalog_part(mgr, "tank_375_heavy", "S3-14400 Heavy Tank", "3.75m super-heavy booster tank (280t)",
                         "Stock", SIM_CAT_FUEL, SIM_SKIN_WHITE, SIM_PART_TANK,
                         1.875f, 1.875f, 22.0f, 14500.0, 280000.0, 0, 0, 0, 0);
-    sm_add_catalog_part(mgr, "tank_adapter_25_125", "C7 Fuel Adapter", "2.5m to 1.25m tapered tank adapter",
+    sm_add_catalog_part(mgr, "tank_adapter_25_125", "C7 Adapter 2.5->1.25m", "2.5m to 1.25m tapered fuel adapter",
                         "Stock", SIM_CAT_FUEL, SIM_SKIN_WHITE, SIM_PART_TANK,
-                        1.25f, 0.625f, 3.2f, 820.0, 8400.0, 0, 0, 0, 0);
+                        1.25f, 0.625f, 3.0f, 780.0, 8400.0, 0, 0, 0, 0);
+    sm_add_catalog_part(mgr, "tank_adapter_375_25", "S3 Adapter 3.75->2.5m", "3.75m to 2.5m heavy tapered fuel adapter",
+                        "Stock", SIM_CAT_FUEL, SIM_SKIN_WHITE, SIM_PART_TANK,
+                        1.875f, 1.25f, 3.6f, 1650.0, 24000.0, 0, 0, 0, 0);
     e = sm_add_catalog_part(mgr, "tank_monoprop", "FL-R25 RCS Tank", "Pressurized MonoPropellant tank (450kg)",
                             "Stock", SIM_CAT_FUEL, SIM_SKIN_WHITE, SIM_PART_TANK,
                             1.25f, 1.25f, 1.2f, 180.0, 0.0, 0, 0, 0, 0);
@@ -814,9 +822,19 @@ static void sm_populate_stock_catalog(SimModManager *mgr) {
     sm_add_catalog_part(mgr, "eng_cluster9", "Octa-9 Heavy Cluster", "3.75m 9-nozzle booster cluster with roll TVC",
                         "Stock", SIM_CAT_ENGINES, SIM_SKIN_CARBON, SIM_PART_ENGINE,
                         1.70f, 1.875f, 2.80f, 5200.0, 0.0, 7.60e6, 8.45e6, 292.0, 328.0);
+    sm_add_catalog_part(mgr, "eng_spark", "48-7S Spark Micro", "0.625m compact probe & lander engine",
+                        "Stock", SIM_CAT_ENGINES, SIM_SKIN_CARBON, SIM_PART_ENGINE,
+                        0.30f, 0.32f, 0.72f, 130.0, 0.0, 28.0e3, 62.0e3, 265.0, 330.0);
+    sm_add_catalog_part(mgr, "eng_nerv", "LV-N Nerv Nuclear", "1.25m 800s Isp nuclear thermal transfer drive",
+                        "Stock", SIM_CAT_ENGINES, SIM_SKIN_STEEL, SIM_PART_ENGINE,
+                        0.58f, 0.625f, 2.65f, 2900.0, 0.0, 40.0e3, 160.0e3, 185.0, 800.0);
     e = sm_add_catalog_part(mgr, "srb_hammer", "RT-10 Hammer SRB", "Solid rocket booster (radial/inline)",
                             "Stock", SIM_CAT_ENGINES, SIM_SKIN_ORANGE, SIM_PART_BOOSTER,
                             0.625f, 0.625f, 9.0f, 1100.0, 14000.0, 680.0e3, 760.0e3, 255.0, 280.0);
+    if (e) { e->radial_attachable = true; }
+    e = sm_add_catalog_part(mgr, "srb_thumper", "BACC Thumper SRB", "Mid-size high-impulse solid side booster",
+                            "Stock", SIM_CAT_ENGINES, SIM_SKIN_ORANGE, SIM_PART_BOOSTER,
+                            0.78f, 0.78f, 13.0f, 2100.0, 28000.0, 1.35e6, 1.52e6, 260.0, 286.0);
     if (e) { e->radial_attachable = true; }
     e = sm_add_catalog_part(mgr, "srb_clydesdale", "S2-33 Clydesdale SRB", "Heavy shuttle-class solid booster",
                             "Stock", SIM_CAT_ENGINES, SIM_SKIN_ORANGE, SIM_PART_BOOSTER,
@@ -853,11 +871,19 @@ static void sm_populate_stock_catalog(SimModManager *mgr) {
                             1.25f, 1.20f, 0.55f, 420.0, 0.0, 0, 0, 0, 0);
     if (e) { e->is_docking_port = true; }
 
-    /* 5. STRUCTURAL & COUPLING (Decouplers, Radial Decoupler, Truss, Fairing) */
+    /* 5. STRUCTURAL, DECOUPLERS & THERMAL (Inline, Ring, Radial Decouplers, Heat Shields, Fairings) */
+    e = sm_add_catalog_part(mgr, "dec_0625", "TD-06 Micro Decoupler", "0.625m lightweight probe separator",
+                            "Stock", SIM_CAT_STRUCTURAL, SIM_SKIN_CARBON, SIM_PART_DECOUPLER,
+                            0.3125f, 0.3125f, 0.42f, 45.0, 0.0, 0, 0, 0, 0);
+    if (e) { e->eject_force_kn = 55.0; }
     e = sm_add_catalog_part(mgr, "dec_125", "TD-12 Decoupler", "1.25m pyrotechnic stage separator",
                             "Stock", SIM_CAT_STRUCTURAL, SIM_SKIN_CARBON, SIM_PART_DECOUPLER,
                             0.625f, 0.625f, 0.75f, 120.0, 0.0, 0, 0, 0, 0);
     if (e) { e->eject_force_kn = 120.0; }
+    e = sm_add_catalog_part(mgr, "sep_ring_250", "TS-25 Slim Separator", "2.5m low-profile dual-sided separator ring",
+                            "Stock", SIM_CAT_STRUCTURAL, SIM_SKIN_STEEL, SIM_PART_DECOUPLER,
+                            1.25f, 1.25f, 0.52f, 260.0, 0.0, 0, 0, 0, 0);
+    if (e) { e->eject_force_kn = 210.0; }
     e = sm_add_catalog_part(mgr, "dec_250", "TD-25 Interstage", "2.5m aerodynamic interstage decoupler",
                             "Stock", SIM_CAT_STRUCTURAL, SIM_SKIN_CARBON, SIM_PART_DECOUPLER,
                             1.25f, 1.25f, 1.80f, 480.0, 0.0, 0, 0, 0, 0);
@@ -866,12 +892,41 @@ static void sm_populate_stock_catalog(SimModManager *mgr) {
                             "Stock", SIM_CAT_STRUCTURAL, SIM_SKIN_CARBON, SIM_PART_DECOUPLER,
                             1.875f, 1.875f, 2.60f, 1100.0, 0.0, 0, 0, 0, 0);
     if (e) { e->eject_force_kn = 520.0; }
+    e = sm_add_catalog_part(mgr, "dec_rad_tt38k", "TT-38K Radial Decoupler", "Side hydraulic decoupler for SRBs & tanks",
+                            "Stock", SIM_CAT_STRUCTURAL, SIM_SKIN_STEEL, SIM_PART_RADIAL_DECOUPLER,
+                            0.24f, 0.24f, 1.45f, 65.0, 0.0, 0, 0, 0, 0);
+    if (e) { e->radial_attachable = true; e->stack_attachable = false; e->eject_force_kn = 140.0; }
+    e = sm_add_catalog_part(mgr, "dec_rad_tt70", "TT-70 Heavy Radial Pylon", "Extended heavy-duty booster separation pylon",
+                            "Stock", SIM_CAT_STRUCTURAL, SIM_SKIN_STEEL, SIM_PART_RADIAL_DECOUPLER,
+                            0.36f, 0.36f, 2.20f, 140.0, 0.0, 0, 0, 0, 0);
+    if (e) { e->radial_attachable = true; e->stack_attachable = false; e->eject_force_kn = 260.0; }
+    e = sm_add_catalog_part(mgr, "shield_125", "Heat Shield 1.25m", "Ablative reentry thermal shield for Mk1 pods",
+                            "Stock", SIM_CAT_STRUCTURAL, SIM_SKIN_CARBON, SIM_PART_HEAT_SHIELD,
+                            0.65f, 0.625f, 0.34f, 160.0, 0.0, 0, 0, 0, 0);
+    e = sm_add_catalog_part(mgr, "shield_250", "Heat Shield 2.5m", "Orion-class ablative TPS dome (Earth/Mars)",
+                            "Stock", SIM_CAT_STRUCTURAL, SIM_SKIN_CARBON, SIM_PART_HEAT_SHIELD,
+                            1.30f, 1.25f, 0.48f, 420.0, 0.0, 0, 0, 0, 0);
+    e = sm_add_catalog_part(mgr, "shield_375", "Heat Shield 3.75m", "Super-heavy interplanetary aerobraking shield",
+                            "Stock", SIM_CAT_STRUCTURAL, SIM_SKIN_CARBON, SIM_PART_HEAT_SHIELD,
+                            1.92f, 1.875f, 0.62f, 950.0, 0.0, 0, 0, 0, 0);
     e = sm_add_catalog_part(mgr, "fairing_250", "AE-FF2 Fairing", "2.5m clamshell payload fairing (jettisonable)",
                             "Stock", SIM_CAT_STRUCTURAL, SIM_SKIN_WHITE, SIM_PART_FAIRING,
                             1.30f, 0.18f, 6.20f, 650.0, 0.0, 0, 0, 0, 0);
     if (e) { e->is_fairing = true; e->eject_force_kn = 85.0; }
 
-    /* 6. AERO & GROUND (Wings, Elevons, Fins, Grid Fins, Landing Legs, Wheels) */
+    /* 6. AERO & GROUND (Lunar Landing Legs, Wings, Fins, Grid Fins, Wheels) */
+    e = sm_add_catalog_part(mgr, "gear_leg_lt1", "LT-1 Micro Landing Leg", "Compact folding strut for probes & mini-landers",
+                            "Stock", SIM_CAT_AERO_GROUND, SIM_SKIN_WHITE, SIM_PART_LANDING_LEG,
+                            0.18f, 0.10f, 1.85f, 75.0, 0.0, 0, 0, 0, 0);
+    if (e) { e->radial_attachable = true; e->stack_attachable = false; e->is_landing_gear = true; }
+    e = sm_add_catalog_part(mgr, "gear_leg", "LT-2 Lunar Landing Leg", "Telescopic shock-absorbing lunar landing leg",
+                            "Stock", SIM_CAT_AERO_GROUND, SIM_SKIN_STEEL, SIM_PART_LANDING_LEG,
+                            0.24f, 0.14f, 2.75f, 150.0, 0.0, 0, 0, 0, 0);
+    if (e) { e->radial_attachable = true; e->stack_attachable = false; e->is_landing_gear = true; }
+    e = sm_add_catalog_part(mgr, "gear_leg_heavy", "LT-5 Heavy Lander Leg", "Reinforced planetary landing leg for Mars/Earth",
+                            "Stock", SIM_CAT_AERO_GROUND, SIM_SKIN_STEEL, SIM_PART_LANDING_LEG,
+                            0.34f, 0.20f, 3.85f, 310.0, 0.0, 0, 0, 0, 0);
+    if (e) { e->radial_attachable = true; e->stack_attachable = false; e->is_landing_gear = true; }
     e = sm_add_catalog_part(mgr, "aero_fin", "AV-T1 Stabilizer Fin", "Aerodynamic tail fin for ascent stability",
                             "Stock", SIM_CAT_AERO_GROUND, SIM_SKIN_CARBON, SIM_PART_FIN,
                             0.24f, 0.06f, 2.40f, 140.0, 0.0, 0, 0, 0, 0);
@@ -884,24 +939,32 @@ static void sm_populate_stock_catalog(SimModManager *mgr) {
                             "Stock", SIM_CAT_AERO_GROUND, SIM_SKIN_STEEL, SIM_PART_FIN,
                             0.28f, 0.28f, 1.35f, 190.0, 0.0, 0, 0, 0, 0);
     if (e) { e->radial_attachable = true; e->stack_attachable = false; e->lift_area_m2 = 1.8; }
-    e = sm_add_catalog_part(mgr, "gear_leg", "LT-2 Landing Leg", "Telescopic shock-absorbing lunar landing leg",
-                            "Stock", SIM_CAT_AERO_GROUND, SIM_SKIN_STEEL, SIM_PART_FIN,
-                            0.22f, 0.12f, 2.80f, 160.0, 0.0, 0, 0, 0, 0);
-    if (e) { e->radial_attachable = true; e->stack_attachable = false; e->is_landing_gear = true; }
     e = sm_add_catalog_part(mgr, "gear_wheel", "LY-35 Retractable Wheel", "Runway tricycle landing gear for SPH planes",
-                            "Stock", SIM_CAT_AERO_GROUND, SIM_SKIN_CARBON, SIM_PART_FIN,
-                            0.30f, 0.25f, 1.40f, 190.0, 0.0, 0, 0, 0, 0);
+                            "Stock", SIM_CAT_AERO_GROUND, SIM_SKIN_CARBON, SIM_PART_LANDING_LEG,
+                            0.26f, 0.22f, 1.45f, 180.0, 0.0, 0, 0, 0, 0);
     if (e) { e->radial_attachable = true; e->stack_attachable = false; e->is_landing_gear = true; }
 
-    /* 7. UTILITY & SCIENCE (Parachutes, Solar Panels, RTG, Battery, Science) */
+    /* 7. UTILITY & SCIENCE (Parachutes, Folding Solar Panels, RTG, Science) */
     e = sm_add_catalog_part(mgr, "chute_mk16", "Mk16 Main Parachute", "Reefed + full recovery canopy for safe landing",
                             "Stock", SIM_CAT_UTILITY_SCIENCE, SIM_SKIN_ORANGE, SIM_PART_PARACHUTE,
                             0.44f, 0.28f, 0.65f, 160.0, 0.0, 0, 0, 0, 0);
     if (e) { e->chute_area_m2 = 420.0; e->radial_attachable = true; }
-    e = sm_add_catalog_part(mgr, "solar_gigantor", "Gigantor Solar Array", "Deployable sun-tracking solar wing (240W)",
-                            "Stock", SIM_CAT_UTILITY_SCIENCE, SIM_SKIN_CARBON, SIM_PART_FIN,
-                            0.22f, 0.22f, 2.60f, 280.0, 0.0, 0, 0, 0, 0);
-    if (e) { e->radial_attachable = true; e->stack_attachable = false; e->is_solar_panel = true; e->power_gen_w = 240.0; }
+    e = sm_add_catalog_part(mgr, "chute_drogue", "Mk25 Drogue Parachute", "High-altitude supersonic braking chute",
+                            "Stock", SIM_CAT_UTILITY_SCIENCE, SIM_SKIN_ORANGE, SIM_PART_PARACHUTE,
+                            0.36f, 0.22f, 0.55f, 110.0, 0.0, 0, 0, 0, 0);
+    if (e) { e->chute_area_m2 = 160.0; e->radial_attachable = true; }
+    e = sm_add_catalog_part(mgr, "solar_ox_stat", "OX-STAT Static Solar", "Compact hull-mounted photovoltaic panel (35W)",
+                            "Stock", SIM_CAT_UTILITY_SCIENCE, SIM_SKIN_CARBON, SIM_PART_SOLAR_PANEL,
+                            0.14f, 0.14f, 0.85f, 25.0, 0.0, 0, 0, 0, 0);
+    if (e) { e->radial_attachable = true; e->stack_attachable = false; e->is_solar_panel = true; e->power_gen_w = 35.0; }
+    e = sm_add_catalog_part(mgr, "solar_ox4l", "OX-4L Folding Solar Wing", "Animated 4-segment unfolding solar wing (110W)",
+                            "Stock", SIM_CAT_UTILITY_SCIENCE, SIM_SKIN_CARBON, SIM_PART_SOLAR_PANEL,
+                            0.20f, 0.20f, 1.85f, 95.0, 0.0, 0, 0, 0, 0);
+    if (e) { e->radial_attachable = true; e->stack_attachable = false; e->is_solar_panel = true; e->power_gen_w = 110.0; }
+    e = sm_add_catalog_part(mgr, "solar_gigantor", "Gigantor XL Solar Array", "Massive unfolding 6-panel station wing (280W)",
+                            "Stock", SIM_CAT_UTILITY_SCIENCE, SIM_SKIN_CARBON, SIM_PART_SOLAR_PANEL,
+                            0.28f, 0.28f, 3.10f, 260.0, 0.0, 0, 0, 0, 0);
+    if (e) { e->radial_attachable = true; e->stack_attachable = false; e->is_solar_panel = true; e->power_gen_w = 280.0; }
     e = sm_add_catalog_part(mgr, "power_rtg", "PB-NUK RTG", "Radioisotope generator for deep space (80W)",
                             "Stock", SIM_CAT_UTILITY_SCIENCE, SIM_SKIN_STEEL, SIM_PART_FIN,
                             0.20f, 0.20f, 0.85f, 90.0, 0.0, 0, 0, 0, 0);
@@ -938,6 +1001,10 @@ static SimPartType sm_parse_part_type(const char *val) {
     if (strstr(low, "fair"))   return SIM_PART_FAIRING;
     if (strstr(low, "fin") || strstr(low, "wing")) return SIM_PART_FIN;
     if (strstr(low, "chute") || strstr(low, "para")) return SIM_PART_PARACHUTE;
+    if (strstr(low, "leg") || strstr(low, "gear"))   return SIM_PART_LANDING_LEG;
+    if (strstr(low, "solar"))                        return SIM_PART_SOLAR_PANEL;
+    if (strstr(low, "shield") || strstr(low, "heat")) return SIM_PART_HEAT_SHIELD;
+    if (strstr(low, "raddec") || strstr(low, "pylon")) return SIM_PART_RADIAL_DECOUPLER;
     return SIM_PART_TANK;
 }
 

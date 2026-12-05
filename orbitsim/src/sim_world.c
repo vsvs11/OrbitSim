@@ -1544,17 +1544,32 @@ void sim_world_step(SimWorld *w, SimJobSystem *jobs, double dt_real_s,
         }
     }
 
-    /* Emit launch pad exhaust billowing smoke when thrusting near ground */
-    if (act && act->vessel.current_thrust_n > 10.0 && act->vessel.altitude_m < 75.0) {
-        Vec3d right = quatd_rotate_vec3(act->vessel.att, vec3d_make(1.0, 0.0, 0.0));
-        Vec3d dors  = quatd_rotate_vec3(act->vessel.att, vec3d_make(0.0, 0.0, 1.0));
-        double ang = (double)sw_rand_range(w, 0.0f, (float)(2.0 * SIM_PI));
-        Vec3d rad = vec3d_add(vec3d_scale(right, cos(ang)), vec3d_scale(dors, sin(ang)));
-        Vec3d dv = vec3d_scale(rad, (double)sw_rand_range(w, 10.0f, 22.0f));
-        sim_world_emit_particle(w, SIM_PARTICLE_LAUNCH_SMOKE, act->vessel.soi_body,
-                                act->vessel.rel_pos_m, vec3d_add(act->vessel.rel_vel_mps, dv),
-                                1.8f, 4.2f, sw_rand_range(w, 1.6f, 3.0f),
-                                0.94f, 0.92f, 0.88f, 0.58f);
+    /* Emit centered, symmetric launch pad exhaust smoke strictly beneath the rocket axis! */
+    if (act && act->vessel.current_thrust_n > 10.0 && act->vessel.altitude_m < 85.0) {
+        const SimVessel *av = &act->vessel;
+        const SimCelestialBody *ab = &w->solar.bodies[av->soi_body];
+        Vec3d up_w = vec3d_norm(av->rel_pos_m);
+        Vec3d right = quatd_rotate_vec3(av->att, vec3d_make(1.0, 0.0, 0.0));
+        Vec3d dors  = quatd_rotate_vec3(av->att, vec3d_make(0.0, 0.0, 1.0));
+        Vec3d v_air = vec3d_cross(sim_vessel_body_omega(ab), av->rel_pos_m);
+
+        double drop_m = fmin(fmax(av->altitude_m, 0.0), 42.0);
+        Vec3d base_p = vec3d_sub(av->rel_pos_m, vec3d_scale(up_w, drop_m));
+        double thr_f = sim_clampf((float)av->throttle, 0.25f, 1.0f);
+        double ang0 = (double)sw_rand_range(w, 0.0f, (float)SIM_PI);
+
+        for (int pair = 0; pair < 2; ++pair) {
+            double ang = ang0 + (double)pair * SIM_PI;
+            Vec3d rad = vec3d_add(vec3d_scale(right, cos(ang)), vec3d_scale(dors, sin(ang)));
+            double out_spd = (double)sw_rand_range(w, 9.0f, 19.0f) * thr_f;
+            Vec3d spawn_p = vec3d_add(base_p, vec3d_scale(rad, 0.65));
+            Vec3d dv = vec3d_add(vec3d_scale(rad, out_spd),
+                                 vec3d_scale(up_w, (double)sw_rand_range(w, 0.6f, 2.8f)));
+            sim_world_emit_particle(w, SIM_PARTICLE_LAUNCH_SMOKE, av->soi_body,
+                                    spawn_p, vec3d_add(v_air, dv),
+                                    1.65f, 4.4f, sw_rand_range(w, 1.5f, 2.8f),
+                                    0.94f, 0.92f, 0.88f, 0.52f * (float)thr_f);
+        }
     }
 
     sw_step_particles(w, dt_sim);

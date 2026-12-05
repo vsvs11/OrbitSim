@@ -75,7 +75,11 @@ typedef enum {
     SIM_PART_DECOUPLER,
     SIM_PART_FAIRING,
     SIM_PART_FIN,
-    SIM_PART_PARACHUTE
+    SIM_PART_PARACHUTE,
+    SIM_PART_LANDING_LEG,
+    SIM_PART_SOLAR_PANEL,
+    SIM_PART_HEAT_SHIELD,
+    SIM_PART_RADIAL_DECOUPLER
 } SimPartType;
 
 typedef enum {
@@ -194,6 +198,10 @@ typedef struct {
     double last_impact_mps;   /* Recorded impact speed on ground contact */
     SimChuteState chute_state;
     double chute_deploy;      /* Smooth canopy inflation [0..1] */
+    bool gear_deployed;       /* Landing legs target state */
+    double gear_deploy;       /* Smooth landing leg extension animation [0..1] */
+    bool solar_deployed;      /* Solar panels target state */
+    double solar_deploy;      /* Smooth solar array unfold animation [0..1] */
     bool engine_shutdown;     /* Manual engine shutoff (Part Action Window) */
     bool tvc_disabled;        /* Manual TVC gimbal lock (Part Action Window) */
     double heat_mult;         /* Difficulty reentry thermal multiplier (0.6 / 1.0 / 1.45) */
@@ -389,17 +397,21 @@ static inline void sim_bp_build_preset(SimCraftBlueprint *bp, int32_t preset_idx
         sim_bp_add_part(bp, SIM_PART_DECOUPLER, 2, 0.625f, 0.625f, 0.75f, 92.45f, 0.0f, 1,
                         0.16f, 0.17f, 0.20f, 120.0, 0.0, 0.0, 0.0, 0.0, 0.0);
 
-        /* Stage 3: Lunar Lander + Return Pod + Chute + 4 Landing Legs */
+        /* Stage 3: Lunar Lander + Heat Shield + Return Pod + Chute + 4 Telescopic Legs + 2 Solar Wings */
         sim_bp_add_part(bp, SIM_PART_ENGINE, 3, 0.52f, 0.625f, 1.15f, 93.2f, 0.0f, 1,
                         0.16f, 0.17f, 0.20f, 420.0, 0.0, 95.0e3, 210.0e3, 220.0, 355.0);
         sim_bp_add_part(bp, SIM_PART_TANK, 3, 0.625f, 0.625f, 7.2f, 94.35f, 0.0f, 1,
                         0.92f, 0.93f, 0.95f, 1100.0, 12000.0, 0.0, 0.0, 0.0, 0.0);
-        sim_bp_add_part(bp, SIM_PART_CAPSULE, 3, 0.625f, 0.312f, 1.45f, 101.55f, 0.0f, 1,
+        sim_bp_add_part(bp, SIM_PART_HEAT_SHIELD, 3, 0.65f, 0.625f, 0.34f, 101.55f, 0.0f, 1,
+                        0.32f, 0.22f, 0.14f, 160.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+        sim_bp_add_part(bp, SIM_PART_CAPSULE, 3, 0.625f, 0.312f, 1.45f, 101.89f, 0.0f, 1,
                         0.92f, 0.93f, 0.95f, 840.0, 0.0, 0.0, 0.0, 0.0, 0.0);
-        sim_bp_add_part(bp, SIM_PART_PARACHUTE, 3, 0.44f, 0.28f, 0.65f, 103.0f, 0.0f, 1,
+        sim_bp_add_part(bp, SIM_PART_PARACHUTE, 3, 0.44f, 0.28f, 0.65f, 103.34f, 0.0f, 1,
                         0.84f, 0.42f, 0.16f, 160.0, 0.0, 0.0, 0.0, 0.0, 0.0);
-        sim_bp_add_part(bp, SIM_PART_FIN, 3, 0.22f, 0.12f, 2.8f, 95.43f, 0.82f, 4,
-                        0.56f, 0.59f, 0.64f, 160.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+        sim_bp_add_part(bp, SIM_PART_LANDING_LEG, 3, 0.22f, 0.12f, 2.55f, 94.60f, 0.72f, 4,
+                        0.56f, 0.59f, 0.64f, 150.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+        sim_bp_add_part(bp, SIM_PART_SOLAR_PANEL, 3, 0.20f, 0.20f, 1.85f, 98.20f, 0.68f, 2,
+                        0.12f, 0.24f, 0.56f, 95.0, 0.0, 0.0, 0.0, 0.0, 0.0);
     } else {
         /* Preset 0 (Default): Orbital-9 (2-Stage Falcon-class LEO Launcher, ~10.1 km/s dv) */
         bp->name = "Orbital-9 LEO";
@@ -778,6 +790,57 @@ static inline bool sim_vessel_has_chute(const SimVessel *v) {
     return false;
 }
 
+static inline bool sim_vessel_has_legs(const SimVessel *v) {
+    if (!v) return false;
+    for (int i = 0; i < v->bp.part_count; ++i) {
+        if (v->bp.parts[i].type == SIM_PART_LANDING_LEG &&
+            v->bp.parts[i].stage_idx >= v->current_stage) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static inline bool sim_vessel_has_solar(const SimVessel *v) {
+    if (!v) return false;
+    for (int i = 0; i < v->bp.part_count; ++i) {
+        if (v->bp.parts[i].type == SIM_PART_SOLAR_PANEL &&
+            v->bp.parts[i].stage_idx >= v->current_stage) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static inline bool sim_vessel_has_heat_shield(const SimVessel *v) {
+    if (!v) return false;
+    for (int i = 0; i < v->bp.part_count; ++i) {
+        if (v->bp.parts[i].type == SIM_PART_HEAT_SHIELD &&
+            v->bp.parts[i].stage_idx >= v->current_stage) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static inline bool sim_vessel_toggle_legs(SimVessel *v) {
+    if (!v || !sim_vessel_has_legs(v)) return false;
+    v->gear_deployed = !v->gear_deployed;
+    v->mesh_dirty = true;
+    fprintf(stdout, "[GEAR] Landing legs %s on %s\n",
+            v->gear_deployed ? "DEPLOYING" : "RETRACTING", v->bp.name ? v->bp.name : "Vessel");
+    return true;
+}
+
+static inline bool sim_vessel_toggle_solar(SimVessel *v) {
+    if (!v || !sim_vessel_has_solar(v)) return false;
+    v->solar_deployed = !v->solar_deployed;
+    v->mesh_dirty = true;
+    fprintf(stdout, "[SOLAR] Solar arrays %s on %s\n",
+            v->solar_deployed ? "EXTENDING" : "RETRACTING", v->bp.name ? v->bp.name : "Vessel");
+    return true;
+}
+
 static inline bool sim_vessel_deploy_chute(SimVessel *v) {
     if (!v || v->state != SIM_FLIGHT_FLYING || !sim_vessel_has_chute(v)) return false;
     if (v->chute_state == SIM_CHUTE_CUT || v->chute_state == SIM_CHUTE_DEPLOYED) return false;
@@ -1109,6 +1172,24 @@ static inline void sim_vessel_step(SimVessel *v, SimSolarSystem *sys, double dt_
     double warp = SIM_WARP_TABLE[sys->warp_index];
     double dt_sim = dt_real_s * warp;
 
+    /* Smoothly animate landing legs & foldable solar arrays (both on pad & in flight) */
+    {
+        double tgt_g = v->gear_deployed ? 1.0 : 0.0;
+        if (fabs(v->gear_deploy - tgt_g) > 1e-4) {
+            double step_g = 1.15 * dt_real_s;
+            if (v->gear_deploy < tgt_g) v->gear_deploy = fmin(tgt_g, v->gear_deploy + step_g);
+            else                        v->gear_deploy = fmax(tgt_g, v->gear_deploy - step_g);
+            v->mesh_dirty = true;
+        }
+        double tgt_s = v->solar_deployed ? 1.0 : 0.0;
+        if (fabs(v->solar_deploy - tgt_s) > 1e-4) {
+            double step_s = 0.72 * dt_real_s;
+            if (v->solar_deploy < tgt_s) v->solar_deploy = fmin(tgt_s, v->solar_deploy + step_s);
+            else                         v->solar_deploy = fmax(tgt_s, v->solar_deploy - step_s);
+            v->mesh_dirty = true;
+        }
+    }
+
     /* 1. Landed on Launchpad or Surface */
     if (v->state == SIM_FLIGHT_LANDED) {
         v->reentry_heat = 0.0;
@@ -1119,8 +1200,9 @@ static inline void sim_vessel_step(SimVessel *v, SimSolarSystem *sys, double dt_
         double terr_h = sim_terrain_height_dir_m(v->soi_body, b->surface_type, b->radius_m, n_local);
         v->ground_height_m = terr_h;
         double r_surf = b->radius_m + terr_h;
+        double leg_lift = (sim_vessel_has_legs(v) && v->gear_deploy > 0.05) ? (v->gear_deploy * 1.15) : 0.0;
         Vec3d up_w = quatd_rotate_vec3(b->rot_quat, n_local);
-        v->rel_pos_m = vec3d_scale(up_w, r_surf + 0.5);
+        v->rel_pos_m = vec3d_scale(up_w, r_surf + 0.5 + leg_lift);
         Vec3d omega = sim_vessel_body_omega(b);
         v->rel_vel_mps = vec3d_cross(omega, v->rel_pos_m);
 
@@ -1196,12 +1278,13 @@ static inline void sim_vessel_step(SimVessel *v, SimSolarSystem *sys, double dt_
             if (v->heat_scorch > 1.0) v->heat_scorch = 1.0;
         }
 
-        /* Thermal stress buildup -> catastrophic atmospheric burn-up if diving too fast/steep */
+        /* Thermal stress buildup -> catastrophic atmospheric burn-up (heat shields protect capsule!) */
+        bool has_shield = sim_vessel_has_heat_shield(v);
         bool has_tps_capsule = (v->current_stage + 1 >= v->bp.stage_count);
-        double heat_thresh = has_tps_capsule ? 0.94 : 0.82;
+        double heat_thresh = has_shield ? 0.98 : (has_tps_capsule ? 0.94 : 0.82);
         if (v->reentry_heat > heat_thresh && v->altitude_m < 38000.0 && spd > 2800.0) {
             double excess = (v->reentry_heat - heat_thresh) / fmax(1.0 - heat_thresh, 0.05);
-            double burn_rate = (has_tps_capsule ? 0.14 : 0.42) * (0.5 + excess);
+            double burn_rate = (has_shield ? 0.035 : (has_tps_capsule ? 0.14 : 0.42)) * (0.5 + excess);
             v->thermal_load += burn_rate * dt_sim;
         } else {
             v->thermal_load -= 0.12 * dt_real_s;
@@ -1533,7 +1616,8 @@ static inline void sim_vessel_step(SimVessel *v, SimSolarSystem *sys, double dt_
             Vec3d up_w = vec3d_norm(v->rel_pos_m);
             Vec3d loc = quatd_rotate_vec3(sim_quatd_conj(b->rot_quat), up_w);
             double terr_h = sim_terrain_height_dir_m(v->soi_body, b->surface_type, b->radius_m, loc);
-            double r_ground = b->radius_m + terr_h + 0.5;
+            double leg_lift = (sim_vessel_has_legs(v) && v->gear_deploy > 0.05) ? (v->gear_deploy * 1.15) : 0.0;
+            double r_ground = b->radius_m + terr_h + 0.5 + leg_lift;
             if (r_new <= r_ground) {
                 Vec3d omega = sim_vessel_body_omega(b);
                 Vec3d v_surf = vec3d_sub(v->rel_vel_mps, vec3d_cross(omega, v->rel_pos_m));
@@ -1555,6 +1639,7 @@ static inline void sim_vessel_step(SimVessel *v, SimSolarSystem *sys, double dt_
             v->reentry_heat = 0.0;
             v->thermal_load = 0.0;
             double safe_lim = (v->crash_speed_limit_mps > 2.0) ? v->crash_speed_limit_mps : 14.0;
+            if (sim_vessel_has_legs(v) && v->gear_deploy > 0.60) safe_lim += 9.5;
             if (impact_spd < safe_lim) {
                 v->state = SIM_FLIGHT_LANDED;
                 v->throttle = 0.0;

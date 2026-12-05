@@ -33,7 +33,9 @@ static const int32_t SV_SYM_TABLE[6] = { 1, 2, 3, 4, 6, 8 };
 
 static bool sv_part_is_radial(const SimVabPart *p) {
     return (p->spec.radial_offset_m > 0.05f || p->spec.symmetry > 1 ||
-            p->spec.type == SIM_PART_FIN || p->spec.type == SIM_PART_BOOSTER);
+            p->spec.type == SIM_PART_FIN || p->spec.type == SIM_PART_BOOSTER ||
+            p->spec.type == SIM_PART_LANDING_LEG || p->spec.type == SIM_PART_SOLAR_PANEL ||
+            p->spec.type == SIM_PART_RADIAL_DECOUPLER);
 }
 
 /* Re-stacks inline core parts cleanly from y = 0 upward, keeping radial parts anchored to host tanks */
@@ -306,6 +308,19 @@ static void sv_import_blueprint(SimVabState *vab, const SimCraftBlueprint *bp,
             } else if (vp->spec.type == SIM_PART_FIN) {
                 sv_copy(vp->label, sizeof(vp->label), "Aero Fin / Wing");
                 vp->lift_area_m2 = 3.5;
+            } else if (vp->spec.type == SIM_PART_LANDING_LEG) {
+                sv_copy(vp->label, sizeof(vp->label), "Landing Leg");
+                vp->is_landing_gear = true;
+                vp->action_groups |= SIM_AG_GEAR;
+            } else if (vp->spec.type == SIM_PART_SOLAR_PANEL) {
+                sv_copy(vp->label, sizeof(vp->label), "Solar Array");
+                vp->is_solar_panel = true;
+                vp->action_groups |= SIM_AG_1;
+            } else if (vp->spec.type == SIM_PART_HEAT_SHIELD) {
+                sv_copy(vp->label, sizeof(vp->label), "Heat Shield");
+            } else if (vp->spec.type == SIM_PART_RADIAL_DECOUPLER) {
+                sv_copy(vp->label, sizeof(vp->label), "Radial Decoupler");
+                vp->eject_force_kn = 160.0;
             } else if (vp->spec.type == SIM_PART_PARACHUTE) {
                 sv_copy(vp->label, sizeof(vp->label), "Recovery Chute");
             }
@@ -324,7 +339,7 @@ static void sv_build_selena2_preset(SimVabState *vab, const SimModManager *mods)
     vab->mode = SIM_VAB_MODE_VAB;
     sv_copy(vab->craft_name, sizeof(vab->craft_name), "Selena-2");
 
-    static const struct { const char *id; int32_t sym; } recipe[18] = {
+    static const struct { const char *id; int32_t sym; } recipe[20] = {
         { "eng_cluster9",   1 },
         { "tank_375_heavy", 1 },
         { "srb_clydesdale", 4 },
@@ -340,11 +355,13 @@ static void sv_build_selena2_preset(SimVabState *vab, const SimModManager *mods)
         { "dec_125",        1 },
         { "eng_terrier",    1 },
         { "tank_125_long",  1 },
+        { "shield_125",     1 },
         { "pod_mk1",        1 },
         { "chute_mk16",     1 },
-        { "gear_leg",       4 }
+        { "gear_leg",       4 },
+        { "solar_ox4l",     2 }
     };
-    for (int i = 0; i < 18; ++i) {
+    for (int i = 0; i < 20; ++i) {
         vab->symmetry_mode = recipe[i].sym;
         const SimPartCatalogEntry *ent = sim_mods_find_part(mods, recipe[i].id);
         if (ent) sim_vab_add_catalog_part(vab, ent);
@@ -535,8 +552,9 @@ int32_t sim_vab_add_catalog_part(SimVabState *vab, const SimPartCatalogEntry *en
     }
     if (top_stage >= SIM_MAX_STAGES) top_stage = SIM_MAX_STAGES - 1;
 
-    /* Smart radial attach: selected tank > topmost tank for legs/RCS/solar > lowest tank for SRBs/fins */
-    bool attach_radial = entry->radial_attachable && (!entry->stack_attachable || vab->symmetry_mode > 1);
+    /* Smart radial attach: respects attach_mode (0=STACK, 1=INSERT ABOVE SEL, 2=FORCE RADIAL) */
+    bool force_radial = (vab->attach_mode == 2 && (entry->radial_attachable || entry->spec.type == SIM_PART_TANK || entry->spec.type == SIM_PART_BOOSTER));
+    bool attach_radial = force_radial || (entry->radial_attachable && (!entry->stack_attachable || vab->symmetry_mode > 1));
     if (attach_radial) {
         bool prefer_upper = (vp->is_landing_gear || vp->is_solar_panel ||
                              vp->monoprop_kg > 0.1 || strncmp(vp->catalog_id, "rcs_", 4) == 0);
@@ -552,7 +570,6 @@ int32_t sim_vab_add_catalog_part(SimVabState *vab, const SimPartCatalogEntry *en
                 }
             }
         } else {
-            /* Bottom-stage boosters & stabilizer fins attach to the LOWEST tank! */
             for (int32_t i = 0; i < idx; ++i) {
                 if (vab->parts[i].spec.type == SIM_PART_TANK) {
                     host = i; break;
@@ -560,23 +577,37 @@ int32_t sim_vab_add_catalog_part(SimVabState *vab, const SimPartCatalogEntry *en
             }
         }
         if (host < 0) host = 0;
-        float host_r = (idx > 0) ? fmaxf(vab->parts[host].spec.radius_m, 0.6f) : 1.25f;
-        float host_y = (idx > 0) ? (vab->parts[host].spec.y_bottom_m + vab->parts[host].spec.height_m * 0.15f) : 1.5f;
-        vp->spec.symmetry = (vab->symmetry_mode > 0) ? vab->symmetry_mode : 2;
-        vp->spec.radial_offset_m = host_r + vp->spec.radius_m * 0.88f;
+        float host_r = (idx > 0) ? fmaxf(vab->parts[host].spec.radius_m, 0.55f) : 1.25f;
+        float y_frac = vp->is_solar_panel ? 0.52f : (vp->is_landing_gear ? 0.08f : 0.15f);
+        float host_y = (idx > 0) ? (vab->parts[host].spec.y_bottom_m + vab->parts[host].spec.height_m * y_frac) : 1.5f;
+        int32_t default_sym = vp->is_landing_gear ? 4 : 2;
+        vp->spec.symmetry = (vab->symmetry_mode > 1) ? vab->symmetry_mode : default_sym;
+        float r_off_mul = (vp->spec.type == SIM_PART_LANDING_LEG || vp->spec.type == SIM_PART_SOLAR_PANEL) ? 0.25f : 0.88f;
+        vp->spec.radial_offset_m = host_r + vp->spec.radius_m * r_off_mul;
         vp->spec.y_bottom_m = host_y;
         vp->spec.stage_idx = (idx > 0) ? vab->parts[host].spec.stage_idx : 0;
+        vab->selected_part = idx;
     } else {
         vp->spec.symmetry = 1;
         vp->spec.radial_offset_m = 0.0f;
         vp->spec.stage_idx = top_stage;
         if (entry->spec.type == SIM_PART_DECOUPLER && !entry->is_docking_port && top_stage > 0) {
-            /* Decoupler stays attached to the stage immediately below it */
             vp->spec.stage_idx = (idx > 0) ? vab->parts[idx - 1].spec.stage_idx : 0;
         }
+        if (vab->attach_mode == 1 && vab->selected_part >= 0 && vab->selected_part < idx) {
+            int32_t ins_pos = vab->selected_part + 1;
+            SimVabPart inserted = *vp;
+            inserted.spec.stage_idx = vab->parts[vab->selected_part].spec.stage_idx;
+            for (int32_t k = idx; k > ins_pos; --k) {
+                vab->parts[k] = vab->parts[k - 1];
+            }
+            vab->parts[ins_pos] = inserted;
+            idx = ins_pos;
+            vp = &vab->parts[idx];
+        }
+        vab->selected_part = idx;
     }
 
-    vab->selected_part = idx;
     sim_vab_recompute(vab);
 
     char msg[80];
@@ -651,6 +682,82 @@ static void sv_auto_assign_stages(SimVabState *vab) {
         if (p->is_landing_gear || p->is_solar_panel) st = cur_stage;
         p->spec.stage_idx = st;
     }
+}
+
+
+bool sim_vab_clone_part(SimVabState *vab, int32_t part_idx) {
+    if (!vab || part_idx < 0 || part_idx >= vab->part_count || vab->part_count >= SIM_MAX_PARTS) {
+        if (vab && vab->part_count >= SIM_MAX_PARTS) {
+            sv_set_status(vab, SIM_TR("MAX PARTS (24) REACHED!", "ЛИМИТ ДЕТАЛЕЙ (24)!"));
+        }
+        return false;
+    }
+    sv_push_undo(vab);
+    int32_t ins = part_idx + 1;
+    for (int32_t i = vab->part_count; i > ins; --i) {
+        vab->parts[i] = vab->parts[i - 1];
+    }
+    vab->parts[ins] = vab->parts[part_idx];
+    if (sv_part_is_radial(&vab->parts[ins])) {
+        vab->parts[ins].spec.y_bottom_m += fmaxf(vab->parts[ins].spec.height_m * 0.65f, 1.2f);
+    }
+    vab->part_count++;
+    vab->selected_part = ins;
+    sim_vab_recompute(vab);
+    sv_set_status(vab, SIM_TR("Cloned selected part", "Деталь дублирована"));
+    return true;
+}
+
+bool sim_vab_nudge_selected_y(SimVabState *vab, float dy_m) {
+    if (!vab || vab->selected_part < 0 || vab->selected_part >= vab->part_count) return false;
+    SimVabPart *p = &vab->parts[vab->selected_part];
+    if (!sv_part_is_radial(p)) {
+        return sim_vab_move_part(vab, vab->selected_part, (dy_m > 0.0f) ? 1 : -1);
+    }
+    sv_push_undo(vab);
+    p->spec.y_bottom_m += dy_m;
+    if (p->spec.y_bottom_m < 0.0f) p->spec.y_bottom_m = 0.0f;
+    sim_vab_recompute(vab);
+    char msg[64];
+    snprintf(msg, sizeof(msg), "Y = %.2f m", p->spec.y_bottom_m);
+    sv_set_status(vab, msg);
+    return true;
+}
+
+bool sim_vab_scale_selected_radius(SimVabState *vab, int32_t dir) {
+    if (!vab || vab->selected_part < 0 || vab->selected_part >= vab->part_count) return false;
+    static const float STD_R[4] = { 0.3125f, 0.625f, 1.25f, 1.875f };
+    SimVabPart *p = &vab->parts[vab->selected_part];
+    sv_push_undo(vab);
+    float cur = p->spec.radius_m;
+    int best = 0;
+    float best_d = fabsf(cur - STD_R[0]);
+    for (int i = 1; i < 4; ++i) {
+        float d = fabsf(cur - STD_R[i]);
+        if (d < best_d) { best_d = d; best = i; }
+    }
+    int nxt = best + ((dir > 0) ? 1 : -1);
+    if (nxt < 0) nxt = 0;
+    if (nxt > 3) nxt = 3;
+    float ratio = STD_R[nxt] / fmaxf(p->spec.radius_m, 0.1f);
+    p->spec.radius_m = STD_R[nxt];
+    p->spec.top_radius_m = sim_clampf(p->spec.top_radius_m * ratio, 0.12f, 2.4f);
+    sim_vab_recompute(vab);
+    char msg[64];
+    snprintf(msg, sizeof(msg), "%s: %.2fm", SIM_TR("Diameter", "Диаметр"), p->spec.radius_m * 2.0f);
+    sv_set_status(vab, msg);
+    return true;
+}
+
+void sim_vab_focus_selected(SimVabState *vab) {
+    if (!vab) return;
+    if (vab->selected_part >= 0 && vab->selected_part < vab->part_count) {
+        const SimVabPart *p = &vab->parts[vab->selected_part];
+        vab->cam_height_m = (double)p->spec.y_bottom_m + (double)p->spec.height_m * 0.5;
+    } else {
+        vab->cam_height_m = vab->report.total_height_m * 0.5;
+    }
+    if (vab->cam_height_m < 0.0) vab->cam_height_m = 0.0;
 }
 
 bool sim_vab_add_quick_stage(SimVabState *vab, const SimModManager *mods) {
@@ -876,7 +983,10 @@ void sim_vab_build_preview_vessel(const SimVabState *vab, SimVessel *out_vessel,
     sim_vab_export_blueprint(vab, &out_vessel->bp, out_name_buf, name_cap);
     sim_vessel_reset_fuels(out_vessel);
     out_vessel->pos_m = vec3d_make(0.0, 0.0, 0.0);
-    /* VAB = upright +Y, SPH = horizontal fuselage pitched 90 deg along +Z runway axis */
+    out_vessel->gear_deployed  = vab->preview_gear_deployed;
+    out_vessel->gear_deploy    = vab->preview_gear_deploy;
+    out_vessel->solar_deployed = vab->preview_solar_deployed;
+    out_vessel->solar_deploy   = vab->preview_solar_deploy;
     if (vab->mode == SIM_VAB_MODE_SPH) {
         out_vessel->att = quatd_from_axis_angle(vec3d_make(1.0, 0.0, 0.0), SIM_PI * 0.5);
     } else {
@@ -922,9 +1032,11 @@ void sim_vab_cam_zoom(SimVabState *vab, double wheel_y) {
 
 void sim_vab_cam_pan_y(SimVabState *vab, double dy_m) {
     if (!vab) return;
+    double max_h = fmax(vab->report.total_height_m + 14.0, 45.0);
+    if (max_h > 180.0) max_h = 180.0;
     vab->cam_height_m += dy_m;
     if (vab->cam_height_m < 0.0)   vab->cam_height_m = 0.0;
-    if (vab->cam_height_m > 120.0) vab->cam_height_m = 120.0;
+    if (vab->cam_height_m > max_h) vab->cam_height_m = max_h;
 }
 
 void sim_vab_step(SimVabState *vab, double dt_s) {
@@ -932,6 +1044,20 @@ void sim_vab_step(SimVabState *vab, double dt_s) {
     if (vab->status_timer_s > 0.0f) {
         vab->status_timer_s -= (float)dt_s;
         if (vab->status_timer_s < 0.0f) vab->status_timer_s = 0.0f;
+    }
+    double tgt_g = vab->preview_gear_deployed ? 1.0 : 0.0;
+    if (fabs(vab->preview_gear_deploy - tgt_g) > 1e-4) {
+        double step_g = 1.25 * dt_s;
+        if (vab->preview_gear_deploy < tgt_g) vab->preview_gear_deploy = fmin(tgt_g, vab->preview_gear_deploy + step_g);
+        else                                  vab->preview_gear_deploy = fmax(tgt_g, vab->preview_gear_deploy - step_g);
+        vab->mesh_dirty = true;
+    }
+    double tgt_s = vab->preview_solar_deployed ? 1.0 : 0.0;
+    if (fabs(vab->preview_solar_deploy - tgt_s) > 1e-4) {
+        double step_s = 0.85 * dt_s;
+        if (vab->preview_solar_deploy < tgt_s) vab->preview_solar_deploy = fmin(tgt_s, vab->preview_solar_deploy + step_s);
+        else                                   vab->preview_solar_deploy = fmax(tgt_s, vab->preview_solar_deploy - step_s);
+        vab->mesh_dirty = true;
     }
 }
 
@@ -1005,6 +1131,28 @@ uint32_t sim_vab_fill_overlay_lines(const SimVabState *vab, SimVertex *out_verts
         sv_push_marker_sphere(out_verts, &cnt, max_verts, c, mrad * 0.82, 1.00f, 0.24f, 0.84f);
         Vec3d tip = sv_craft_to_hangar(vab, vec3d_add(vab->report.cot_m, vec3d_make(0.0, mrad * 4.5, 0.0)));
         sv_push_line(out_verts, &cnt, max_verts, c, tip, 1.00f, 0.28f, 0.88f);
+    }
+
+    /* 5. Selected Part 3D Cyan Highlight Ring */
+    if (vab->selected_part >= 0 && vab->selected_part < vab->part_count) {
+        const SimVabPart *sp = &vab->parts[vab->selected_part];
+        double r_hi = fmax((double)sp->spec.radial_offset_m + (double)sp->spec.radius_m + 0.35, 0.85);
+        double y0 = (double)sp->spec.y_bottom_m;
+        double y1 = y0 + fmax((double)sp->spec.height_m, 0.45);
+        const int segs = 20;
+        for (int i = 0; i < segs; ++i) {
+            double a0 = 2.0 * SIM_PI * (double)i / (double)segs;
+            double a1 = 2.0 * SIM_PI * (double)(i + 1) / (double)segs;
+            Vec3d b0 = sv_craft_to_hangar(vab, vec3d_make(cos(a0) * r_hi, y0, sin(a0) * r_hi));
+            Vec3d b1 = sv_craft_to_hangar(vab, vec3d_make(cos(a1) * r_hi, y0, sin(a1) * r_hi));
+            Vec3d t0 = sv_craft_to_hangar(vab, vec3d_make(cos(a0) * r_hi, y1, sin(a0) * r_hi));
+            Vec3d t1 = sv_craft_to_hangar(vab, vec3d_make(cos(a1) * r_hi, y1, sin(a1) * r_hi));
+            sv_push_line(out_verts, &cnt, max_verts, b0, b1, 0.20f, 0.92f, 1.00f);
+            sv_push_line(out_verts, &cnt, max_verts, t0, t1, 0.20f, 0.92f, 1.00f);
+            if ((i % 5) == 0) {
+                sv_push_line(out_verts, &cnt, max_verts, b0, t0, 0.16f, 0.72f, 0.95f);
+            }
+        }
     }
 
     return cnt;
@@ -1141,19 +1289,22 @@ void sim_vab_append_hud(const SimVabState *vab, const SimModManager *mods,
         sim_hud_gpu_text(batch, lx + lw - 33.0f, ry + 12.0f, 13.0f, 1.0f, 1.0f, 1.0f, 1.0f, "+");
     }
 
-    /* Bottom Engineering Tools Strip */
+    /* Bottom Engineering Tools Strip (Symmetry, Attach Mode, Skin, CoM/CoL/CoT, LEGS/SOLAR Anim) */
     float ty = ly + lh - tools_h;
     sim_hud_gpu_rect(batch, lx + 6.0f, ty, lw - 12.0f, 2.0f, ar, ag, ab, 0.65f);
 
-    char sym_s[28], snap_s[28], skin_s[32];
+    char sym_s[28], att_s[28], skin_s[32];
     snprintf(sym_s,  sizeof(sym_s),  "%s:%dX", SIM_TR("SYM", "СИМ"), vab->symmetry_mode);
-    snprintf(snap_s, sizeof(snap_s), "%s:%s",  SIM_TR("SNAP", "УГОЛ"), vab->angle_snap ? "15°" : SIM_TR("OFF", "ВЫК"));
+    const char *am_lbl = (vab->attach_mode == 1) ? SIM_TR("INSERT", "ВСТАВ")
+                       : ((vab->attach_mode == 2) ? SIM_TR("RADIAL", "СБОКУ") : SIM_TR("STACK", "СТЕК"));
+    snprintf(att_s,  sizeof(att_s),  "%s", am_lbl);
     snprintf(skin_s, sizeof(skin_s), "%s", sim_part_skin_name(vab->active_skin));
 
     sim_hud_gpu_rect(batch, lx + 8.0f,   ty + 8.0f, 88.0f, 24.0f, 0.10f, 0.18f, 0.28f, 0.92f);
     sim_hud_gpu_text(batch, lx + 14.0f,  ty + 14.0f, 11.5f, 0.95f, 0.98f, 1.0f, 1.0f, sym_s);
-    sim_hud_gpu_rect(batch, lx + 100.0f, ty + 8.0f, 88.0f, 24.0f, 0.10f, 0.18f, 0.28f, 0.92f);
-    sim_hud_gpu_text(batch, lx + 106.0f, ty + 14.0f, 11.5f, 0.95f, 0.98f, 1.0f, 1.0f, snap_s);
+    sim_hud_gpu_rect(batch, lx + 100.0f, ty + 8.0f, 88.0f, 24.0f,
+                     (vab->attach_mode > 0) ? 0.16f : 0.10f, (vab->attach_mode > 0) ? 0.34f : 0.18f, 0.44f, 0.92f);
+    sim_hud_gpu_text(batch, lx + 108.0f, ty + 14.0f, 11.0f, 0.95f, 0.98f, 1.0f, 1.0f, att_s);
     sim_hud_gpu_rect(batch, lx + 192.0f, ty + 8.0f, 94.0f, 24.0f, 0.10f, 0.18f, 0.28f, 0.92f);
     sim_hud_gpu_text(batch, lx + 198.0f, ty + 14.0f, 10.5f, 0.98f, 0.88f, 0.55f, 1.0f, skin_s);
 
@@ -1165,19 +1316,34 @@ void sim_vab_append_hud(const SimVabState *vab, const SimModManager *mods,
     sim_hud_gpu_rect(batch, lx + 192.0f, ty + 38.0f, 94.0f, 24.0f, vab->show_cot ? 0.44f : 0.12f, 0.10f, vab->show_cot ? 0.38f : 0.16f, 0.92f);
     sim_hud_gpu_text(batch, lx + 210.0f, ty + 44.0f, 11.5f, 1.00f, 0.36f, 0.88f, 1.0f, SIM_TR("CoT", "ЦТ"));
 
-    /* Action Groups Strip (1..0, G, U) for Selected Part */
-    sim_hud_gpu_text(batch, lx + 10.0f, ty + 68.0f, 10.2f, 0.72f, 0.86f, 0.96f, 0.95f,
-                     SIM_TR("ACTION GROUPS (SELECTED):", "ГРУППЫ ДЕЙСТВИЙ:"));
-    uint16_t sel_ag = (vab->selected_part >= 0 && vab->selected_part < vab->part_count)
-                          ? vab->parts[vab->selected_part].action_groups : 0U;
-    static const char *ag_lbl[12] = { "1","2","3","4","5","6","7","8","9","0","G","U" };
-    for (int g = 0; g < 12; ++g) {
-        float gx = lx + 8.0f + (float)g * 23.2f;
-        bool on = ((sel_ag & (1U << g)) != 0);
-        sim_hud_gpu_rect(batch, gx, ty + 84.0f, 21.0f, 24.0f,
-                         on ? 0.16f : 0.08f, on ? 0.48f : 0.11f, on ? 0.28f : 0.16f, 0.92f);
-        sim_hud_gpu_text(batch, gx + 5.0f, ty + 90.0f, 11.5f, 0.96f, 0.98f, 1.0f, 1.0f, ag_lbl[g]);
-    }
+    /* Live Animation Test + Camera Focus Strip: [LEGS] [SOLAR] [FOCUS] */
+    sim_hud_gpu_rect(batch, lx + 8.0f,   ty + 68.0f, 88.0f, 24.0f,
+                     vab->preview_gear_deployed ? 0.14f : 0.09f,
+                     vab->preview_gear_deployed ? 0.48f : 0.14f,
+                     vab->preview_gear_deployed ? 0.26f : 0.22f, 0.94f);
+    sim_hud_gpu_text(batch, lx + 14.0f,  ty + 74.0f, 11.0f, 0.95f, 0.98f, 1.0f, 1.0f,
+                     SIM_TR("LEGS [G]", "ОПОРЫ"));
+    sim_hud_gpu_rect(batch, lx + 100.0f, ty + 68.0f, 94.0f, 24.0f,
+                     vab->preview_solar_deployed ? 0.12f : 0.09f,
+                     vab->preview_solar_deployed ? 0.34f : 0.14f,
+                     vab->preview_solar_deployed ? 0.62f : 0.22f, 0.94f);
+    sim_hud_gpu_text(batch, lx + 106.0f, ty + 74.0f, 11.0f, 0.95f, 0.98f, 1.0f, 1.0f,
+                     SIM_TR("SOLAR [U]", "ПАНЕЛИ"));
+    sim_hud_gpu_rect(batch, lx + 198.0f, ty + 68.0f, 88.0f, 24.0f, 0.12f, 0.22f, 0.34f, 0.94f);
+    sim_hud_gpu_text(batch, lx + 208.0f, ty + 74.0f, 11.0f, 0.92f, 0.97f, 1.0f, 1.0f,
+                     SIM_TR("FOCUS", "ФОКУС"));
+
+    /* Selected Part Precision Edit Strip: [DUP] [Y-] [Y+] [R-] [R+] */
+    sim_hud_gpu_rect(batch, lx + 8.0f,   ty + 96.0f, 52.0f, 20.0f, 0.14f, 0.30f, 0.42f, 0.94f);
+    sim_hud_gpu_text(batch, lx + 15.0f,  ty + 100.0f, 10.5f, 0.96f, 0.99f, 1.0f, 1.0f, SIM_TR("DUP", "КОП"));
+    sim_hud_gpu_rect(batch, lx + 64.0f,  ty + 96.0f, 52.0f, 20.0f, 0.12f, 0.20f, 0.30f, 0.94f);
+    sim_hud_gpu_text(batch, lx + 78.0f,  ty + 100.0f, 10.5f, 0.96f, 0.99f, 1.0f, 1.0f, "Y-");
+    sim_hud_gpu_rect(batch, lx + 120.0f, ty + 96.0f, 52.0f, 20.0f, 0.12f, 0.20f, 0.30f, 0.94f);
+    sim_hud_gpu_text(batch, lx + 134.0f, ty + 100.0f, 10.5f, 0.96f, 0.99f, 1.0f, 1.0f, "Y+");
+    sim_hud_gpu_rect(batch, lx + 176.0f, ty + 96.0f, 52.0f, 20.0f, 0.18f, 0.22f, 0.34f, 0.94f);
+    sim_hud_gpu_text(batch, lx + 190.0f, ty + 100.0f, 10.5f, 0.96f, 0.99f, 1.0f, 1.0f, "R-");
+    sim_hud_gpu_rect(batch, lx + 232.0f, ty + 96.0f, 54.0f, 20.0f, 0.18f, 0.22f, 0.34f, 0.94f);
+    sim_hud_gpu_text(batch, lx + 247.0f, ty + 100.0f, 10.5f, 0.96f, 0.99f, 1.0f, 1.0f, "R+");
 
     /* 3. Right Panel: STAGING & PARTS (scrollable + reorder) + Live ENGINEER REPORT */
     float rw = 294.0f, rx = win_w - rw - 10.0f, ry = 58.0f, rh = win_h - 68.0f;
@@ -1271,11 +1437,17 @@ void sim_vab_append_hud(const SimVabState *vab, const SimModManager *mods,
         }
     }
 
-    /* 5. Status Toast Banner (bottom center) */
+    /* 5. Status Toast Banner OR Camera Controls Hint (bottom center) */
     if (vab->status_timer_s > 0.01f && vab->status_msg[0]) {
         float tw = 440.0f, tx = (win_w - tw) * 0.5f, ty_b = win_h - 42.0f;
         sim_hud_gpu_panel(batch, tx, ty_b, tw, 30.0f, ar, ag, ab);
         sim_hud_gpu_text(batch, tx + 14.0f, ty_b + 8.0f, 12.0f, 0.96f, 0.98f, 1.0f, 1.0f, vab->status_msg);
+    } else {
+        float tw = 510.0f, tx = (win_w - tw) * 0.5f, ty_b = win_h - 32.0f;
+        sim_hud_gpu_rect(batch, tx, ty_b, tw, 22.0f, 0.03f, 0.06f, 0.11f, 0.72f);
+        sim_hud_gpu_text(batch, tx + 12.0f, ty_b + 5.0f, 10.5f, 0.74f, 0.88f, 0.98f, 0.92f,
+                         SIM_TR("LMB: Orbit | RMB Drag Up/Dn: Pan Height | Wheel: Zoom | G:Legs U:Solar D:Dup",
+                                "ЛКМ: Вращение | ПКМ Вверх/Вниз: Высота | Колесо: Зум | G:Опоры U:Панели"));
     }
 }
 
@@ -1406,19 +1578,42 @@ SimVabEventKind sim_vab_handle_click(SimVabState *vab, SimModManager *mods,
 
         float ty = ly + lh - tools_h;
         if (sv_pt_in(mx, my, lx + 8.0f,   ty + 8.0f, 88.0f, 24.0f)) { sim_vab_cycle_symmetry(vab); return SIM_VAB_EVT_CONSUMED; }
-        if (sv_pt_in(mx, my, lx + 100.0f, ty + 8.0f, 88.0f, 24.0f)) { vab->angle_snap = !vab->angle_snap; return SIM_VAB_EVT_CONSUMED; }
+        if (sv_pt_in(mx, my, lx + 100.0f, ty + 8.0f, 88.0f, 24.0f)) {
+            vab->attach_mode = (vab->attach_mode + 1) % 3;
+            sv_set_status(vab, (vab->attach_mode == 1) ? SIM_TR("Attach: INSERT above selected", "Стыковка: ВСТАВКА над выбранной")
+                             : ((vab->attach_mode == 2) ? SIM_TR("Attach: RADIAL on sides", "Стыковка: РАДИАЛЬНО сбоку")
+                                                        : SIM_TR("Attach: STACK on top", "Стыковка: В СТЕК сверху")));
+            return SIM_VAB_EVT_CONSUMED;
+        }
         if (sv_pt_in(mx, my, lx + 192.0f, ty + 8.0f, 94.0f, 24.0f)) { sim_vab_cycle_skin(vab); return SIM_VAB_EVT_CONSUMED; }
         if (sv_pt_in(mx, my, lx + 8.0f,   ty + 38.0f, 88.0f, 24.0f)) { vab->show_com = !vab->show_com; return SIM_VAB_EVT_CONSUMED; }
         if (sv_pt_in(mx, my, lx + 100.0f, ty + 38.0f, 88.0f, 24.0f)) { vab->show_col = !vab->show_col; return SIM_VAB_EVT_CONSUMED; }
         if (sv_pt_in(mx, my, lx + 192.0f, ty + 38.0f, 94.0f, 24.0f)) { vab->show_cot = !vab->show_cot; return SIM_VAB_EVT_CONSUMED; }
 
-        for (int g = 0; g < 12; ++g) {
-            float gx = lx + 8.0f + (float)g * 23.2f;
-            if (sv_pt_in(mx, my, gx, ty + 84.0f, 21.0f, 24.0f)) {
-                sim_vab_toggle_action_group(vab, (uint16_t)(1U << g));
-                return SIM_VAB_EVT_CONSUMED;
-            }
+        if (sv_pt_in(mx, my, lx + 8.0f,   ty + 68.0f, 88.0f, 24.0f)) {
+            vab->preview_gear_deployed = !vab->preview_gear_deployed;
+            vab->mesh_dirty = true;
+            sv_set_status(vab, vab->preview_gear_deployed ? SIM_TR("Preview: Legs DEPLOYING", "Тест: Опоры ВЫДВИГАЮТСЯ")
+                                                          : SIM_TR("Preview: Legs RETRACTING", "Тест: Опоры УБИРАЮТСЯ"));
+            return SIM_VAB_EVT_CONSUMED;
         }
+        if (sv_pt_in(mx, my, lx + 100.0f, ty + 68.0f, 94.0f, 24.0f)) {
+            vab->preview_solar_deployed = !vab->preview_solar_deployed;
+            vab->mesh_dirty = true;
+            sv_set_status(vab, vab->preview_solar_deployed ? SIM_TR("Preview: Solar UNFOLDING", "Тест: Панели РАЗДВИГАЮТСЯ")
+                                                           : SIM_TR("Preview: Solar FOLDING", "Тест: Панели СКЛАДЫВАЮТСЯ"));
+            return SIM_VAB_EVT_CONSUMED;
+        }
+        if (sv_pt_in(mx, my, lx + 198.0f, ty + 68.0f, 88.0f, 24.0f)) {
+            sim_vab_focus_selected(vab);
+            return SIM_VAB_EVT_CONSUMED;
+        }
+
+        if (sv_pt_in(mx, my, lx + 8.0f,   ty + 96.0f, 52.0f, 20.0f)) { sim_vab_clone_part(vab, vab->selected_part); return SIM_VAB_EVT_CONSUMED; }
+        if (sv_pt_in(mx, my, lx + 64.0f,  ty + 96.0f, 52.0f, 20.0f)) { sim_vab_nudge_selected_y(vab, -0.5f); return SIM_VAB_EVT_CONSUMED; }
+        if (sv_pt_in(mx, my, lx + 120.0f, ty + 96.0f, 52.0f, 20.0f)) { sim_vab_nudge_selected_y(vab, +0.5f); return SIM_VAB_EVT_CONSUMED; }
+        if (sv_pt_in(mx, my, lx + 176.0f, ty + 96.0f, 52.0f, 20.0f)) { sim_vab_scale_selected_radius(vab, -1); return SIM_VAB_EVT_CONSUMED; }
+        if (sv_pt_in(mx, my, lx + 232.0f, ty + 96.0f, 54.0f, 20.0f)) { sim_vab_scale_selected_radius(vab, +1); return SIM_VAB_EVT_CONSUMED; }
         return SIM_VAB_EVT_CONSUMED;
     }
 
@@ -1485,6 +1680,9 @@ SimVabEventKind sim_vab_handle_char(SimVabState *vab, SimModManager *mods, char 
     if (lo == 'c') { vab->angle_snap = !vab->angle_snap; return SIM_VAB_EVT_CONSUMED; }
     if (lo == 'k') { sim_vab_cycle_skin(vab); return SIM_VAB_EVT_CONSUMED; }
     if (lo == 'z') { sim_vab_undo(vab); return SIM_VAB_EVT_CONSUMED; }
+    if (lo == 'd') { sim_vab_clone_part(vab, vab->selected_part); return SIM_VAB_EVT_CONSUMED; }
+    if (lo == 'g') { vab->preview_gear_deployed = !vab->preview_gear_deployed; vab->mesh_dirty = true; return SIM_VAB_EVT_CONSUMED; }
+    if (lo == 'u') { vab->preview_solar_deployed = !vab->preview_solar_deployed; vab->mesh_dirty = true; return SIM_VAB_EVT_CONSUMED; }
     if (lo == 'f' && mods) { sim_vab_auto_fix(vab, mods); return SIM_VAB_EVT_CONSUMED; }
     if (lo == '\t') {
         vab->mode = (vab->mode == SIM_VAB_MODE_VAB) ? SIM_VAB_MODE_SPH : SIM_VAB_MODE_VAB;
