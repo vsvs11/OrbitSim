@@ -114,6 +114,7 @@ typedef struct {
     VkPipeline pipeline_sky;
     VkPipeline pipeline_planet;
     VkPipeline pipeline_clouds;
+    VkPipeline pipeline_clouds_inner;
     VkPipeline pipeline_atmo;
     VkPipeline pipeline_unlit_solid;
     VkPipeline pipeline_unlit_lines;
@@ -298,7 +299,7 @@ static void android_prepare_storage_and_assets(void) {
     mkdir("texturepacks", 0755);
 
     /* Refresh extracted assets whenever asset stamp version changes */
-    const char *stamp_file = ".orbitsim_assets_v063";
+    const char *stamp_file = ".orbitsim_assets_v064";
     struct stat st_chk;
     bool need_extract = (stat(stamp_file, &st_chk) != 0);
 
@@ -780,8 +781,13 @@ static bool pick_physical_device(VkApp *app) {
         app->graphics_family = gfx;
         app->present_family = pres;
         app->anisotropy_supported = (feats.samplerAnisotropy == VK_TRUE);
+#ifdef __ANDROID__
+        const float aniso_cap = 2.0f;
+#else
+        const float aniso_cap = 4.0f;
+#endif
         app->max_anisotropy = app->anisotropy_supported
-                                  ? fminf(8.0f, props.limits.maxSamplerAnisotropy)
+                                  ? fminf(aniso_cap, props.limits.maxSamplerAnisotropy)
                                   : 1.0f;
         app->mip_blit_supported = ((rgba_props.optimalTilingFeatures & mip_req) == mip_req);
 
@@ -1193,12 +1199,16 @@ static bool create_descriptors_and_samplers(VkApp *app) {
     dsai.pSetLayouts = layouts;
     VK_CHECK(vkAllocateDescriptorSets(app->device, &dsai, app->body_desc_sets));
 
-    /* Trilinear mipmapped + anisotropic planet sampler (REPEAT U, CLAMP V) */
+    /* Mipmapped + capped-anisotropy planet sampler (bilinear mip on Android for 2x TMU speed) */
     VkSamplerCreateInfo sci = {0};
     sci.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
     sci.magFilter = VK_FILTER_LINEAR;
     sci.minFilter = VK_FILTER_LINEAR;
+#ifdef __ANDROID__
+    sci.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+#else
     sci.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+#endif
     sci.addressModeU = VK_SAMPLER_ADDRESS_MODE_REPEAT;
     sci.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
     sci.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
@@ -1209,7 +1219,8 @@ static bool create_descriptors_and_samplers(VkApp *app) {
     sci.borderColor = VK_BORDER_COLOR_INT_OPAQUE_BLACK;
     VK_CHECK(vkCreateSampler(app->device, &sci, NULL, &app->planet_sampler));
 
-    /* Trilinear mipmapped + anisotropic tileable detail sampler (REPEAT U & V) */
+    /* Fast bilinear-mip tileable detail sampler (REPEAT U & V, avoids trilinear double-fetch) */
+    sci.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
     sci.addressModeV = VK_SAMPLER_ADDRESS_MODE_REPEAT;
     VK_CHECK(vkCreateSampler(app->device, &sci, NULL, &app->detail_sampler));
 
@@ -1422,13 +1433,16 @@ static bool create_graphics_pipelines(VkApp *app) {
     cb.pAttachments = &cb_opaque;
     VkResult r1 = vkCreateGraphicsPipelines(app->device, VK_NULL_HANDLE, 1, &pci, NULL, &app->pipeline_planet);
 
-    /* 3. Translucent Cloud Deck */
+    /* 3. Translucent Cloud Deck (single-sided culling halves cloud overdraw!) */
     stages[0].module = clouds_vs; stages[1].module = clouds_fs;
     pci.layout = app->planet_pipe_layout;
-    rs.cullMode = VK_CULL_MODE_NONE;
+    rs.cullMode = VK_CULL_MODE_BACK_BIT;
     ds.depthTestEnable = VK_TRUE; ds.depthWriteEnable = VK_FALSE;
     cb.pAttachments = &cb_alpha;
     VkResult r2 = vkCreateGraphicsPipelines(app->device, VK_NULL_HANDLE, 1, &pci, NULL, &app->pipeline_clouds);
+    rs.cullMode = VK_CULL_MODE_FRONT_BIT;
+    VkResult r2_in = vkCreateGraphicsPipelines(app->device, VK_NULL_HANDLE, 1, &pci, NULL, &app->pipeline_clouds_inner);
+    if (r2 == VK_SUCCESS) r2 = r2_in;
 
     /* 4. Rayleigh + Mie Atmosphere Shell */
     stages[0].module = atmo_vs; stages[1].module = atmo_fs;
@@ -2382,7 +2396,9 @@ static bool draw_frame(VkApp *app, const SimCamera *map_cam, SimWorld *world,
             Mat4f cloud_model = mat4f_mul(tr_mat, mat4f_scale((float)cloud_rad_r, (float)cloud_rad_r, (float)cloud_rad_r));
             Mat4f cloud_mvp = mat4f_mul(vp_macro, cloud_model);
 
-            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, app->pipeline_clouds);
+            bool inside_clouds = (eff_cam_radii < (double)cloud_ratio);
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                              inside_clouds ? app->pipeline_clouds_inner : app->pipeline_clouds);
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, app->planet_pipe_layout,
                                     0, 1, &app->body_desc_sets[idx], 0, NULL);
 
@@ -2805,6 +2821,7 @@ static void vk_app_shutdown(VkApp *app) {
         if (app->pipeline_sky) vkDestroyPipeline(app->device, app->pipeline_sky, NULL);
         if (app->pipeline_planet) vkDestroyPipeline(app->device, app->pipeline_planet, NULL);
         if (app->pipeline_clouds) vkDestroyPipeline(app->device, app->pipeline_clouds, NULL);
+        if (app->pipeline_clouds_inner) vkDestroyPipeline(app->device, app->pipeline_clouds_inner, NULL);
         if (app->pipeline_atmo) vkDestroyPipeline(app->device, app->pipeline_atmo, NULL);
         if (app->pipeline_unlit_solid) vkDestroyPipeline(app->device, app->pipeline_unlit_solid, NULL);
         if (app->pipeline_unlit_lines) vkDestroyPipeline(app->device, app->pipeline_unlit_lines, NULL);

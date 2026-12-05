@@ -14,8 +14,8 @@ android {
         applicationId "com.vsvs11.orbitsim"
         minSdk 26
         targetSdk 34
-        versionCode 63
-        versionName "0.6.3-3d-gnc"
+        versionCode 64
+        versionName "0.6.4-perf-s1"
 
         ndk {
             abiFilters.addAll(abiList)
