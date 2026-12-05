@@ -172,6 +172,7 @@ typedef struct {
     bool show_hud;
     bool show_help;
     bool mobile_layout;
+    bool main_sb_active;
     double real_time_s;
     double fps;
     int32_t last_visible_bodies;
@@ -304,7 +305,7 @@ static void android_prepare_storage_and_assets(void) {
     mkdir("texturepacks", 0755);
 
     /* Refresh extracted assets whenever asset stamp version changes */
-    const char *stamp_file = ".orbitsim_assets_v069";
+    const char *stamp_file = ".orbitsim_assets_v070";
     struct stat st_chk;
     bool need_extract = (stat(stamp_file, &st_chk) != 0);
 
@@ -1915,6 +1916,128 @@ static void draw_mesh_cmd(VkCommandBuffer cmd, const GpuMesh *mesh) {
     vkCmdDrawIndexed(cmd, mesh->index_count, 1, 0, 0, 0);
 }
 
+
+typedef enum {
+    SB_TGT_NONE = 0,
+    SB_TGT_MAIN_CAM,   /* Main vertical camera scrollbar (VAB / Flight / Map / IVA) */
+    SB_TGT_VAB_CAT,    /* VAB Left Parts Catalog vertical scrollbar */
+    SB_TGT_VAB_PARTS   /* VAB Right Stages & Parts vertical scrollbar */
+} SimScrollTarget;
+
+typedef struct {
+    SimScrollTarget active;
+    bool by_touch;
+    int64_t finger_id;
+} SimScrollDrag;
+
+static bool ui_main_scrollbar_rect(bool in_menu, bool in_vab, bool in_crash,
+                                   bool in_map, bool in_iva, bool mobile,
+                                   float ww, float wh,
+                                   float out_r[4], bool *out_has_reset) {
+    if (in_menu || in_crash || ww < 400.0f || wh < 260.0f) return false;
+    float sc = sim_clampf(wh / 720.0f, 0.85f, 1.75f);
+    float w  = mobile ? (28.0f * sc) : 22.0f;
+
+    if (in_vab) {
+        /* Right edge of 3D hangar viewport, immediately left of Right Panel (rw=294, margin=10) */
+        float rx = ww - 294.0f - 10.0f;
+        out_r[0] = rx - w - 8.0f;
+        out_r[1] = 74.0f;
+        out_r[2] = w;
+        out_r[3] = fmaxf(wh - 122.0f, 96.0f);
+        if (out_has_reset) *out_has_reset = true;
+        return true;
+    }
+
+    /* Flight / Map / IVA: clean browser-style vertical scrollbar right at the far right edge! */
+    float top_y = in_iva ? (mobile ? (16.0f + 34.0f * sc) : 52.0f) : 76.0f;
+    out_r[0] = ww - w - (mobile ? (6.0f * sc) : 6.0f);
+    out_r[1] = top_y;
+    out_r[2] = w;
+    out_r[3] = fmaxf(wh - top_y - 18.0f, 96.0f);
+    (void)in_map;
+    if (out_has_reset) *out_has_reset = true;
+    return true;
+}
+
+static float ui_scrollbar_y_to_01(const float r[4], bool has_reset, float py, bool *out_hit_reset) {
+    float btn_h = has_reset ? fmaxf(r[2], 20.0f) : 0.0f;
+    float track_h = has_reset ? (r[3] - btn_h - 4.0f) : r[3];
+    if (out_hit_reset) *out_hit_reset = (has_reset && py >= r[1] + track_h + 2.0f);
+    float usable = fmaxf(track_h - 6.0f, 1.0f);
+    return sim_clampf((py - (r[1] + 3.0f)) / usable, 0.0f, 1.0f);
+}
+
+static void ui_apply_scrollbar_value(SimScrollTarget tgt, float y_px, bool allow_reset_btn,
+                                     float ww, float wh, bool mobile,
+                                     SimVabState *vab, const SimModManager *mods,
+                                     SimInteractState *interact, const SimWorld *world,
+                                     SimCamera *map_cam, SimIvaState *iva,
+                                     bool in_menu, bool in_vab, bool in_crash,
+                                     bool in_map, bool in_iva) {
+    if (tgt == SB_TGT_MAIN_CAM) {
+        float r[4]; bool has_rst = false;
+        if (!ui_main_scrollbar_rect(in_menu, in_vab, in_crash, in_map, in_iva, mobile, ww, wh, r, &has_rst)) return;
+        bool hit_rst = false;
+        float t01 = ui_scrollbar_y_to_01(r, has_rst, y_px, &hit_rst);
+        if (allow_reset_btn && hit_rst) {
+            if (in_vab)      { sim_vab_focus_selected(vab); }
+            else if (in_map) { sim_camera_reset_pan(map_cam); }
+            else if (in_iva) { iva->target_pitch_rad = 0.0; iva->look_pitch_rad = 0.0; }
+            else             { interact->cam.orbit_pan_y_m = 0.0; interact->cam.free_offset_m.y = 22.0; }
+            return;
+        }
+        if (in_vab) {
+            sim_vab_set_cam_y_01(vab, t01);
+        } else if (in_map) {
+            sim_camera_set_pan_y_01(map_cam, t01);
+        } else if (in_iva) {
+            double p = 0.75 - (double)t01 * 1.60;
+            iva->target_pitch_rad = p;
+            iva->look_pitch_rad = p;
+        } else {
+            sim_cam_ctrl_set_pan_y_01(&interact->cam, world, t01);
+        }
+    } else if (tgt == SB_TGT_VAB_CAT && in_vab) {
+        float cat_r[4], prt_r[4];
+        sim_vab_get_list_scrollbars(ww, wh, cat_r, prt_r);
+        float t01 = ui_scrollbar_y_to_01(cat_r, false, y_px, NULL);
+        sim_vab_set_catalog_scroll_01(vab, mods, wh, t01);
+    } else if (tgt == SB_TGT_VAB_PARTS && in_vab) {
+        float cat_r[4], prt_r[4];
+        sim_vab_get_list_scrollbars(ww, wh, cat_r, prt_r);
+        float t01 = ui_scrollbar_y_to_01(prt_r, false, y_px, NULL);
+        sim_vab_set_parts_scroll_01(vab, wh, t01);
+    }
+}
+
+static SimScrollTarget ui_hit_any_scrollbar(float px, float py, float pad_x,
+                                            float ww, float wh, bool mobile,
+                                            bool in_menu, bool in_vab, bool in_crash,
+                                            bool in_map, bool in_iva) {
+    if (in_menu || in_crash) return SB_TGT_NONE;
+    float mr[4]; bool hr = false;
+    if (ui_main_scrollbar_rect(in_menu, in_vab, in_crash, in_map, in_iva, mobile, ww, wh, mr, &hr)) {
+        if (px >= mr[0] - pad_x && px <= mr[0] + mr[2] + pad_x &&
+            py >= mr[1] - 4.0f  && py <= mr[1] + mr[3] + 4.0f) {
+            return SB_TGT_MAIN_CAM;
+        }
+    }
+    if (in_vab) {
+        float cat_r[4], prt_r[4];
+        sim_vab_get_list_scrollbars(ww, wh, cat_r, prt_r);
+        if (px >= cat_r[0] - 4.0f && px <= cat_r[0] + cat_r[2] + 4.0f &&
+            py >= cat_r[1]        && py <= cat_r[1] + cat_r[3]) {
+            return SB_TGT_VAB_CAT;
+        }
+        if (px >= prt_r[0] - 4.0f && px <= prt_r[0] + prt_r[2] + 4.0f &&
+            py >= prt_r[1]        && py <= prt_r[1] + prt_r[3]) {
+            return SB_TGT_VAB_PARTS;
+        }
+    }
+    return SB_TGT_NONE;
+}
+
 static bool draw_frame(VkApp *app, const SimCamera *map_cam, SimWorld *world,
                        const SimInteractState *interact, const SimGncState *gnc,
                        const SimModManager *mods, SimVabState *vab,
@@ -2124,6 +2247,39 @@ static bool draw_frame(VkApp *app, const SimCamera *map_cam, SimWorld *world,
             }
             if (replay) sim_replay_append_hud(replay, &app->hud.cpu_batch, ww, wh);
             if (menu)   sim_menu_append_hud(menu, mods, world, &app->hud.cpu_batch, ww, wh);
+        }
+
+        /* Render accessible browser-style vertical scrollbar in VAB, Flight, Map & IVA! */
+        {
+            bool in_crash = (replay && replay->crash.active);
+            float sr[4]; bool has_rst = false;
+            if (ui_main_scrollbar_rect(in_menu, in_vab, in_crash, vstate->map_view_active, in_iva,
+                                       vstate->mobile_layout, ww, wh, sr, &has_rst)) {
+                float pos01 = 0.5f;
+                float tfrac = 0.20f;
+                bool center_tick = true;
+                char lbl[16] = {0};
+                if (in_vab) {
+                    pos01 = sim_vab_get_cam_y_01(vab);
+                    tfrac = 0.18f;
+                    center_tick = false;
+                    snprintf(lbl, sizeof(lbl), "%.0fM", vab->cam_height_m);
+                } else if (vstate->map_view_active) {
+                    pos01 = sim_camera_get_pan_y_01(map_cam);
+                    tfrac = 0.22f;
+                    snprintf(lbl, sizeof(lbl), "%s", SIM_TR("MAP", "КАР"));
+                } else if (in_iva) {
+                    pos01 = sim_clampf((float)((0.75 - iva->look_pitch_rad) / 1.60), 0.0f, 1.0f);
+                    tfrac = 0.24f;
+                    snprintf(lbl, sizeof(lbl), "%+.0f", iva->look_pitch_rad / SIM_DEG2RAD);
+                } else {
+                    pos01 = sim_cam_ctrl_get_pan_y_01(&interact->cam, world);
+                    tfrac = 0.22f;
+                    snprintf(lbl, sizeof(lbl), "%+.0fM", interact->cam.orbit_pan_y_m);
+                }
+                sim_hud_gpu_scrollbar(&app->hud.cpu_batch, sr[0], sr[1], sr[2], sr[3],
+                                      pos01, tfrac, vstate->main_sb_active, center_tick, has_rst, lbl);
+            }
         }
 
         if (!sim_hud_vk_upload_batch(&app->hud, frame)) {
@@ -3115,6 +3271,7 @@ int main(int argc, char **argv) {
     bool app_paused = false;
     bool dragging = false;
     bool iva_look_drag = false;
+    SimScrollDrag sb_drag = { SB_TGT_NONE, false, 0 };
     bool fullscreen = menu->settings.fullscreen;
     int mouse_x = 640, mouse_y = 360;
     uint32_t seen_stage_ev = world->stage_event_count;
@@ -3141,6 +3298,7 @@ int main(int argc, char **argv) {
                 running = false;
             } else if (e.type == SDL_APP_WILLENTERBACKGROUND) {
                 app_paused = true;
+                sb_drag.active = SB_TGT_NONE;
                 sim_touch_reset_holds(&touch);
                 if (app.device) vkDeviceWaitIdle(app.device);
             } else if (e.type == SDL_APP_DIDENTERFOREGROUND) {
@@ -3152,8 +3310,25 @@ int main(int argc, char **argv) {
                 float wh = (float)app.swapchain_extent.height;
                 float fx = e.tfinger.x * ww;
                 float fy = e.tfinger.y * wh;
-                bool t_flight = (!sim_menu_is_open(menu) && !vab->open && !replay->crash.active);
+                bool t_menu = sim_menu_is_open(menu);
+                bool t_vab  = (!t_menu && vab->open);
+                bool t_crash = replay->crash.active;
+                bool t_flight = (!t_menu && !t_vab && !t_crash);
                 bool t_iva = (t_flight && !vstate.map_view_active && interact.cam.mode == SIM_CAM_IVA);
+                SimScrollTarget hit_sb = ui_hit_any_scrollbar(fx, fy, 10.0f, ww, wh, vstate.mobile_layout,
+                                                              t_menu, t_vab, t_crash, vstate.map_view_active, t_iva);
+                if (hit_sb != SB_TGT_NONE) {
+                    sb_drag.active = hit_sb;
+                    sb_drag.by_touch = true;
+                    sb_drag.finger_id = (int64_t)e.tfinger.fingerId;
+                    dragging = false;
+                    interact.lmb_down = false;
+                    sim_touch_claim_ui_finger(&touch, sb_drag.finger_id, fx, fy);
+                    ui_apply_scrollbar_value(hit_sb, fy, true, ww, wh, vstate.mobile_layout,
+                                             vab, mods, &interact, world, &map_cam, iva,
+                                             t_menu, t_vab, t_crash, vstate.map_view_active, t_iva);
+                    continue;
+                }
                 SimTouchAction ta = SIM_TOUCH_ACT_NONE;
                 if (sim_touch_handle_finger_down(&touch, (int64_t)e.tfinger.fingerId, fx, fy,
                                                  ww, wh, t_flight, vstate.map_view_active, t_iva, &ta)) {
@@ -3230,13 +3405,28 @@ int main(int argc, char **argv) {
                 float wh = (float)app.swapchain_extent.height;
                 float fx = e.tfinger.x * ww;
                 float fy = e.tfinger.y * wh;
-                bool t_flight = (!sim_menu_is_open(menu) && !vab->open && !replay->crash.active);
+                bool t_menu = sim_menu_is_open(menu);
+                bool t_vab  = (!t_menu && vab->open);
+                bool t_crash = replay->crash.active;
+                bool t_flight = (!t_menu && !t_vab && !t_crash);
                 bool t_iva = (t_flight && !vstate.map_view_active && interact.cam.mode == SIM_CAM_IVA);
+                if (sb_drag.active != SB_TGT_NONE && sb_drag.by_touch &&
+                    sb_drag.finger_id == (int64_t)e.tfinger.fingerId) {
+                    ui_apply_scrollbar_value(sb_drag.active, fy, false, ww, wh, vstate.mobile_layout,
+                                             vab, mods, &interact, world, &map_cam, iva,
+                                             t_menu, t_vab, t_crash, vstate.map_view_active, t_iva);
+                    dragging = false;
+                    continue;
+                }
                 if (sim_touch_handle_finger_motion(&touch, (int64_t)e.tfinger.fingerId, fx, fy,
                                                    ww, wh, t_flight, vstate.map_view_active, t_iva)) {
                     dragging = false;
                 }
             } else if (e.type == SDL_FINGERUP && touch.enabled) {
+                if (sb_drag.active != SB_TGT_NONE && sb_drag.by_touch &&
+                    sb_drag.finger_id == (int64_t)e.tfinger.fingerId) {
+                    sb_drag.active = SB_TGT_NONE;
+                }
                 sim_touch_handle_finger_up(&touch, (int64_t)e.tfinger.fingerId);
             } else if (e.type == SDL_WINDOWEVENT) {
                 if (e.window.event == SDL_WINDOWEVENT_RESIZED ||
@@ -3493,11 +3683,38 @@ int main(int argc, char **argv) {
             } else if (e.type == SDL_MOUSEBUTTONDOWN && e.button.button == SDL_BUTTON_LEFT) {
                 if (sim_touch_is_ui_busy(&touch)) continue;
                 scale_mouse_to_drawable(app.window, app.swapchain_extent, e.button.x, e.button.y, &mouse_x, &mouse_y);
+                {
+                    float ww = (float)app.swapchain_extent.width;
+                    float wh = (float)app.swapchain_extent.height;
+                    bool m_menu = sim_menu_is_open(menu);
+                    bool m_vab  = (!m_menu && vab->open);
+                    bool m_crash = replay->crash.active;
+                    bool m_iva  = (!m_menu && !m_vab && !m_crash && !vstate.map_view_active && interact.cam.mode == SIM_CAM_IVA);
+                    SimScrollTarget hit_sb = ui_hit_any_scrollbar((float)mouse_x, (float)mouse_y, 3.0f,
+                                                                  ww, wh, vstate.mobile_layout,
+                                                                  m_menu, m_vab, m_crash, vstate.map_view_active, m_iva);
+                    if (hit_sb != SB_TGT_NONE) {
+                        sb_drag.active = hit_sb;
+                        sb_drag.by_touch = false;
+                        dragging = false;
+                        interact.lmb_down = false;
+                        ui_apply_scrollbar_value(hit_sb, (float)mouse_y, true, ww, wh, vstate.mobile_layout,
+                                                 vab, mods, &interact, world, &map_cam, iva,
+                                                 m_menu, m_vab, m_crash, vstate.map_view_active, m_iva);
+                        continue;
+                    }
+                }
                 dragging = true;
                 interact.lmb_down = true;
                 interact.lmb_down_x = (float)mouse_x;
                 interact.lmb_down_y = (float)mouse_y;
             } else if (e.type == SDL_MOUSEBUTTONUP && e.button.button == SDL_BUTTON_LEFT) {
+                if (sb_drag.active != SB_TGT_NONE && !sb_drag.by_touch) {
+                    sb_drag.active = SB_TGT_NONE;
+                    dragging = false;
+                    interact.lmb_down = false;
+                    continue;
+                }
                 bool was_down = interact.lmb_down;
                 dragging = false;
                 interact.lmb_down = false;
@@ -3625,6 +3842,18 @@ int main(int argc, char **argv) {
                 }
             } else if (e.type == SDL_MOUSEMOTION) {
                 scale_mouse_to_drawable(app.window, app.swapchain_extent, e.motion.x, e.motion.y, &mouse_x, &mouse_y);
+                if (sb_drag.active != SB_TGT_NONE && !sb_drag.by_touch) {
+                    float ww = (float)app.swapchain_extent.width;
+                    float wh = (float)app.swapchain_extent.height;
+                    bool m_menu = sim_menu_is_open(menu);
+                    bool m_vab  = (!m_menu && vab->open);
+                    bool m_crash = replay->crash.active;
+                    bool m_iva  = (!m_menu && !m_vab && !m_crash && !vstate.map_view_active && interact.cam.mode == SIM_CAM_IVA);
+                    ui_apply_scrollbar_value(sb_drag.active, (float)mouse_y, false, ww, wh, vstate.mobile_layout,
+                                             vab, mods, &interact, world, &map_cam, iva,
+                                             m_menu, m_vab, m_crash, vstate.map_view_active, m_iva);
+                    continue;
+                }
                 if (!sim_menu_is_open(menu) && !sim_touch_is_ui_busy(&touch)) {
                     if (vab->open && iva_look_drag) {
                         /* RMB / MMB drag up/down pans hangar camera smoothly along rocket height! */
@@ -3832,6 +4061,7 @@ int main(int argc, char **argv) {
                                replay->crash.elapsed_s);
 
         map_cam.focus_pos_m = world->solar.bodies[vstate.focus_body].pos_m;
+        vstate.main_sb_active = (sb_drag.active == SB_TGT_MAIN_CAM);
 
         if (app.render_mutex) SDL_LockMutex(app.render_mutex);
         bool ok_frame = draw_frame(&app, &map_cam, world, &interact, &gnc, mods, vab, replay, menu, iva, &touch, &vstate);

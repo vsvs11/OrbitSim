@@ -91,6 +91,9 @@ bool sim_touch_handle_finger_motion(SimTouchState *t,
 
 bool sim_touch_handle_finger_up(SimTouchState *t, int64_t finger_id);
 
+/* Claims a touch finger as UI-owned (e.g. vertical scrollbar drag) so camera orbit ignores it */
+void sim_touch_claim_ui_finger(SimTouchState *t, int64_t finger_id, float x_px, float y_px);
+
 /* Returns true if any active finger currently owns a touch HUD widget or pinch gesture */
 bool sim_touch_is_ui_busy(const SimTouchState *t);
 

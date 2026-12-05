@@ -914,6 +914,74 @@ static inline void sim_hud_gpu_icon(SimHudGpuBatch *b, SimHudIconSlot icon,
                       size_px, size_px, r, g, bl, a);
 }
 
+
+/* Browser-style vertical scrollbar widget (track + thumb + optional center tick & [C] reset cap) */
+static inline void sim_hud_gpu_scrollbar(SimHudGpuBatch *b,
+                                         float x, float y, float w, float h,
+                                         float pos_01, float thumb_frac,
+                                         bool active, bool show_center_tick,
+                                         bool show_reset_btn, const char *top_lbl) {
+    if (!b || w < 6.0f || h < 36.0f) return;
+    float p = sim_clampf(pos_01, 0.0f, 1.0f);
+    float btn_h = show_reset_btn ? fmaxf(w, 20.0f) : 0.0f;
+    float track_h = show_reset_btn ? (h - btn_h - 4.0f) : h;
+    if (track_h < 24.0f) return;
+
+    /* Optional tiny readout above scrollbar (e.g. "42M" or "+12M") */
+    if (top_lbl && top_lbl[0]) {
+        float fs = fminf(10.5f, w * 0.48f);
+        float tw = (float)sim_hud_utf8_len(top_lbl) * fs * 0.64f;
+        float lx = x + (w - tw) * 0.5f;
+        sim_hud_gpu_text(b, lx, y - fs - 4.0f, fs, 0.68f, 0.88f, 1.00f, 0.92f, top_lbl);
+    }
+
+    /* Glass browser track + crisp border */
+    sim_hud_gpu_rect(b, x, y, w, track_h, 0.03f, 0.06f, 0.11f, active ? 0.92f : 0.78f);
+    float br = active ? 0.42f : 0.24f, bg = active ? 0.84f : 0.46f, bb = active ? 1.00f : 0.68f;
+    sim_hud_gpu_rect(b, x, y, w, 1.2f, br, bg, bb, 0.85f);
+    sim_hud_gpu_rect(b, x, y + track_h - 1.2f, w, 1.2f, br, bg, bb, 0.85f);
+    sim_hud_gpu_rect(b, x, y, 1.2f, track_h, br, bg, bb, 0.72f);
+    sim_hud_gpu_rect(b, x + w - 1.2f, y, 1.2f, track_h, br, bg, bb, 0.72f);
+
+    /* Center notch for bidirectional bars (Flight / Map / IVA) */
+    if (show_center_tick) {
+        float cy = y + track_h * 0.5f;
+        sim_hud_gpu_rect(b, x + 2.0f, cy - 0.8f, w - 4.0f, 1.6f, 0.96f, 0.78f, 0.24f, 0.72f);
+    }
+
+    /* Draggable browser thumb */
+    float pad = 2.5f;
+    float th = sim_clampf(track_h * thumb_frac, 26.0f, track_h * 0.48f);
+    if (th > track_h - pad * 2.0f) th = track_h - pad * 2.0f;
+    float usable = fmaxf(track_h - pad * 2.0f - th, 1.0f);
+    float ty = y + pad + p * usable;
+
+    sim_hud_gpu_rect(b, x + pad, ty, w - pad * 2.0f, th,
+                     active ? 0.36f : 0.18f,
+                     active ? 0.84f : 0.58f,
+                     active ? 1.00f : 0.86f,
+                     active ? 0.98f : 0.90f);
+    /* Tactile 3-line grip in center of thumb */
+    if (w >= 14.0f && th >= 24.0f) {
+        float gx = x + pad + 3.0f;
+        float gw = fmaxf(w - (pad + 3.0f) * 2.0f, 3.0f);
+        float gm = ty + th * 0.5f;
+        sim_hud_gpu_rect(b, gx, gm - 4.5f, gw, 1.2f, 0.95f, 0.99f, 1.0f, 0.75f);
+        sim_hud_gpu_rect(b, gx, gm - 0.6f, gw, 1.2f, 0.95f, 0.99f, 1.0f, 0.85f);
+        sim_hud_gpu_rect(b, gx, gm + 3.3f, gw, 1.2f, 0.95f, 0.99f, 1.0f, 0.75f);
+    }
+
+    /* Optional [C] quick-center reset cap at bottom of bar */
+    if (show_reset_btn) {
+        float by = y + track_h + 4.0f;
+        sim_hud_gpu_rect(b, x, by, w, btn_h, 0.10f, 0.18f, 0.28f, 0.92f);
+        sim_hud_gpu_rect(b, x, by, w, 1.2f, 0.36f, 0.68f, 0.92f, 0.85f);
+        float fs = fminf(11.5f, btn_h * 0.52f);
+        sim_hud_gpu_text(b, x + (w - fs * 0.64f) * 0.5f, by + (btn_h - fs) * 0.5f,
+                         fs, 0.96f, 0.92f, 0.58f, 1.0f, "C");
+    }
+}
+
 static inline void sim_hud_gpu_build(SimHudGpuBatch *b, const SimVessel *v, const SimSolarSystem *sys,
                                      float win_w, float win_h, const SimHudUiState *ui) {
     b->count = 0;
@@ -1038,8 +1106,9 @@ static inline void sim_hud_gpu_build(SimHudGpuBatch *b, const SimVessel *v, cons
     float nb_r  = ui->mobile_layout
                       ? sim_clampf(win_h * 0.105f, 52.0f, 112.0f)
                       : sim_clampf(win_h * 0.125f, 68.0f, 102.0f);
+    float sb_reserve = ui->mobile_layout ? (38.0f * nb_sc) : 0.0f;
     float nb_cx = ui->mobile_layout
-                      ? (win_w - nb_r - 20.0f * nb_sc)
+                      ? (win_w - nb_r - 18.0f * nb_sc - sb_reserve)
                       : (win_w * 0.5f);
     float nb_cy = ui->mobile_layout
                       ? (win_h - nb_r - 32.0f * nb_sc)
@@ -1101,7 +1170,8 @@ static inline void sim_hud_gpu_build(SimHudGpuBatch *b, const SimVessel *v, cons
     float hdg_w = ui->mobile_layout ? (176.0f * nb_sc) : 192.0f;
     float hdg_h = ui->mobile_layout ? (20.0f  * nb_sc) : 20.0f;
     float hdg_x = nb_cx - hdg_w * 0.5f;
-    if (hdg_x + hdg_w > win_w - 8.0f) hdg_x = win_w - 8.0f - hdg_w;
+    float hdg_right_lim = win_w - (ui->mobile_layout ? (44.0f * nb_sc) : 8.0f);
+    if (hdg_x + hdg_w > hdg_right_lim) hdg_x = hdg_right_lim - hdg_w;
     if (hdg_x < 8.0f) hdg_x = 8.0f;
     float hdg_y = win_h - hdg_h - 4.0f;
     float hdg_fs = ui->mobile_layout ? (12.0f * nb_sc) : 13.5f;
@@ -1112,7 +1182,7 @@ static inline void sim_hud_gpu_build(SimHudGpuBatch *b, const SimVessel *v, cons
 
     /* 4. Compact Collapsible Controls Card (Top-Right, toggle with H) */
     if (ui->show_help) {
-        float hx = win_w - 252.0f, hy = 72.0f;
+        float hx = win_w - 278.0f, hy = 72.0f;
         sim_hud_gpu_panel(b, hx, hy, 238.0f, 178.0f, 0.22f, 0.72f, 0.98f);
         const char *lines_en[10] = {
             "SPACE : STAGE / IGNITE",

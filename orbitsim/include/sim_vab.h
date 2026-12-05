@@ -214,6 +214,13 @@ void sim_vab_cam_orbit(SimVabState *vab, double dx_px, double dy_px);
 void sim_vab_cam_zoom(SimVabState *vab, double wheel_y);
 void sim_vab_cam_pan_y(SimVabState *vab, double dy_m);
 
+/* Browser-style vertical scrollbar helpers ([0..1] top->bottom) for VAB camera & lists */
+float sim_vab_get_cam_y_01(const SimVabState *vab);
+void  sim_vab_set_cam_y_01(SimVabState *vab, float pos_01);
+void  sim_vab_set_catalog_scroll_01(SimVabState *vab, const SimModManager *mods, float win_h, float pos_01);
+void  sim_vab_set_parts_scroll_01(SimVabState *vab, float win_h, float pos_01);
+void  sim_vab_get_list_scrollbars(float win_w, float win_h, float out_cat_rect[4], float out_parts_rect[4]);
+
 /* Updates timers (status toast) */
 void sim_vab_step(SimVabState *vab, double dt_s);
 

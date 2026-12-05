@@ -146,7 +146,7 @@ static void si_menu_add_item(SimContextMenu *m, SimCtxAction act, const char *la
 static void si_vessel_list_rect(float win_w, float *out_x, float *out_y, float *out_w, float *out_h) {
     *out_w = 336.0f;
     *out_h = 268.0f;
-    *out_x = win_w - (*out_w) - 14.0f;
+    *out_x = win_w - (*out_w) - 38.0f;
     *out_y = 258.0f;
 }
 
@@ -235,8 +235,7 @@ void sim_cam_ctrl_zoom(SimCamController *c, double wheel_y) {
     }
 }
 
-void sim_cam_ctrl_pan_y(SimCamController *c, const SimWorld *w, double dy_px) {
-    if (!c) return;
+static void si_cam_pan_bounds(const SimWorld *w, double *out_lo, double *out_hi) {
     double active_h = 35.0;
     const SimWorldEntity *act = w ? sim_world_active_const(w) : NULL;
     if (act && act->vessel.bp.stage_count > 0) {
@@ -244,12 +243,42 @@ void sim_cam_ctrl_pan_y(SimCamController *c, const SimWorld *w, double dy_px) {
                    sim_vessel_active_bottom_y(&act->vessel);
         if (active_h < 6.0) active_h = 6.0;
     }
+    *out_lo = -active_h * 0.55 - 8.0;
+    *out_hi =  active_h * 0.72 + 12.0;
+}
+
+void sim_cam_ctrl_pan_y(SimCamController *c, const SimWorld *w, double dy_px) {
+    if (!c) return;
+    double lo = -20.0, hi = 30.0;
+    si_cam_pan_bounds(w, &lo, &hi);
     double pan_scale = 0.055 * fmax(c->orbit_dist_m / 36.0, 0.25);
     c->orbit_pan_y_m += dy_px * pan_scale;
-    double lo = -active_h * 0.55 - 8.0;
-    double hi =  active_h * 0.72 + 12.0;
     if (c->orbit_pan_y_m < lo) c->orbit_pan_y_m = lo;
     if (c->orbit_pan_y_m > hi) c->orbit_pan_y_m = hi;
+}
+
+float sim_cam_ctrl_get_pan_y_01(const SimCamController *c, const SimWorld *w) {
+    if (!c) return 0.5f;
+    if (c->mode == SIM_CAM_FREE) {
+        double t = 0.5 - c->free_offset_m.y / 300.0;
+        return sim_clampf((float)t, 0.0f, 1.0f);
+    }
+    double lo = -20.0, hi = 30.0;
+    si_cam_pan_bounds(w, &lo, &hi);
+    double span = fmax(hi - lo, 1.0);
+    return sim_clampf((float)((hi - c->orbit_pan_y_m) / span), 0.0f, 1.0f);
+}
+
+void sim_cam_ctrl_set_pan_y_01(SimCamController *c, const SimWorld *w, float pos_01) {
+    if (!c) return;
+    float p = sim_clampf(pos_01, 0.0f, 1.0f);
+    if (c->mode == SIM_CAM_FREE) {
+        c->free_offset_m.y = (0.5 - (double)p) * 300.0;
+        return;
+    }
+    double lo = -20.0, hi = 30.0;
+    si_cam_pan_bounds(w, &lo, &hi);
+    c->orbit_pan_y_m = hi - (double)p * (hi - lo);
 }
 
 void sim_cam_ctrl_step_free(SimCamController *c, const SimWorld *w, double dt_s,

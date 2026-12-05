@@ -79,11 +79,12 @@ static void st_compute_layout(float win_w, float win_h, TouchLayout *L) {
     L->thr_full[0] = tbx; L->thr_full[1] = L->stick_cy - tbh - 5.0f * sc; L->thr_full[2] = tbw; L->thr_full[3] = tbh;
     L->thr_cut[0]  = tbx; L->thr_cut[1]  = L->stick_cy + 5.0f * sc;       L->thr_cut[2]  = tbw; L->thr_cut[3]  = tbh;
 
-    /* Right side: compact 2-column tactical buttons strictly ABOVE the bottom-right NavBall */
+    /* Right side: compact 2-column tactical buttons strictly LEFT of far-right vertical scrollbar */
     float bw = 74.0f * sc;
     float bh = 32.0f * sc;
     float gap = 6.0f * sc;
-    float x1 = win_w - 14.0f * sc - bw;
+    float sb_reserve = 38.0f * sc;
+    float x1 = win_w - 12.0f * sc - sb_reserve - bw;
     float x0 = x1 - gap - bw;
     float y0 = 68.0f;
 
@@ -182,10 +183,7 @@ static void st_update_pinch(SimTouchState *t, float win_h) {
         if (t->pinch_active && dist > 8.0f && t->last_pinch_dist_px > 8.0f) {
             float delta = (dist - t->last_pinch_dist_px) / fmaxf(win_h * 0.055f, 18.0f);
             t->pending_zoom_delta += st_clampf(delta, -4.0f, 4.0f);
-            float pdx = mid_x - t->last_pinch_mid_x;
-            float pdy = mid_y - t->last_pinch_mid_y;
-            if (fabsf(pdx) < 160.0f) t->pending_pan_dx += pdx;
-            if (fabsf(pdy) < 160.0f) t->pending_pan_dy += pdy;
+            (void)mid_x; (void)mid_y; /* Pure pinch-to-zoom; vertical scrollbar handles pan cleanly! */
         }
         t->pinch_active = true;
         t->last_pinch_dist_px = dist;
@@ -396,6 +394,18 @@ bool sim_touch_handle_finger_up(SimTouchState *t, int64_t finger_id) {
     t->pinch_active = false;
     t->last_pinch_dist_px = 0.0f;
     return was_ui;
+}
+
+void sim_touch_claim_ui_finger(SimTouchState *t, int64_t finger_id, float x_px, float y_px) {
+    if (!t) return;
+    SimTouchFinger *fg = st_find_or_alloc_finger(t, finger_id, true);
+    if (fg) {
+        fg->x_px = x_px;
+        fg->y_px = y_px;
+        fg->owns_ui = true;
+    }
+    t->pinch_active = false;
+    t->last_pinch_dist_px = 0.0f;
 }
 
 bool sim_touch_is_ui_busy(const SimTouchState *t) {

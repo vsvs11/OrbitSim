@@ -268,6 +268,38 @@ static inline void sim_camera_reset_pan(SimCamera *cam) {
     cam->pan_offset_m = vec3d_make(0.0, 0.0, 0.0);
 }
 
+static inline Vec3d sim_camera_screen_up(const SimCamera *cam) {
+    double cp = cos(cam->pitch_rad);
+    Vec3d fwd = vec3d_make(-cp * sin(cam->yaw_rad), -sin(cam->pitch_rad), -cp * cos(cam->yaw_rad));
+    Vec3d right = vec3d_norm(vec3d_cross(fwd, vec3d_make(0.0, 1.0, 0.0)));
+    if (vec3d_len(right) < 1.0e-6) right = vec3d_make(1.0, 0.0, 0.0);
+    return vec3d_norm(vec3d_cross(right, fwd));
+}
+
+/* Returns [0..1] scrollbar position for MAP vertical pan (0=top, 0.5=centered, 1=bottom) */
+static inline float sim_camera_get_pan_y_01(const SimCamera *cam) {
+    if (!cam || cam->distance_m < 1.0) return 0.5f;
+    Vec3d up = sim_camera_screen_up(cam);
+    double span = cam->distance_m * 0.95;
+    double cur = vec3d_dot(cam->pan_offset_m, up);
+    double t = 0.5 - 0.5 * (cur / span);
+    if (t < 0.0) t = 0.0;
+    if (t > 1.0) t = 1.0;
+    return (float)t;
+}
+
+/* Sets MAP vertical pan smoothly from browser-style scrollbar position [0..1] */
+static inline void sim_camera_set_pan_y_01(SimCamera *cam, float pos_01) {
+    if (!cam) return;
+    if (pos_01 < 0.0f) pos_01 = 0.0f;
+    if (pos_01 > 1.0f) pos_01 = 1.0f;
+    Vec3d up = sim_camera_screen_up(cam);
+    double span = cam->distance_m * 0.95;
+    double want_up = (1.0 - 2.0 * (double)pos_01) * span;
+    double cur_up  = vec3d_dot(cam->pan_offset_m, up);
+    cam->pan_offset_m = vec3d_add(cam->pan_offset_m, vec3d_scale(up, want_up - cur_up));
+}
+
 /* Free screen-plane panning in MAP view (desktop RMB drag / mobile 2-finger drag) */
 static inline void sim_camera_pan(SimCamera *cam, double dx_px, double dy_px) {
     if (!cam) return;

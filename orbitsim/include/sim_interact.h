@@ -143,6 +143,8 @@ const char *sim_cam_mode_name(SimFlightCamMode mode);
 void sim_cam_ctrl_mouse_look(SimCamController *c, double dx_px, double dy_px);
 void sim_cam_ctrl_zoom(SimCamController *c, double wheel_y);
 void sim_cam_ctrl_pan_y(SimCamController *c, const SimWorld *w, double dy_px);
+float sim_cam_ctrl_get_pan_y_01(const SimCamController *c, const SimWorld *w);
+void  sim_cam_ctrl_set_pan_y_01(SimCamController *c, const SimWorld *w, float pos_01);
 
 /* Moves FREE camera on WASD + Up/Down + Shift boost (call only when mode == SIM_CAM_FREE) */
 void sim_cam_ctrl_step_free(SimCamController *c, const SimWorld *w, double dt_s,

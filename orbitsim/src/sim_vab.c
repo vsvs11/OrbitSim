@@ -1187,6 +1187,74 @@ static const char *sv_cat_label(SimPartCategory cat) {
 }
 
 
+
+float sim_vab_get_cam_y_01(const SimVabState *vab) {
+    if (!vab) return 0.5f;
+    double max_h = fmax(vab->report.total_height_m + 8.0, 24.0);
+    if (max_h > 180.0) max_h = 180.0;
+    double t = 1.0 - (vab->cam_height_m / max_h);
+    return sim_clampf((float)t, 0.0f, 1.0f);
+}
+
+void sim_vab_set_cam_y_01(SimVabState *vab, float pos_01) {
+    if (!vab) return;
+    double max_h = fmax(vab->report.total_height_m + 8.0, 24.0);
+    if (max_h > 180.0) max_h = 180.0;
+    float p = sim_clampf(pos_01, 0.0f, 1.0f);
+    vab->cam_height_m = (1.0 - (double)p) * max_h;
+}
+
+void sim_vab_get_list_scrollbars(float win_w, float win_h,
+                                 float out_cat_rect[4], float out_parts_rect[4]) {
+    float lx = 10.0f, ly = 58.0f, lw = 294.0f, lh = win_h - 68.0f;
+    float list_y = ly + 92.0f, tools_h = 118.0f;
+    float cat_h = fmaxf(lh - 92.0f - tools_h - 10.0f, 60.0f);
+    if (out_cat_rect) {
+        out_cat_rect[0] = lx + lw - 16.0f;
+        out_cat_rect[1] = list_y;
+        out_cat_rect[2] = 12.0f;
+        out_cat_rect[3] = cat_h;
+    }
+
+    float rw = 294.0f, rx = win_w - rw - 10.0f, ry = 58.0f, rh = win_h - 68.0f;
+    float eng_h = 204.0f;
+    float prt_h = fmaxf(rh - 30.0f - eng_h - 4.0f, 60.0f);
+    if (out_parts_rect) {
+        out_parts_rect[0] = rx + rw - 16.0f;
+        out_parts_rect[1] = ry + 28.0f;
+        out_parts_rect[2] = 12.0f;
+        out_parts_rect[3] = prt_h;
+    }
+}
+
+void sim_vab_set_catalog_scroll_01(SimVabState *vab, const SimModManager *mods, float win_h, float pos_01) {
+    if (!vab || !mods) return;
+    uint32_t cat_idxs[SIM_MODS_MAX_PARTS];
+    uint32_t cat_cnt = sv_collect_cat_indices(mods, vab->active_cat, cat_idxs, SIM_MODS_MAX_PARTS);
+    float lh = win_h - 68.0f, tools_h = 118.0f;
+    int max_rows = (int)((lh - 92.0f - tools_h - 8.0f) / 42.0f);
+    if (max_rows < 3) max_rows = 3;
+    int max_scroll = (int)cat_cnt - max_rows;
+    if (max_scroll <= 0) { vab->catalog_scroll = 0; return; }
+    float p = sim_clampf(pos_01, 0.0f, 1.0f);
+    vab->catalog_scroll = (int)floorf(p * (float)max_scroll + 0.5f);
+    if (vab->catalog_scroll < 0) vab->catalog_scroll = 0;
+    if (vab->catalog_scroll > max_scroll) vab->catalog_scroll = max_scroll;
+}
+
+void sim_vab_set_parts_scroll_01(SimVabState *vab, float win_h, float pos_01) {
+    if (!vab) return;
+    float rh = win_h - 68.0f, eng_h = 204.0f;
+    int max_p = (int)((rh - 30.0f - eng_h) / 26.0f);
+    if (max_p < 4) max_p = 4;
+    int max_scroll = vab->part_count - max_p;
+    if (max_scroll <= 0) { vab->parts_scroll = 0; return; }
+    float p = sim_clampf(pos_01, 0.0f, 1.0f);
+    vab->parts_scroll = (int)floorf(p * (float)max_scroll + 0.5f);
+    if (vab->parts_scroll < 0) vab->parts_scroll = 0;
+    if (vab->parts_scroll > max_scroll) vab->parts_scroll = max_scroll;
+}
+
 /* Crisp procedural 2D technical preview icon for every part in the VAB/SPH catalog */
 static void sv_draw_part_icon(SimHudGpuBatch *b, const SimPartCatalogEntry *pe,
                               float ix, float iy, float iw, float ih) {
@@ -1457,11 +1525,11 @@ void sim_vab_append_hud(const SimVabState *vab, const SimModManager *mods,
         if (idx < 0 || (uint32_t)idx >= cat_cnt) break;
         const SimPartCatalogEntry *pe = &mods->catalog[cat_idxs[idx]];
         float ry = list_y + (float)r * 42.0f;
-        sim_hud_gpu_rect(batch, lx + 8.0f, ry, lw - 16.0f, 38.0f, 0.07f, 0.11f, 0.17f, 0.88f);
+        sim_hud_gpu_rect(batch, lx + 8.0f, ry, lw - 28.0f, 38.0f, 0.07f, 0.11f, 0.17f, 0.88f);
         sv_draw_part_icon(batch, pe, lx + 11.0f, ry + 3.0f, 32.0f, 32.0f);
         char short_title[28];
-        snprintf(short_title, sizeof(short_title), "%.21s", pe->title);
-        sim_hud_gpu_text(batch, lx + 48.0f, ry + 5.0f, 11.5f, 0.94f, 0.98f, 1.00f, 1.0f, short_title);
+        snprintf(short_title, sizeof(short_title), "%.19s", pe->title);
+        sim_hud_gpu_text(batch, lx + 47.0f, ry + 5.0f, 11.3f, 0.94f, 0.98f, 1.00f, 1.0f, short_title);
 
         char sub[72];
         if (pe->spec.thrust_vac_n > 1.0) {
@@ -1477,9 +1545,18 @@ void sim_vab_append_hud(const SimVabState *vab, const SimModManager *mods,
                      SIM_TR("Mass", "Масса"), pe->spec.dry_mass_kg * 1e-3, SIM_TR("t", "т"),
                      pe->spec.radius_m, SIM_TR("m", "м"));
         }
-        sim_hud_gpu_text(batch, lx + 48.0f, ry + 21.0f, 9.8f, 0.62f, 0.80f, 0.92f, 0.95f, sub);
-        sim_hud_gpu_rect(batch, lx + lw - 42.0f, ry + 7.0f, 28.0f, 24.0f, 0.12f, 0.44f, 0.24f, 0.92f);
-        sim_hud_gpu_text(batch, lx + lw - 33.0f, ry + 12.0f, 13.0f, 1.0f, 1.0f, 1.0f, 1.0f, "+");
+        sim_hud_gpu_text(batch, lx + 47.0f, ry + 21.0f, 9.6f, 0.62f, 0.80f, 0.92f, 0.95f, sub);
+        sim_hud_gpu_rect(batch, lx + lw - 48.0f, ry + 7.0f, 24.0f, 24.0f, 0.12f, 0.44f, 0.24f, 0.92f);
+        sim_hud_gpu_text(batch, lx + lw - 40.0f, ry + 12.0f, 13.0f, 1.0f, 1.0f, 1.0f, 1.0f, "+");
+    }
+    {
+        float cat_sb[4], prt_sb[4];
+        sim_vab_get_list_scrollbars(win_w, win_h, cat_sb, prt_sb);
+        int max_sc = (int)cat_cnt - max_rows;
+        float pos_c = (max_sc > 0) ? ((float)vab->catalog_scroll / (float)max_sc) : 0.0f;
+        float tf_c  = (cat_cnt > 0) ? sim_clampf((float)max_rows / (float)cat_cnt, 0.18f, 0.90f) : 0.90f;
+        sim_hud_gpu_scrollbar(batch, cat_sb[0], cat_sb[1], cat_sb[2], cat_sb[3],
+                              pos_c, tf_c, false, false, false, NULL);
     }
 
     /* Bottom Engineering Tools Strip (Symmetry, Attach Mode, Skin, CoM/CoL/CoT, LEGS/SOLAR Anim) */
@@ -1559,24 +1636,33 @@ void sim_vab_append_hud(const SimVabState *vab, const SimModManager *mods,
         const SimVabPart *vp = &vab->parts[i];
         float py = ry + 28.0f + (float)r * 26.0f;
         bool sel = (i == vab->selected_part);
-        sim_hud_gpu_rect(batch, rx + 6.0f, py, rw - 12.0f, 23.0f,
+        sim_hud_gpu_rect(batch, rx + 6.0f, py, rw - 26.0f, 23.0f,
                          sel ? 0.16f : 0.07f, sel ? 0.30f : 0.10f, sel ? 0.44f : 0.15f, 0.90f);
         char pbuf[48];
-        snprintf(pbuf, sizeof(pbuf), "S%d %.16s%s", vp->spec.stage_idx + 1, vp->label,
+        snprintf(pbuf, sizeof(pbuf), "S%d %.14s%s", vp->spec.stage_idx + 1, vp->label,
                  (vp->spec.symmetry > 1) ? "*" : "");
-        sim_hud_gpu_text(batch, rx + 10.0f, py + 5.0f, 10.8f, 0.94f, 0.97f, 1.0f, 1.0f, pbuf);
+        sim_hud_gpu_text(batch, rx + 10.0f, py + 5.0f, 10.6f, 0.94f, 0.97f, 1.0f, 1.0f, pbuf);
 
-        /* [^] [v] [-S] [+S] [X] compact buttons per part */
-        sim_hud_gpu_rect(batch, rx + rw - 120.0f, py + 2.0f, 18.0f, 19.0f, 0.10f, 0.18f, 0.28f, 0.92f);
-        sim_hud_gpu_text(batch, rx + rw - 115.0f, py + 5.0f, 10.5f, 0.85f, 0.95f, 1.0f, 1.0f, "^");
-        sim_hud_gpu_rect(batch, rx + rw - 100.0f, py + 2.0f, 18.0f, 19.0f, 0.10f, 0.18f, 0.28f, 0.92f);
-        sim_hud_gpu_text(batch, rx + rw - 95.0f,  py + 5.0f, 10.5f, 0.85f, 0.95f, 1.0f, 1.0f, "v");
-        sim_hud_gpu_rect(batch, rx + rw - 78.0f,  py + 2.0f, 20.0f, 19.0f, 0.12f, 0.20f, 0.30f, 0.92f);
-        sim_hud_gpu_text(batch, rx + rw - 72.0f,  py + 5.0f, 11.0f, 0.95f, 0.95f, 1.0f, 1.0f, "-");
-        sim_hud_gpu_rect(batch, rx + rw - 55.0f,  py + 2.0f, 20.0f, 19.0f, 0.12f, 0.20f, 0.30f, 0.92f);
-        sim_hud_gpu_text(batch, rx + rw - 49.0f,  py + 5.0f, 11.0f, 0.95f, 0.95f, 1.0f, 1.0f, "+");
-        sim_hud_gpu_rect(batch, rx + rw - 32.0f,  py + 2.0f, 22.0f, 19.0f, 0.44f, 0.12f, 0.12f, 0.92f);
-        sim_hud_gpu_text(batch, rx + rw - 25.0f,  py + 5.0f, 11.0f, 1.0f, 0.90f, 0.90f, 1.0f, "X");
+        /* [^] [v] [-S] [+S] [X] compact buttons per part (left of scrollbar) */
+        sim_hud_gpu_rect(batch, rx + rw - 132.0f, py + 2.0f, 18.0f, 19.0f, 0.10f, 0.18f, 0.28f, 0.92f);
+        sim_hud_gpu_text(batch, rx + rw - 127.0f, py + 5.0f, 10.5f, 0.85f, 0.95f, 1.0f, 1.0f, "^");
+        sim_hud_gpu_rect(batch, rx + rw - 112.0f, py + 2.0f, 18.0f, 19.0f, 0.10f, 0.18f, 0.28f, 0.92f);
+        sim_hud_gpu_text(batch, rx + rw - 107.0f, py + 5.0f, 10.5f, 0.85f, 0.95f, 1.0f, 1.0f, "v");
+        sim_hud_gpu_rect(batch, rx + rw - 90.0f,  py + 2.0f, 20.0f, 19.0f, 0.12f, 0.20f, 0.30f, 0.92f);
+        sim_hud_gpu_text(batch, rx + rw - 84.0f,  py + 5.0f, 11.0f, 0.95f, 0.95f, 1.0f, 1.0f, "-");
+        sim_hud_gpu_rect(batch, rx + rw - 67.0f,  py + 2.0f, 20.0f, 19.0f, 0.12f, 0.20f, 0.30f, 0.92f);
+        sim_hud_gpu_text(batch, rx + rw - 61.0f,  py + 5.0f, 11.0f, 0.95f, 0.95f, 1.0f, 1.0f, "+");
+        sim_hud_gpu_rect(batch, rx + rw - 44.0f,  py + 2.0f, 22.0f, 19.0f, 0.44f, 0.12f, 0.12f, 0.92f);
+        sim_hud_gpu_text(batch, rx + rw - 37.0f,  py + 5.0f, 11.0f, 1.0f, 0.90f, 0.90f, 1.0f, "X");
+    }
+    {
+        float cat_sb[4], prt_sb[4];
+        sim_vab_get_list_scrollbars(win_w, win_h, cat_sb, prt_sb);
+        int max_sc = vab->part_count - max_p;
+        float pos_p = (max_sc > 0) ? ((float)vab->parts_scroll / (float)max_sc) : 0.0f;
+        float tf_p  = (vab->part_count > 0) ? sim_clampf((float)max_p / (float)vab->part_count, 0.20f, 0.90f) : 0.90f;
+        sim_hud_gpu_scrollbar(batch, prt_sb[0], prt_sb[1], prt_sb[2], prt_sb[3],
+                              pos_p, tf_p, false, false, false, NULL);
     }
 
     /* Live Engineer Report */
@@ -1639,8 +1725,8 @@ void sim_vab_append_hud(const SimVabState *vab, const SimModManager *mods,
         float tw = 510.0f, tx = (win_w - tw) * 0.5f, ty_b = win_h - 32.0f;
         sim_hud_gpu_rect(batch, tx, ty_b, tw, 22.0f, 0.03f, 0.06f, 0.11f, 0.72f);
         sim_hud_gpu_text(batch, tx + 12.0f, ty_b + 5.0f, 10.5f, 0.74f, 0.88f, 0.98f, 0.92f,
-                         SIM_TR("LMB: Orbit | RMB Drag Up/Dn: Pan Height | Wheel: Zoom | G:Legs U:Solar D:Dup",
-                                "ЛКМ: Вращение | ПКМ Вверх/Вниз: Высота | Колесо: Зум | G:Опоры U:Панели"));
+                         SIM_TR("LMB: Orbit | Right Scrollbar: Slide Height | Click Part: Select | G:Legs U:Solar",
+                                "ЛКМ: Вращение | Полоса справа: Высота | Клик по ракете: Выбор | G:Опоры U:Панели"));
     }
 }
 
@@ -1763,7 +1849,7 @@ SimVabEventKind sim_vab_handle_click(SimVabState *vab, SimModManager *mods,
             int idx = vab->catalog_scroll + r;
             if (idx < 0 || (uint32_t)idx >= cat_cnt) break;
             float ry = list_y + (float)r * 42.0f;
-            if (sv_pt_in(mx, my, lx + 8.0f, ry, lw - 16.0f, 38.0f)) {
+            if (sv_pt_in(mx, my, lx + 8.0f, ry, lw - 28.0f, 38.0f)) {
                 sim_vab_add_catalog_part(vab, &mods->catalog[cat_idxs[idx]]);
                 return SIM_VAB_EVT_CONSUMED;
             }
@@ -1831,27 +1917,27 @@ SimVabEventKind sim_vab_handle_click(SimVabState *vab, SimModManager *mods,
             int32_t i = vab->parts_scroll + r;
             if (i < 0 || i >= vab->part_count) break;
             float py = ry + 28.0f + (float)r * 26.0f;
-            if (sv_pt_in(mx, my, rx + rw - 120.0f, py + 2.0f, 18.0f, 19.0f)) {
+            if (sv_pt_in(mx, my, rx + rw - 132.0f, py + 2.0f, 18.0f, 19.0f)) {
                 sim_vab_move_part(vab, i, -1);
                 return SIM_VAB_EVT_CONSUMED;
             }
-            if (sv_pt_in(mx, my, rx + rw - 100.0f, py + 2.0f, 18.0f, 19.0f)) {
+            if (sv_pt_in(mx, my, rx + rw - 112.0f, py + 2.0f, 18.0f, 19.0f)) {
                 sim_vab_move_part(vab, i, +1);
                 return SIM_VAB_EVT_CONSUMED;
             }
-            if (sv_pt_in(mx, my, rx + rw - 78.0f, py + 2.0f, 20.0f, 19.0f)) {
+            if (sv_pt_in(mx, my, rx + rw - 90.0f, py + 2.0f, 20.0f, 19.0f)) {
                 sim_vab_shift_part_stage(vab, i, -1);
                 return SIM_VAB_EVT_CONSUMED;
             }
-            if (sv_pt_in(mx, my, rx + rw - 55.0f, py + 2.0f, 20.0f, 19.0f)) {
+            if (sv_pt_in(mx, my, rx + rw - 67.0f, py + 2.0f, 20.0f, 19.0f)) {
                 sim_vab_shift_part_stage(vab, i, +1);
                 return SIM_VAB_EVT_CONSUMED;
             }
-            if (sv_pt_in(mx, my, rx + rw - 32.0f, py + 2.0f, 22.0f, 19.0f)) {
+            if (sv_pt_in(mx, my, rx + rw - 44.0f, py + 2.0f, 22.0f, 19.0f)) {
                 sim_vab_remove_part(vab, i);
                 return SIM_VAB_EVT_CONSUMED;
             }
-            if (sv_pt_in(mx, my, rx + 6.0f, py, rw - 12.0f, 23.0f)) {
+            if (sv_pt_in(mx, my, rx + 6.0f, py, rw - 26.0f, 23.0f)) {
                 vab->selected_part = i;
                 return SIM_VAB_EVT_CONSUMED;
             }
