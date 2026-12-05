@@ -50,6 +50,10 @@ typedef struct {
     float gain_target;
     float pitch_cur;
     float pitch_target;
+    float lp_alpha_cur;       /* 1.0 = bright sea-level, ~0.07 = muffled vacuum/hull */
+    float lp_alpha_target;
+    float lp_state_l;
+    float lp_state_r;
 } SimLoopChannel;
 
 typedef struct {
@@ -70,6 +74,7 @@ typedef struct {
 
     /* Polyphonic one-shot SFX pool */
     SimOneShotVoice voices[SIM_AUDIO_MAX_VOICES];
+    uint32_t rng_state;       /* Fast xorshift32 for subtle natural pitch micro-variation */
 } SimAudioSystem;
 
 /* Returns canonical event key name for sound ID (matches <key>.wav and mod overrides) */

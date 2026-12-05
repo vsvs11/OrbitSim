@@ -243,11 +243,23 @@ void sim_audio_mix_frames(SimAudioSystem *aud, float *out_interleaved, uint32_t 
         double fn = (double)clip->frame_count;
 
         for (uint32_t i = 0; i < num_frames; ++i) {
-            ch->gain_cur  += (ch->gain_target  - ch->gain_cur)  * ramp_alpha;
-            ch->pitch_cur += (ch->pitch_target - ch->pitch_cur) * ramp_alpha;
+            ch->gain_cur     += (ch->gain_target     - ch->gain_cur)     * ramp_alpha;
+            ch->pitch_cur    += (ch->pitch_target    - ch->pitch_cur)    * ramp_alpha;
+            ch->lp_alpha_cur += (ch->lp_alpha_target - ch->lp_alpha_cur) * ramp_alpha;
             if (ch->gain_cur > 0.0004f) {
                 float sl, sr;
                 sa_sample_interp(clip, ch->play_pos, true, &sl, &sr);
+                /* KSP-style vacuum / hull conduction low-pass muffling */
+                float lpa = sa_clampf(ch->lp_alpha_cur, 0.04f, 1.0f);
+                if (lpa < 0.995f) {
+                    ch->lp_state_l += lpa * (sl - ch->lp_state_l);
+                    ch->lp_state_r += lpa * (sr - ch->lp_state_r);
+                    sl = ch->lp_state_l;
+                    sr = ch->lp_state_r;
+                } else {
+                    ch->lp_state_l = sl;
+                    ch->lp_state_r = sr;
+                }
                 float g = ch->gain_cur * bus_vol;
                 out_interleaved[i * 2U + 0] += sl * g;
                 out_interleaved[i * 2U + 1] += sr * g;
@@ -372,9 +384,12 @@ bool sim_audio_init(SimAudioSystem *aud, const char *sounds_dir, const SimModMan
     aud->music_vol  = 0.65f;
     aud->initialized = true;
 
+    aud->rng_state = 0x65A1F923U;
     for (int i = 0; i < (int)SIM_SND_COUNT; ++i) {
         aud->loops[i].pitch_cur = 1.0f;
         aud->loops[i].pitch_target = 1.0f;
+        aud->loops[i].lp_alpha_cur = 1.0f;
+        aud->loops[i].lp_alpha_target = 1.0f;
     }
 
     /* Try opening SDL2 audio device; never fail startup if running headless/without speaker */
@@ -421,8 +436,17 @@ void sim_audio_play_oneshot(SimAudioSystem *aud, SimSoundId id, float gain, floa
     aud->voices[slot].sound_id = id;
     aud->voices[slot].is_music = SA_IS_MUSIC[id];
     aud->voices[slot].play_pos = 0.0;
+    /* Subtle natural pitch variation (+/- 3.5%) on repeated clicks/explosions/pyro */
+    uint32_t x = aud->rng_state ? aud->rng_state : 0x12345678U;
+    x ^= x << 13; x ^= x >> 17; x ^= x << 5;
+    aud->rng_state = x;
+    float jitter = 1.0f;
+    if (id == SIM_SND_UI_CLICK || id == SIM_SND_EXPLOSION || id == SIM_SND_PYRO_STAGE) {
+        float u = ((float)(x & 0xFFFFU) / 65535.0f) * 2.0f - 1.0f;
+        jitter = 1.0f + u * 0.035f;
+    }
     aud->voices[slot].gain     = sa_clampf(gain, 0.0f, 1.5f);
-    aud->voices[slot].pitch    = sa_clampf(pitch, 0.25f, 3.0f);
+    aud->voices[slot].pitch    = sa_clampf(pitch * jitter, 0.25f, 3.0f);
     sa_unlock(aud);
 }
 
@@ -445,7 +469,7 @@ void sim_audio_update_state(SimAudioSystem *aud,
                             double crash_elapsed_s) {
     if (!aud || !aud->initialized) return;
 
-    float g_eng = 0.0f, p_eng = 1.0f;
+    float g_eng = 0.0f, p_eng = 1.0f, lp_eng = 1.0f;
     float g_wnd = 0.0f, p_wnd = 1.0f;
     float g_rcs = 0.0f;
     float g_tin = 0.0f;
@@ -467,12 +491,15 @@ void sim_audio_update_state(SimAudioSystem *aud,
     } else if (in_menu_or_vab) {
         g_amb = 0.42f;
     } else if (vessel && !paused) {
-        /* 1. Rocket Engine Roar (scales with throttle & atmosphere conduction, softer in vacuum) */
+        /* 1. Rocket Engine Roar (KSP-style: crisp crackle at sea level -> muffled hull rumble in vacuum!) */
         if (!map_mode && vessel->current_thrust_n > 10.0) {
             float thr = sa_clampf((float)vessel->throttle, 0.0f, 1.0f);
             float atm = sa_clampf((float)vessel->atmo_pressure_atm, 0.0f, 1.0f);
-            g_eng = (0.20f + 0.68f * thr) * (0.38f + 0.62f * atm);
-            p_eng = 0.80f + 0.34f * thr + 0.08f * (1.0f - atm);
+            float atm_curve = sqrtf(atm);
+            g_eng  = (0.24f + 0.68f * thr) * (0.44f + 0.56f * atm_curve);
+            p_eng  = 0.82f + 0.30f * thr + 0.06f * (1.0f - atm_curve);
+            /* Smoothly roll off high crackle in space (0.09 -> ~650 Hz warm hull rumble, 1.0 -> open sea-level) */
+            lp_eng = 0.09f + 0.91f * atm_curve;
         }
         /* 2. Aerodynamic Wind / Max-Q Rush */
         if (!map_mode && vessel->dyn_pressure_pa > 80.0) {
@@ -493,8 +520,9 @@ void sim_audio_update_state(SimAudioSystem *aud,
     }
 
     sa_lock(aud);
-    aud->loops[SIM_SND_ENGINE_ROAR].gain_target    = g_eng;
-    aud->loops[SIM_SND_ENGINE_ROAR].pitch_target   = p_eng;
+    aud->loops[SIM_SND_ENGINE_ROAR].gain_target     = g_eng;
+    aud->loops[SIM_SND_ENGINE_ROAR].pitch_target    = p_eng;
+    aud->loops[SIM_SND_ENGINE_ROAR].lp_alpha_target = lp_eng;
     aud->loops[SIM_SND_WIND_MAXQ].gain_target      = g_wnd;
     aud->loops[SIM_SND_WIND_MAXQ].pitch_target     = p_wnd;
     aud->loops[SIM_SND_RCS_HISS].gain_target       = g_rcs;

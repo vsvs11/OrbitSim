@@ -76,9 +76,10 @@ typedef struct {
     VkDescriptorSet desc_sets[CRAFT_VK_FRAMES];
     CraftGpuBuf shadow_ubo[CRAFT_VK_FRAMES];
 
-    /* Cook-Torrance PBR + 2x2 PCF Craft Pipeline */
+    /* Cook-Torrance PBR + 2x2 PCF Craft Pipeline + Dedicated Lightweight Terrain Pipeline */
     VkPipelineLayout pbr_pipe_layout;
     VkPipeline pbr_pipeline;
+    VkPipeline terrain_pipeline;
 
     /* Depth-tested 3D Particle Pipelines (dark soot smoke + glowing fireball/sparks/pyro/RCS) */
     VkPipelineLayout particle_pipe_layout;

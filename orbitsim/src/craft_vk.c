@@ -780,6 +780,21 @@ static bool cvk_init_descriptors_and_pipelines(CraftVk *c, VkRenderPass main_ren
     vkDestroyShaderModule(c->device, pbr_fs, NULL);
     if (r_pbr != VK_SUCCESS) return false;
 
+    /* 4b. Dedicated Lightweight Planetary Terrain Pipeline (terrain.vert.spv + terrain.frag.spv) */
+    VkShaderModule ter_vs = VK_NULL_HANDLE, ter_fs = VK_NULL_HANDLE;
+    if (!cvk_load_shader(c->device, shader_dir, "terrain.vert.spv", &ter_vs) ||
+        !cvk_load_shader(c->device, shader_dir, "terrain.frag.spv", &ter_fs)) {
+        if (ter_vs) vkDestroyShaderModule(c->device, ter_vs, NULL);
+        if (ter_fs) vkDestroyShaderModule(c->device, ter_fs, NULL);
+        return false;
+    }
+    pbr_stages[0].module = ter_vs;
+    pbr_stages[1].module = ter_fs;
+    VkResult r_ter = vkCreateGraphicsPipelines(c->device, VK_NULL_HANDLE, 1, &pbr_pci, NULL, &c->terrain_pipeline);
+    vkDestroyShaderModule(c->device, ter_vs, NULL);
+    vkDestroyShaderModule(c->device, ter_fs, NULL);
+    if (r_ter != VK_SUCCESS) return false;
+
     /* 5. Soft Depth-Tested 3D Particle Pipeline (unlit.vert/frag + Screen blend) */
     VkShaderModule pt_vs = VK_NULL_HANDLE, pt_fs = VK_NULL_HANDLE;
     if (!cvk_load_shader(c->device, shader_dir, "unlit.vert.spv", &pt_vs) ||
@@ -880,7 +895,11 @@ bool craft_vk_init_ex(CraftVk *c,
     asci.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
     asci.magFilter = VK_FILTER_LINEAR;
     asci.minFilter = VK_FILTER_LINEAR;
+#ifdef __ANDROID__
+    asci.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+#else
     asci.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+#endif
     asci.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
     asci.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
     asci.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
@@ -1468,18 +1487,18 @@ void craft_vk_draw_terrain(const CraftVk *c,
     cpc.cam_pos[0]   = (float)c_loc.x;
     cpc.cam_pos[1]   = (float)c_loc.y;
     cpc.cam_pos[2]   = (float)c_loc.z;
-    /* Mode > 1.5: planetary terrain clipmap -> vessel.frag decodes surfType = floor(camPos.w - 1.5) */
+    /* Dedicated terrain_pipeline: terrain.frag decodes surfType = floor(camPos.w - 1.5) */
     cpc.cam_pos[3]   = 2.0f + (float)b->surface_type;
     cpc.up_dir[0]    = 0.0f;
     cpc.up_dir[1]    = 1.0f;
     cpc.up_dir[2]    = 0.0f;
     cpc.up_dir[3]    = sim_clampf((float)patm, 0.0f, 1.0f);
     cpc.fx_params[0] = time_s;
-    cpc.fx_params[1] = 0.0f; /* No shadow-map projection on 180 km clipmap */
+    cpc.fx_params[1] = 0.0f;
     cpc.fx_params[2] = 1.0f / (float)SIM_SHADOW_MAP_SIZE;
     cpc.fx_params[3] = 0.0022f;
 
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, c->pbr_pipeline);
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, c->terrain_pipeline);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, c->pbr_pipe_layout,
                             0, 1, &c->desc_sets[f], 0, NULL);
     vkCmdPushConstants(cmd, c->pbr_pipe_layout,
@@ -1859,6 +1878,7 @@ void craft_vk_shutdown(CraftVk *c) {
     if (c->smoke_pipeline) vkDestroyPipeline(c->device, c->smoke_pipeline, NULL);
     if (c->particle_pipeline) vkDestroyPipeline(c->device, c->particle_pipeline, NULL);
     if (c->particle_pipe_layout) vkDestroyPipelineLayout(c->device, c->particle_pipe_layout, NULL);
+    if (c->terrain_pipeline) vkDestroyPipeline(c->device, c->terrain_pipeline, NULL);
     if (c->pbr_pipeline) vkDestroyPipeline(c->device, c->pbr_pipeline, NULL);
     if (c->pbr_pipe_layout) vkDestroyPipelineLayout(c->device, c->pbr_pipe_layout, NULL);
     if (c->shadow_pipeline) vkDestroyPipeline(c->device, c->shadow_pipeline, NULL);

@@ -985,149 +985,7 @@ void main() {
     bool isMatteGround = false;
     vec3 emissive = vec3(0.0);
 
-    if (pc.camPos.w > 1.5) {
-        /* Stage 5.0.4: Universal Curved Planetary Terrain Clipmap (ALL planets & moons in vp_local!)
-         * pc.camPos.w = 2.0 + float(surfType), fragTangent.w = -4.0 - biome, fragUV = (elevM, radNorm) */
-        int surfType = int(floor(pc.camPos.w - 1.5));
-        float biome  = clamp(-4.0 - fragTangent.w, 0.0, 1.0);
-        float elevM  = fragUV.x;
-        float radN   = clamp(fragUV.y, 0.0, 1.0);
-
-        vec2 pXZ = fragLocalPos.xz;
-        float nMac  = vnoise2(pXZ * 0.00055 + vec2(1.9, 4.3));
-        float nMed  = vnoise2(pXZ * 0.0065  + vec2(3.7, -2.1));
-        float nFine = (camDist < 4500.0) ? vnoise2(pXZ * 0.085 + vec2(nMed * 1.6)) : 0.5;
-        float nearW = smoothstep(1600.0, 45.0, camDist);
-
-        /* Hardware-filtered textureGrad micro-detail near the ground (zero atlas bleed!) */
-        vec3 tAlb = vec3(0.5);
-        vec3 tNrm = vec3(0.0, 0.0, 1.0);
-        vec4 tOrm = vec4(1.0, 0.90, 0.0, 0.0);
-        bool sampleMicro = (nearW > 0.02);
-
-        float roughAcc = 0.90;
-        float metalAcc = 0.0;
-        float slope = clamp(1.0 - max(dot(Ng, normalize(pc.upDir.xyz)), 0.0), 0.0, 1.0);
-
-        if (surfType == 3) {
-            /* SIM_SURF_EARTH_LIKE: ocean, sandy beaches, lush meadow/forest, desert, granite mountains & snow */
-            if (elevM < -0.1) {
-                float depthN = clamp(-elevM / 900.0, 0.0, 1.0);
-                vec3 shallow = vec3(0.016, 0.115, 0.215);
-                vec3 deep    = vec3(0.005, 0.028, 0.095);
-                float w1 = vnoise2(pXZ * 0.018 + vec2(pc.fxParams.x * 0.30, -pc.fxParams.x * 0.18));
-                float w2 = (nearW > 0.02) ? vnoise2(pXZ * 0.11 - vec2(pc.fxParams.x * 0.24, pc.fxParams.x * 0.35)) : 0.5;
-                baseCol = mix(shallow, deep, smoothstep(0.02, 0.65, depthN)) * (0.86 + 0.28 * w1);
-                float foam = smoothstep(14.0, 0.5, -elevM) * smoothstep(0.52, 0.85, w1 + 0.4 * w2);
-                baseCol = mix(baseCol, vec3(0.68, 0.76, 0.82), foam * 0.55);
-                nMap = normalize(vec3((w1 - 0.5) * 0.24 + (w2 - 0.5) * 0.18 * nearW,
-                                      (w2 - 0.5) * 0.24, 1.0));
-                roughAcc = 0.14;
-                metalAcc = 0.04;
-                isMatteGround = false;
-            } else {
-                isMatteGround = true;
-                vec3 lushGrass = vec3(0.044, 0.122, 0.024);
-                vec3 dryMeadow = vec3(0.112, 0.118, 0.042);
-                vec3 desertCol = vec3(0.360, 0.275, 0.132);
-                vec3 sandBeach = vec3(0.420, 0.360, 0.210);
-                vec3 mtnRock   = vec3(0.145, 0.136, 0.125);
-                vec3 snowCol   = vec3(0.760, 0.800, 0.860);
-
-                vec3 col = mix(lushGrass, dryMeadow, smoothstep(0.25, 0.78, nMac * 0.6 + nMed * 0.4));
-                col = mix(col, desertCol, smoothstep(0.22, 0.52, biome));
-                col = mix(col, sandBeach, smoothstep(0.54, 0.65, biome) * (1.0 - smoothstep(0.66, 0.75, biome)));
-                float rockW = clamp(smoothstep(0.68, 0.84, biome) + smoothstep(0.08, 0.32, slope) * 0.75, 0.0, 1.0);
-                col = mix(col, mtnRock * (0.80 + 0.40 * nMed), rockW);
-                float snowW = smoothstep(0.86, 0.96, biome);
-                col = mix(col, snowCol, snowW);
-
-                if (sampleMicro) {
-                    vec2 mTile = (biome > 0.50 && biome < 0.70) ? vec2(0.0, 0.75) /* SIM_TILE_SAND (12) */
-                               : ((rockW > 0.55)                ? vec2(0.25, 0.50) /* SIM_TILE_CONCRETE (9) */
-                                                                : vec2(0.75, 0.50)); /* SIM_TILE_GRASS (11) */
-                    vec2 wUV = pXZ / 14.0;
-                    sampleTileGrad(mTile, wUV, dFdx(wUV), dFdy(wUV), tAlb, tNrm, tOrm);
-                    float tLum = dot(tAlb, vec3(0.333));
-                    col *= mix(1.0, clamp(0.65 + tLum * 1.45, 0.55, 1.45), nearW * 0.72);
-                    nMap = normalize(mix(vec3(0.0, 0.0, 1.0), tNrm, nearW * 0.62));
-                }
-                baseCol = col * (0.82 + 0.36 * mix(nMed, nFine, 0.5));
-                roughAcc = mix(0.90, 0.38, snowW);
-                if (snowW > 0.5) isMatteGround = false;
-            }
-        } else if (surfType == 4) {
-            /* SIM_SURF_MARS_LIKE: dark basalt canyons, rusty iron-oxide plains, bright rims & polar ice */
-            isMatteGround = true;
-            vec3 darkRust  = vec3(0.145, 0.056, 0.028);
-            vec3 ochreSand = vec3(0.410, 0.165, 0.068);
-            vec3 brightRim = vec3(0.540, 0.285, 0.140);
-            vec3 polarCap  = vec3(0.760, 0.740, 0.720);
-            vec3 col = mix(darkRust, ochreSand, smoothstep(0.12, 0.56, biome));
-            col = mix(col, brightRim, smoothstep(0.62, 0.85, biome));
-            col = mix(col, polarCap, smoothstep(0.88, 0.96, biome));
-            if (sampleMicro) {
-                vec2 wUV = pXZ / 16.0;
-                sampleTileGrad(vec2(0.0, 0.75), wUV, dFdx(wUV), dFdy(wUV), tAlb, tNrm, tOrm);
-                col *= mix(1.0, 0.72 + 0.62 * dot(tAlb, vec3(0.333)), nearW * 0.75);
-                nMap = normalize(mix(vec3(0.0, 0.0, 1.0), tNrm, nearW * 0.68));
-            }
-            baseCol = col * (0.78 + 0.44 * mix(nMed, nFine, 0.55));
-            roughAcc = 0.92;
-        } else if (surfType == 6) {
-            /* SIM_SURF_VOLCANIC_IO: sulfur yellow/orange crust + dark calderas + molten lava glow */
-            isMatteGround = true;
-            vec3 sulfDark = vec3(0.34, 0.22, 0.04);
-            vec3 sulfGold = vec3(0.76, 0.58, 0.10);
-            vec3 caldera  = vec3(0.06, 0.05, 0.04);
-            vec3 col = mix(sulfDark, sulfGold, smoothstep(0.15, 0.68, biome));
-            float lavaW = smoothstep(0.82, 0.96, biome);
-            col = mix(col, caldera, lavaW);
-            baseCol = col * (0.80 + 0.40 * nMed);
-            if (lavaW > 0.05) {
-                emissive += vec3(2.40, 0.35, 0.03) * lavaW * (0.65 + 0.35 * nFine);
-            }
-            roughAcc = 0.86;
-        } else if (surfType == 7) {
-            /* SIM_SURF_ICE_EUROPA: crisp cyan-white ice plains + rusty salt cracks */
-            isMatteGround = false;
-            vec3 iceCol   = vec3(0.56, 0.64, 0.72);
-            vec3 crackCol = vec3(0.24, 0.13, 0.08);
-            float crW = smoothstep(0.45, 0.85, biome);
-            baseCol = mix(iceCol, crackCol, crW) * (0.85 + 0.30 * mix(nMed, nFine, 0.5));
-            roughAcc = mix(0.24, 0.76, crW);
-            metalAcc = 0.04;
-        } else if (surfType == 1) {
-            /* SIM_SURF_ROCKY_CRATERED (Moon, Mercury, Phobos): dark maria, grey regolith & bright crater rims */
-            isMatteGround = true;
-            vec3 mareCol = vec3(0.068, 0.069, 0.072);
-            vec3 highCol = vec3(0.235, 0.232, 0.228);
-            vec3 rimCol  = vec3(0.420, 0.415, 0.408);
-            vec3 col = mix(mareCol, highCol, smoothstep(0.12, 0.58, biome));
-            col = mix(col, rimCol, smoothstep(0.66, 0.94, biome));
-            if (sampleMicro) {
-                vec2 wUV = pXZ / 12.0;
-                sampleTileGrad(vec2(0.25, 0.50), wUV, dFdx(wUV), dFdy(wUV), tAlb, tNrm, tOrm);
-                col *= mix(1.0, 0.64 + 0.95 * dot(tAlb, vec3(0.333)), nearW * 0.78);
-                nMap = normalize(mix(vec3(0.0, 0.0, 1.0), tNrm, nearW * 0.75));
-            }
-            baseCol = col * (0.76 + 0.48 * mix(nMed, nFine, 0.55));
-            roughAcc = 0.94;
-        } else {
-            /* Venus / Gas / Ice giants fallback surface */
-            isMatteGround = true;
-            vec3 c0 = (surfType == 2) ? vec3(0.36, 0.22, 0.08) : vec3(0.28, 0.34, 0.42);
-            vec3 c1 = (surfType == 2) ? vec3(0.68, 0.48, 0.22) : vec3(0.55, 0.62, 0.72);
-            baseCol = mix(c0, c1, biome) * (0.85 + 0.30 * nMed);
-            roughAcc = 0.88;
-        }
-
-        ormSample = vec4(1.0, roughAcc, metalAcc, 0.0);
-
-        /* Smooth outer-ring dissolve (radN 0.84 -> 0.995) seamlessly blends into macro planet sphere */
-        outAlpha = 1.0 - smoothstep(0.84, 0.995, radN);
-        if (outAlpha < 0.01) discard;
-    } else if (pc.camPos.w > 0.5 && fragTangent.w < -2.5) {
+    if (pc.camPos.w > 0.5 && fragTangent.w < -2.5) {
         /* Charred explosion impact crater on planet surface (unit-radius mesh, soft outer blend) */
         isMatteGround = true;
         float rNorm = clamp(fragUV.x, 0.0, 1.0);
@@ -1290,8 +1148,259 @@ void main() {
     }
 
     if (pc.camPos.w > 0.5 && atmoF > 0.01) {
-        float fogK = (pc.camPos.w > 1.5) ? 0.000018 : 0.000085;
-        float fog = 1.0 - exp(-camDist * fogK * atmoF);
+        float fog = 1.0 - exp(-camDist * 0.000085 * atmoF);
+        vec3 fogCol = mix(vec3(0.02, 0.03, 0.06), vec3(0.36, 0.56, 0.80), daySun);
+        col = mix(col, fogCol, clamp(fog, 0.0, 0.82));
+    }
+
+    outColor = vec4(acesToneMap(col), outAlpha);
+}
+]=])
+
+
+file(WRITE "${SHADER_SRC_DIR}/terrain.vert" [=[
+#version 450
+
+layout(push_constant) uniform CraftPC {
+    mat4 mvp;
+    vec4 lightDir;
+    vec4 camPos;
+    vec4 upDir;
+    vec4 fxParams;
+} pc;
+
+layout(location = 0) in vec3 inPos;
+layout(location = 1) in vec3 inNormal;
+layout(location = 2) in vec4 inTangent;
+layout(location = 3) in vec2 inUV;
+
+layout(location = 0) out vec3 fragNormal;
+layout(location = 1) out vec4 fragTangent;
+layout(location = 2) out vec3 fragLocalPos;
+layout(location = 3) out vec2 fragUV;
+
+void main() {
+    gl_Position = pc.mvp * vec4(inPos, 1.0);
+    fragNormal = inNormal;
+    fragTangent = inTangent;
+    fragLocalPos = inPos;
+    fragUV = inUV;
+}
+]=])
+
+file(WRITE "${SHADER_SRC_DIR}/terrain.frag" [=[
+#version 450
+
+layout(set = 0, binding = 1) uniform sampler2D uAtlasAlbedo;
+layout(set = 0, binding = 2) uniform sampler2D uAtlasNormal;
+
+layout(push_constant) uniform CraftPC {
+    mat4 mvp;
+    vec4 lightDir;  /* xyz = sun dir (local) */
+    vec4 camPos;    /* xyz = cam pos (local), w = 2.0 + float(surfType) */
+    vec4 upDir;     /* xyz = up (local), w = atmoPressureAtm [0..1] */
+    vec4 fxParams;  /* x = time */
+} pc;
+
+layout(location = 0) in vec3 fragNormal;
+layout(location = 1) in vec4 fragTangent;
+layout(location = 2) in vec3 fragLocalPos;
+layout(location = 3) in vec2 fragUV;
+
+layout(location = 0) out vec4 outColor;
+
+const float INV_PI = 0.318309886;
+const float TILE_PAD  = 8.0 / 1024.0;
+const float TILE_SPAN = 0.25 - 2.0 * TILE_PAD;
+const float MAX_ATLAS_GRAD = 1.0 / 192.0;
+
+vec3 acesToneMap(vec3 x) {
+    return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
+}
+
+float hash21(vec2 p) {
+    p = fract(p * vec2(123.34, 456.21));
+    p += dot(p, p + 45.32);
+    return fract(p.x * p.y);
+}
+
+float vnoise2(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    float a = hash21(i);
+    float b = hash21(i + vec2(1.0, 0.0));
+    float c = hash21(i + vec2(0.0, 1.0));
+    float d = hash21(i + vec2(1.0, 1.0));
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+vec2 clampAtlasGrad(vec2 g) {
+    float m = max(abs(g.x), abs(g.y));
+    return (m > MAX_ATLAS_GRAD) ? (g * (MAX_ATLAS_GRAD / m)) : g;
+}
+
+void sampleTerrainMicro(vec2 tileOrigin, vec2 wUV, vec2 ddx, vec2 ddy,
+                        out vec3 alb, out vec3 nrm) {
+    vec2 uv = tileOrigin + TILE_PAD + fract(wUV) * TILE_SPAN;
+    vec2 gx = clampAtlasGrad(ddx * TILE_SPAN);
+    vec2 gy = clampAtlasGrad(ddy * TILE_SPAN);
+    vec3 a = clamp(textureGrad(uAtlasAlbedo, uv, gx, gy).rgb, 0.0, 1.0);
+    alb = a * a;
+    nrm = textureGrad(uAtlasNormal, uv, gx, gy).xyz * 2.0 - 1.0;
+}
+
+void main() {
+    float radN = clamp(fragUV.y, 0.0, 1.0);
+    float outAlpha = 1.0 - smoothstep(0.84, 0.995, radN);
+    if (outAlpha < 0.008) {
+        outColor = vec4(0.0);
+        return;
+    }
+
+    vec3 Ng = normalize(fragNormal);
+    vec3 toCam = pc.camPos.xyz - fragLocalPos;
+    float camDist = max(length(toCam), 1e-3);
+    vec3 V = toCam / camDist;
+
+    int surfType = int(floor(pc.camPos.w - 1.5));
+    float biome  = clamp(-4.0 - fragTangent.w, 0.0, 1.0);
+    float elevM  = fragUV.x;
+
+    vec2 pXZ = fragLocalPos.xz;
+    float nMed  = vnoise2(pXZ * 0.0065 + vec2(3.7, -2.1));
+    float nFine = (camDist < 1800.0) ? vnoise2(pXZ * 0.085 + vec2(nMed * 1.6)) : 0.5;
+    float nearW = smoothstep(950.0, 35.0, camDist);
+    bool sampleMicro = (nearW > 0.02);
+
+    vec3 baseCol;
+    vec3 nMap = vec3(0.0, 0.0, 1.0);
+    vec3 emissive = vec3(0.0);
+    float specAmt = 0.0;
+    float specSharp = 0.0; /* 0 = off, 1 = medium (ice/snow), 2 = tight (ocean) */
+
+    if (surfType == 3) {
+        /* Earth-like: ocean, beaches, grass/meadow, desert, granite mountains & snow */
+        if (elevM < -0.1) {
+            float depthN = clamp(-elevM / 900.0, 0.0, 1.0);
+            float w1 = vnoise2(pXZ * 0.018 + vec2(pc.fxParams.x * 0.30, -pc.fxParams.x * 0.18));
+            baseCol = mix(vec3(0.016, 0.115, 0.215), vec3(0.005, 0.028, 0.095), smoothstep(0.02, 0.65, depthN))
+                      * (0.86 + 0.28 * w1);
+            float foam = smoothstep(14.0, 0.5, -elevM) * smoothstep(0.56, 0.86, w1);
+            baseCol = mix(baseCol, vec3(0.68, 0.76, 0.82), foam * 0.52);
+            nMap = normalize(vec3((w1 - 0.5) * 0.26, (nFine - 0.5) * 0.22 * nearW, 1.0));
+            specAmt = 0.68;
+            specSharp = 2.0;
+        } else {
+            float nMac = vnoise2(pXZ * 0.00055 + vec2(1.9, 4.3));
+            float slope = clamp(1.0 - max(dot(Ng, pc.upDir.xyz), 0.0), 0.0, 1.0);
+            vec3 col = mix(vec3(0.044, 0.122, 0.024), vec3(0.112, 0.118, 0.042),
+                           smoothstep(0.25, 0.78, nMac * 0.6 + nMed * 0.4));
+            col = mix(col, vec3(0.360, 0.275, 0.132), smoothstep(0.22, 0.52, biome));
+            col = mix(col, vec3(0.420, 0.360, 0.210),
+                      smoothstep(0.54, 0.65, biome) * (1.0 - smoothstep(0.66, 0.75, biome)));
+            float rockW = clamp(smoothstep(0.68, 0.84, biome) + smoothstep(0.08, 0.32, slope) * 0.75, 0.0, 1.0);
+            col = mix(col, vec3(0.145, 0.136, 0.125) * (0.80 + 0.40 * nMed), rockW);
+            float snowW = smoothstep(0.86, 0.96, biome);
+            col = mix(col, vec3(0.760, 0.800, 0.860), snowW);
+
+            if (sampleMicro) {
+                vec2 mTile = (biome > 0.50 && biome < 0.70) ? vec2(0.0, 0.75)
+                           : ((rockW > 0.55)                ? vec2(0.25, 0.50)
+                                                            : vec2(0.75, 0.50));
+                vec2 wUV = pXZ / 14.0;
+                vec3 tAlb, tNrm;
+                sampleTerrainMicro(mTile, wUV, dFdx(wUV), dFdy(wUV), tAlb, tNrm);
+                float tLum = dot(tAlb, vec3(0.333));
+                col *= mix(1.0, clamp(0.65 + tLum * 1.45, 0.55, 1.45), nearW * 0.70);
+                nMap = normalize(mix(vec3(0.0, 0.0, 1.0), tNrm, nearW * 0.58));
+            }
+            baseCol = col * (0.82 + 0.36 * mix(nMed, nFine, 0.5));
+            if (snowW > 0.5) {
+                specAmt = 0.24 * snowW;
+                specSharp = 1.0;
+            }
+        }
+    } else if (surfType == 4) {
+        /* Mars-like */
+        vec3 col = mix(vec3(0.145, 0.056, 0.028), vec3(0.410, 0.165, 0.068), smoothstep(0.12, 0.56, biome));
+        col = mix(col, vec3(0.540, 0.285, 0.140), smoothstep(0.62, 0.85, biome));
+        col = mix(col, vec3(0.760, 0.740, 0.720), smoothstep(0.88, 0.96, biome));
+        if (sampleMicro) {
+            vec2 wUV = pXZ / 16.0;
+            vec3 tAlb, tNrm;
+            sampleTerrainMicro(vec2(0.0, 0.75), wUV, dFdx(wUV), dFdy(wUV), tAlb, tNrm);
+            col *= mix(1.0, 0.72 + 0.62 * dot(tAlb, vec3(0.333)), nearW * 0.72);
+            nMap = normalize(mix(vec3(0.0, 0.0, 1.0), tNrm, nearW * 0.64));
+        }
+        baseCol = col * (0.78 + 0.44 * mix(nMed, nFine, 0.55));
+    } else if (surfType == 1) {
+        /* Rocky cratered (Moon, Mercury, Phobos) */
+        vec3 col = mix(vec3(0.068, 0.069, 0.072), vec3(0.235, 0.232, 0.228), smoothstep(0.12, 0.58, biome));
+        col = mix(col, vec3(0.420, 0.415, 0.408), smoothstep(0.66, 0.94, biome));
+        if (sampleMicro) {
+            vec2 wUV = pXZ / 12.0;
+            vec3 tAlb, tNrm;
+            sampleTerrainMicro(vec2(0.25, 0.50), wUV, dFdx(wUV), dFdy(wUV), tAlb, tNrm);
+            col *= mix(1.0, 0.64 + 0.95 * dot(tAlb, vec3(0.333)), nearW * 0.75);
+            nMap = normalize(mix(vec3(0.0, 0.0, 1.0), tNrm, nearW * 0.70));
+        }
+        baseCol = col * (0.76 + 0.48 * mix(nMed, nFine, 0.55));
+    } else if (surfType == 6) {
+        /* Volcanic Io */
+        vec3 col = mix(vec3(0.34, 0.22, 0.04), vec3(0.76, 0.58, 0.10), smoothstep(0.15, 0.68, biome));
+        float lavaW = smoothstep(0.82, 0.96, biome);
+        col = mix(col, vec3(0.06, 0.05, 0.04), lavaW);
+        baseCol = col * (0.80 + 0.40 * nMed);
+        if (lavaW > 0.05) {
+            emissive = vec3(2.40, 0.35, 0.03) * lavaW * (0.65 + 0.35 * nFine);
+        }
+    } else if (surfType == 7) {
+        /* Ice Europa */
+        float crW = smoothstep(0.45, 0.85, biome);
+        baseCol = mix(vec3(0.56, 0.64, 0.72), vec3(0.24, 0.13, 0.08), crW) * (0.85 + 0.30 * mix(nMed, nFine, 0.5));
+        specAmt = mix(0.42, 0.06, crW);
+        specSharp = 1.0;
+    } else {
+        vec3 c0 = (surfType == 2) ? vec3(0.36, 0.22, 0.08) : vec3(0.28, 0.34, 0.42);
+        vec3 c1 = (surfType == 2) ? vec3(0.68, 0.48, 0.22) : vec3(0.55, 0.62, 0.72);
+        baseCol = mix(c0, c1, biome) * (0.85 + 0.30 * nMed);
+    }
+
+    vec3 N = Ng;
+    if (sampleMicro || specAmt > 0.5) {
+        vec3 T = normalize(fragTangent.xyz - Ng * dot(fragTangent.xyz, Ng));
+        vec3 B = cross(Ng, T);
+        N = normalize(T * nMap.x + B * nMap.y + Ng * nMap.z);
+    }
+
+    vec3 L = normalize(pc.lightDir.xyz);
+    vec3 U = pc.upDir.xyz;
+    float ndl = max(dot(N, L), 0.0);
+    float atmoF = clamp(pc.upDir.w, 0.0, 1.0);
+    float daySun = smoothstep(-0.18, 0.28, dot(U, L));
+
+    vec3 skyAmb = mix(vec3(0.008, 0.011, 0.018), vec3(0.18, 0.34, 0.62) * daySun, atmoF);
+    vec3 gndAmb = mix(vec3(0.095, 0.175, 0.320) * daySun, vec3(0.12, 0.14, 0.09) * daySun, atmoF);
+    vec3 hemiAmb = mix(gndAmb, skyAmb, dot(N, U) * 0.5 + 0.5);
+
+    vec3 col = baseCol * (vec3(3.15, 3.02, 2.82) * (ndl * INV_PI) + hemiAmb) + emissive;
+
+    if (specAmt > 0.01 && ndl > 0.0) {
+        vec3 H = normalize(L + V);
+        float nh = max(dot(N, H), 0.0);
+        float nh2 = nh * nh;
+        float nh4 = nh2 * nh2;
+        float nh8 = nh4 * nh4;
+        float nh16 = nh8 * nh8;
+        float sp = (specSharp > 1.5) ? (nh16 * nh16) : nh16;
+        float f1 = 1.0 - max(dot(N, V), 0.0);
+        float f2 = f1 * f1;
+        col += vec3(1.0, 0.96, 0.90) * (sp * specAmt * (0.35 + 0.65 * f2 * f2) * ndl);
+    }
+
+    if (atmoF > 0.01) {
+        float fog = 1.0 - exp(-camDist * 0.000018 * atmoF);
         vec3 fogCol = mix(vec3(0.02, 0.03, 0.06), vec3(0.36, 0.56, 0.80), daySun);
         col = mix(col, fogCol, clamp(fog, 0.0, 0.82));
     }
@@ -1710,6 +1819,7 @@ if(NOT ORBITSIM_SKIP_SHADER_BUILD)
         clouds.vert clouds.frag
         atmo.vert atmo.frag
         vessel.vert vessel.frag
+        terrain.vert terrain.frag
         plume.vert plume.frag
         unlit.vert unlit.frag
         hud.vert hud.frag

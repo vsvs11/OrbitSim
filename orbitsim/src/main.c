@@ -299,7 +299,7 @@ static void android_prepare_storage_and_assets(void) {
     mkdir("texturepacks", 0755);
 
     /* Refresh extracted assets whenever asset stamp version changes */
-    const char *stamp_file = ".orbitsim_assets_v064";
+    const char *stamp_file = ".orbitsim_assets_v066";
     struct stat st_chk;
     bool need_extract = (stat(stamp_file, &st_chk) != 0);
 
@@ -310,6 +310,7 @@ static void android_prepare_storage_and_assets(void) {
         "clouds.vert.spv",   "clouds.frag.spv",
         "atmo.vert.spv",     "atmo.frag.spv",
         "vessel.vert.spv",   "vessel.frag.spv",
+        "terrain.vert.spv",  "terrain.frag.spv",
         "plume.vert.spv",    "plume.frag.spv",
         "unlit.vert.spv",    "unlit.frag.spv",
         "hud.vert.spv",      "hud.frag.spv",
@@ -349,7 +350,7 @@ static void android_prepare_storage_and_assets(void) {
             if (sf) { fputs("0.6.1\n", sf); fclose(sf); }
         }
         __android_log_print(ANDROID_LOG_INFO, "OrbitSim",
-                            "Extracted Android assets to %s (SPV=%d/23, WAV=%d/10)",
+                            "Extracted Android assets to %s (SPV=%d/25, WAV=%d/10)",
                             base, spv_ok, wav_ok);
     }
 }
@@ -2369,21 +2370,23 @@ static bool draw_frame(VkApp *app, const SimCamera *map_cam, SimWorld *world,
         ppc.atmo_tint[2] = ac->enabled ? ac->rayleigh_rgb[2] : 0.0f;
         ppc.atmo_tint[3] = (ac->enabled && vstate->show_atmosphere) ? ac->intensity : 0.0f;
         bool low_alt_soi = (!vstate->map_view_active && idx == ref_soi && ref_alt_m < 50000.0);
+        bool terrain_covers_fg = (!vstate->map_view_active && idx == ref_soi &&
+                                  b->surface_type != SIM_SURF_STAR && ref_alt_m < 18000.0);
 
         if (idx == SIM_BODY_SUN) {
             ppc.aux_params[0] = (float)fmod(vstate->real_time_s * 0.025, 100.0);
             ppc.aux_params[1] = 0.0f;
         } else {
             ppc.aux_params[0] = detail_scale0;
-            ppc.aux_params[1] = vstate->enable_detail ? detail_blend : -1.0f;
+            ppc.aux_params[1] = (vstate->enable_detail && !terrain_covers_fg) ? detail_blend : -1.0f;
         }
-        ppc.aux_params[2] = vstate->enable_bump ? ac->bump_strength : 0.0f;
+        ppc.aux_params[2] = (vstate->enable_bump && !terrain_covers_fg) ? ac->bump_strength : 0.0f;
         ppc.aux_params[3] = vstate->show_clouds_lights ? ac->night_strength : 0.0f;
 
         vkCmdPushConstants(cmd, app->planet_pipe_layout,
                            VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
                            0, sizeof(SimPlanetPush), &ppc);
-        draw_mesh_cmd(cmd, &app->planet_lod[lod]);
+        draw_mesh_cmd(cmd, &app->planet_lod[(terrain_covers_fg && lod == 0) ? 1 : lod]);
 
         /* 1c. Translucent 3D Cloud Deck (skipped below 3.8 km on pad for 60 FPS, vivid by 12+ km) */
         float cloud_alt_fade = (!vstate->map_view_active && idx == ref_soi)
