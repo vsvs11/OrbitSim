@@ -560,7 +560,14 @@ static bool si_pick_map_orbit(SimInteractState *st, const SimWorld *w,
     if (!act || !act->vessel.orbit.valid) return false;
     const SimVessel *v = &act->vessel;
     const SimCelestialBody *b = &w->solar.bodies[v->soi_body];
-    if (v->orbit.is_hyperbolic || v->orbit.period_s < 10.0) return false;
+    if (!sim_orbit_can_rails(&v->orbit)) return false;
+
+    double span_s = v->orbit.period_s;
+    if (v->orbit.is_hyperbolic) {
+        double v_approx = fmax(v->orb_speed_mps, 200.0);
+        span_s = fmax(600.0, fmin((b->soi_radius_m * 1.1) / v_approx, 30.0 * SIM_DAY_S));
+    }
+    if (span_s < 10.0) return false;
 
     const int N = 128;
     double best_d2 = 16.0 * 16.0; /* 16 px screen pick radius */
@@ -569,7 +576,7 @@ static bool si_pick_map_orbit(SimInteractState *st, const SimWorld *w,
     bool found = false;
 
     for (int i = 1; i <= N; ++i) {
-        double dt = v->orbit.period_s * ((double)i / (double)N);
+        double dt = span_s * ((double)i / (double)N);
         Vec3d r_rel, v_rel;
         sim_orbit_propagate_on_rails(&v->orbit, b->mu_m3s2, dt, &r_rel, &v_rel);
         Vec3d world_p = vec3d_add(b->pos_m, r_rel);

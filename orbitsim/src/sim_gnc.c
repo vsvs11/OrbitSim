@@ -28,7 +28,13 @@ static double gnc_clampd(double v, double lo, double hi) {
 }
 
 static double gnc_time_to_apsis(const SimOrbitFull *orb, bool want_ap) {
-    if (!orb || !orb->valid || orb->is_hyperbolic || orb->period_s < 1.0) return 60.0;
+    if (!orb || !orb->valid) return 60.0;
+    if (orb->is_hyperbolic) {
+        if (want_ap || orb->n_rads < 1.0e-12 || orb->nu_rad >= 0.0) return 60.0;
+        double dt_pe = -orb->M_rad / orb->n_rads;
+        return (dt_pe > 5.0) ? dt_pe : 5.0;
+    }
+    if (orb->period_s < 1.0) return 60.0;
     double M = fmod(orb->M_rad, 2.0 * SIM_PI);
     if (M < 0.0) M += 2.0 * SIM_PI;
     double target_M = want_ap ? SIM_PI : 0.0;
@@ -100,6 +106,389 @@ static Vec3d gnc_pnr_to_world(Vec3d r_rel, Vec3d v_rel, double dv_pro, double dv
     if (vec3d_dot(rad, r_rel) < 0.0) rad = vec3d_scale(rad, -1.0);
     return vec3d_add(vec3d_scale(pro, dv_pro),
            vec3d_add(vec3d_scale(nrm, dv_nrm), vec3d_scale(rad, dv_rad)));
+}
+
+/* Exact orthonormal inverse of gnc_pnr_to_world(): decomposes 3D world dV into (Pro, Nrm, Rad) */
+static void gnc_world_to_pnr(Vec3d r_rel, Vec3d v_rel, Vec3d dv_w,
+                             double *out_pro, double *out_nrm, double *out_rad) {
+    Vec3d pro = vec3d_norm(v_rel);
+    Vec3d nrm = vec3d_norm(vec3d_cross(r_rel, v_rel));
+    if (vec3d_len(nrm) < 0.5) nrm = vec3d_make(0.0, 1.0, 0.0);
+    Vec3d rad = vec3d_norm(vec3d_cross(pro, nrm));
+    if (vec3d_dot(rad, r_rel) < 0.0) rad = vec3d_scale(rad, -1.0);
+    *out_pro = vec3d_dot(dv_w, pro);
+    *out_nrm = vec3d_dot(dv_w, nrm);
+    *out_rad = vec3d_dot(dv_w, rad);
+}
+
+/* Universal-Variable 3D Lambert Solver (prograde branch relative to 3D orbit normal h_ref) */
+static double gnc_stumpff_c(double z) {
+    if (z > 1.0e-6)  return (1.0 - cos(sqrt(z))) / z;
+    if (z < -1.0e-6) return (cosh(sqrt(-z)) - 1.0) / (-z);
+    return 0.5 - z / 24.0 + z * z / 720.0;
+}
+
+static double gnc_stumpff_s(double z) {
+    if (z > 1.0e-6)  { double s = sqrt(z); return (s - sin(s)) / (s * s * s); }
+    if (z < -1.0e-6) { double s = sqrt(-z); return (sinh(s) - s) / (s * s * s); }
+    return 1.0 / 6.0 - z / 120.0 + z * z / 5040.0;
+}
+
+static bool gnc_lambert_solve_3d(Vec3d r1, Vec3d r2, double dt, double mu, Vec3d h_ref,
+                                 Vec3d *v1_out, Vec3d *v2_out) {
+    double r1m = vec3d_len(r1), r2m = vec3d_len(r2);
+    if (r1m < 100.0 || r2m < 100.0 || dt <= 1.0 || mu <= 1.0) return false;
+    Vec3d c12 = vec3d_cross(r1, r2);
+    double cos_dnu = gnc_clampd(vec3d_dot(r1, r2) / (r1m * r2m), -1.0, 1.0);
+    double dnu = acos(cos_dnu);
+    if (vec3d_dot(c12, h_ref) < 0.0) dnu = 2.0 * SIM_PI - dnu;
+    /* Avoid 0/180-deg out-of-plane singularity where 3D transfer plane becomes ill-conditioned */
+    if (fabs(sin(dnu)) < 0.045 || (1.0 - cos_dnu) < 1.0e-9) return false;
+    double A = sin(dnu) * sqrt(r1m * r2m / (1.0 - cos_dnu));
+    if (fabs(A) < 1.0e-6) return false;
+
+    double lo = -36.0;
+    double hi = 4.0 * SIM_PI * SIM_PI - 1.0e-3;
+    for (int k = 0; k < 48; ++k) {
+        double C = gnc_stumpff_c(lo), S = gnc_stumpff_s(lo);
+        double y = r1m + r2m + A * (lo * S - 1.0) / sqrt(fmax(C, 1.0e-12));
+        if (y > 0.0) {
+            double chi = sqrt(y / C);
+            double t = (chi * chi * chi * S + A * sqrt(y)) / sqrt(mu);
+            if (t < dt) break;
+            lo *= 2.0;
+            if (lo < -1.0e5) return false;
+        } else {
+            lo += 0.6;
+            if (lo >= hi) return false;
+        }
+    }
+
+    double y_f = 0.0;
+    bool ok_conv = false;
+    for (int k = 0; k < 64; ++k) {
+        double mid = 0.5 * (lo + hi);
+        double C = gnc_stumpff_c(mid), S = gnc_stumpff_s(mid);
+        double y = r1m + r2m + A * (mid * S - 1.0) / sqrt(fmax(C, 1.0e-12));
+        if (y <= 0.0) { lo = mid; continue; }
+        double chi = sqrt(y / C);
+        double t = (chi * chi * chi * S + A * sqrt(y)) / sqrt(mu);
+        y_f = y;
+        ok_conv = true;
+        if (fabs(t - dt) < dt * 1.0e-7) break;
+        if (t < dt) lo = mid; else hi = mid;
+    }
+    if (!ok_conv || y_f <= 0.0) return false;
+
+    double g_val = A * sqrt(y_f / mu);
+    if (fabs(g_val) < 1.0e-9) return false;
+    double f_val = 1.0 - y_f / r1m;
+    double gdot  = 1.0 - y_f / r2m;
+    *v1_out = vec3d_scale(vec3d_sub(r2, vec3d_scale(r1, f_val)), 1.0 / g_val);
+    if (v2_out) {
+        *v2_out = vec3d_scale(vec3d_sub(vec3d_scale(r2, gdot), r1), 1.0 / g_val);
+    }
+    return isfinite(v1_out->x) && isfinite(v1_out->y) && isfinite(v1_out->z);
+}
+
+/* Evaluates a 3D child-body transfer candidate (dt_dep, tof) and returns |dV| (1e30 if invalid) */
+static double gnc_eval_child_3d(const SimVessel *v, const SimSolarSystem *sys,
+                                int32_t tb_idx, double dt_dep, double tof,
+                                Vec3d *out_r1, Vec3d *out_v1_ship, Vec3d *out_dv_w) {
+    const SimCelestialBody *b = &sys->bodies[v->soi_body];
+    Vec3d r1 = v->rel_pos_m, v1_s = v->rel_vel_mps;
+    if (dt_dep > 0.1 && sim_orbit_can_rails(&v->orbit)) {
+        sim_orbit_propagate_on_rails(&v->orbit, b->mu_m3s2, dt_dep, &r1, &v1_s);
+    }
+    double t_arr = sys->sim_time_s + dt_dep + tof;
+    Vec3d pb, vb, pt, vt;
+    sim_solar_body_state_at(sys, v->soi_body, t_arr, &pb, &vb);
+    sim_solar_body_state_at(sys, tb_idx,      t_arr, &pt, &vt);
+    Vec3d r2 = vec3d_sub(pt, pb);
+
+    Vec3d h_ref = v->orbit.valid ? v->orbit.h_hat : vec3d_make(0.0, 1.0, 0.0);
+    Vec3d v1_lam, v2_lam;
+    if (!gnc_lambert_solve_3d(r1, r2, tof, b->mu_m3s2, h_ref, &v1_lam, &v2_lam)) return 1.0e30;
+
+    /* Reject transfers that dive through the central body or atmosphere */
+    SimOrbitFull tr_orb;
+    sim_orbit_compute_full(r1, v1_lam, b->mu_m3s2, &tr_orb);
+    if (!tr_orb.valid || tr_orb.pe_m < b->radius_m + b->atmo_height_m * 0.55) return 1.0e30;
+
+    Vec3d dv_w = vec3d_sub(v1_lam, v1_s);
+    double dv_mag = vec3d_len(dv_w);
+    if (!isfinite(dv_mag) || dv_mag > 45000.0) return 1.0e30;
+
+    if (out_r1) *out_r1 = r1;
+    if (out_v1_ship) *out_v1_ship = v1_s;
+    if (out_dv_w) *out_dv_w = dv_w;
+    return dv_mag;
+}
+
+/* Computes exact 3D Lambert transfer (Prograde + Normal + Radial + optimal departure T-node) */
+static bool gnc_solve_3d_transfer(SimGncState *g, const SimWorld *w, bool high_precision) {
+    const SimWorldEntity *act = sim_world_active_const(w);
+    if (!act) return false;
+    const SimVessel *v = &act->vessel;
+    const SimCelestialBody *b = &w->solar.bodies[v->soi_body];
+    int32_t tb_idx = g->transfer_target_body;
+    if (tb_idx < 0 || tb_idx >= SIM_BODY_COUNT || tb_idx == v->soi_body) return false;
+    const SimCelestialBody *tb = &w->solar.bodies[tb_idx];
+
+    g->xfer_valid = false;
+    g->xfer_dv_pro_mps = g->xfer_dv_nrm_mps = g->xfer_dv_rad_mps = 0.0;
+    g->xfer_node_dt_s = 120.0;
+    g->xfer_miss_km = 0.0;
+
+    /* CASE 1: Direct 3D transfer to child body (Earth -> Moon, Mars -> Phobos, Sun -> any planet!) */
+    if (tb->parent_idx == v->soi_body) {
+        double r1_cur = fmax(vec3d_len(v->rel_pos_m), b->radius_m + 100000.0);
+        double r2_cur = vec3d_len(vec3d_sub(tb->pos_m, b->pos_m));
+        double r2_nom = (r2_cur > b->radius_m * 2.0) ? (0.5 * (tb->a_m + r2_cur)) : tb->a_m;
+        double a_hoh  = 0.5 * (r1_cur + r2_nom);
+        double t_hoh  = SIM_PI * sqrt((a_hoh * a_hoh * a_hoh) / b->mu_m3s2);
+        double n_tgt  = sqrt(b->mu_m3s2 / (r2_nom * r2_nom * r2_nom));
+        double req_rad = SIM_PI - n_tgt * t_hoh;
+        while (req_rad < -SIM_PI) req_rad += 2.0 * SIM_PI;
+        while (req_rad >  SIM_PI) req_rad -= 2.0 * SIM_PI;
+
+        Vec3d r_ship = vec3d_norm(v->rel_pos_m);
+        Vec3d r_tgt  = vec3d_norm(vec3d_sub(tb->pos_m, b->pos_m));
+        Vec3d h_nrm  = v->orbit.valid ? v->orbit.h_hat : vec3d_make(0.0, 1.0, 0.0);
+        double cur_rad = atan2(vec3d_dot(vec3d_cross(r_ship, r_tgt), h_nrm),
+                               vec3d_dot(r_ship, r_tgt));
+        g->xfer_phase_req_deg = req_rad / SIM_DEG2RAD;
+        g->xfer_phase_cur_deg = cur_rad / SIM_DEG2RAD;
+
+        bool in_parking = (v->state == SIM_FLIGHT_FLYING && v->orbit.valid &&
+                           !v->orbit.is_hyperbolic && v->soi_body != SIM_BODY_SUN &&
+                           v->orbit.ap_m < r2_nom * 0.45 &&
+                           v->orbit.period_s > 60.0 && v->orbit.period_s < 4.0 * SIM_DAY_S);
+
+        double best_dv = 1.0e30, best_dt = 90.0, best_tof = t_hoh;
+        Vec3d best_r1 = v->rel_pos_m, best_v1s = v->rel_vel_mps, best_dvw = vec3d_make(0, 0, 0);
+
+        if (in_parking) {
+            int n_dt  = high_precision ? 40 : 20;
+            int n_tof = high_precision ? 9  : 5;
+            double dt_min = 90.0;
+            double period = v->orbit.period_s;
+            for (int id = 0; id < n_dt; ++id) {
+                double dt_d = dt_min + period * ((double)id / (double)n_dt);
+                for (int it = 0; it < n_tof; ++it) {
+                    double frac = 0.56 + 0.52 * ((double)it / (double)(n_tof - 1));
+                    double tof  = t_hoh * frac;
+                    Vec3d r1, v1s, dvw;
+                    double dv = gnc_eval_child_3d(v, &w->solar, tb_idx, dt_d, tof, &r1, &v1s, &dvw);
+                    if (dv < best_dv) {
+                        best_dv = dv; best_dt = dt_d; best_tof = tof;
+                        best_r1 = r1; best_v1s = v1s; best_dvw = dvw;
+                    }
+                }
+            }
+            /* Local 2D coordinate refinement around best (dt_dep, tof) */
+            double step_dt  = (period / (double)n_dt) * 0.6;
+            double step_tof = t_hoh * 0.05;
+            int polish_iters = high_precision ? 8 : 4;
+            for (int p = 0; p < polish_iters; ++p) {
+                for (int sgn = -1; sgn <= 1; sgn += 2) {
+                    double td = fmax(45.0, best_dt + sgn * step_dt);
+                    Vec3d r1, v1s, dvw;
+                    double dv = gnc_eval_child_3d(v, &w->solar, tb_idx, td, best_tof, &r1, &v1s, &dvw);
+                    if (dv < best_dv) {
+                        best_dv = dv; best_dt = td; best_r1 = r1; best_v1s = v1s; best_dvw = dvw;
+                    }
+                }
+                for (int sgn = -1; sgn <= 1; sgn += 2) {
+                    double tt = fmax(t_hoh * 0.35, best_tof + sgn * step_tof);
+                    Vec3d r1, v1s, dvw;
+                    double dv = gnc_eval_child_3d(v, &w->solar, tb_idx, best_dt, tt, &r1, &v1s, &dvw);
+                    if (dv < best_dv) {
+                        best_dv = dv; best_tof = tt; best_r1 = r1; best_v1s = v1s; best_dvw = dvw;
+                    }
+                }
+                step_dt  *= 0.52;
+                step_tof *= 0.52;
+            }
+        } else if (v->state == SIM_FLIGHT_FLYING && v->orbit.valid) {
+            /* Mid-course 3D correction or heliocentric Sun-SOI transfer! */
+            double dt_d = 60.0;
+            double dist_now = vec3d_len(vec3d_sub(tb->pos_m, v->pos_m));
+            double v_rel_now = fmax(vec3d_len(vec3d_sub(v->vel_mps, tb->vel_mps)), 250.0);
+            double t_est = gnc_clampd(dist_now / v_rel_now, 1800.0, t_hoh * 1.4);
+            double t_lo = fmin(t_est * 0.25, t_hoh * 0.12);
+            double t_hi = fmax(t_est * 1.85, t_hoh * 1.35);
+            int n_tof = high_precision ? 36 : 18;
+            for (int it = 0; it < n_tof; ++it) {
+                double frac = (double)it / (double)(n_tof - 1);
+                double tof = t_lo * pow(t_hi / fmax(t_lo, 60.0), frac);
+                Vec3d r1, v1s, dvw;
+                double dv = gnc_eval_child_3d(v, &w->solar, tb_idx, dt_d, tof, &r1, &v1s, &dvw);
+                if (dv < best_dv) {
+                    best_dv = dv; best_dt = dt_d; best_tof = tof;
+                    best_r1 = r1; best_v1s = v1s; best_dvw = dvw;
+                }
+            }
+            double step_tof = best_tof * 0.12;
+            for (int p = 0; p < (high_precision ? 10 : 5); ++p) {
+                for (int sgn = -1; sgn <= 1; sgn += 2) {
+                    double tt = fmax(600.0, best_tof + sgn * step_tof);
+                    Vec3d r1, v1s, dvw;
+                    double dv = gnc_eval_child_3d(v, &w->solar, tb_idx, best_dt, tt, &r1, &v1s, &dvw);
+                    if (dv < best_dv) {
+                        best_dv = dv; best_tof = tt; best_r1 = r1; best_v1s = v1s; best_dvw = dvw;
+                    }
+                }
+                step_tof *= 0.55;
+            }
+        }
+
+        if (best_dv < 1.0e29) {
+            gnc_world_to_pnr(best_r1, best_v1s, best_dvw,
+                             &g->xfer_dv_pro_mps, &g->xfer_dv_nrm_mps, &g->xfer_dv_rad_mps);
+            g->xfer_dv_mps    = best_dv;
+            g->xfer_node_dt_s = best_dt;
+            g->xfer_time_s    = best_tof;
+            g->xfer_miss_km   = 0.0;
+            g->xfer_valid     = true;
+            return true;
+        }
+        /* Fallback when on launchpad before liftoff */
+        if (r2_nom > r1_cur * 1.1) {
+            double v_circ = sqrt(b->mu_m3s2 / r1_cur);
+            double v_tr   = sqrt(b->mu_m3s2 * (2.0 / r1_cur - 1.0 / a_hoh));
+            g->xfer_dv_pro_mps = v_tr - v_circ;
+            g->xfer_dv_mps     = g->xfer_dv_pro_mps;
+            g->xfer_time_s     = t_hoh;
+            g->xfer_node_dt_s  = 120.0;
+            g->xfer_valid      = true;
+            return true;
+        }
+        return false;
+    }
+
+    /* CASE 2: 3D Interplanetary transfer from parking orbit (e.g., Earth LEO -> Mars/Venus/Jupiter) */
+    if (tb->parent_idx == b->parent_idx && b->parent_idx >= 0) {
+        const SimCelestialBody *par = &w->solar.bodies[b->parent_idx];
+        double r1 = b->a_m, r2 = tb->a_m;
+        double a_tr = 0.5 * (r1 + r2);
+        double t_hoh = SIM_PI * sqrt((a_tr * a_tr * a_tr) / par->mu_m3s2);
+        double n_tgt = sqrt(par->mu_m3s2 / (r2 * r2 * r2));
+        double req_rad = SIM_PI - n_tgt * t_hoh;
+        while (req_rad < -SIM_PI) req_rad += 2.0 * SIM_PI;
+        while (req_rad >  SIM_PI) req_rad -= 2.0 * SIM_PI;
+
+        Vec3d r_b1 = vec3d_norm(vec3d_sub(b->pos_m,  par->pos_m));
+        Vec3d r_b2 = vec3d_norm(vec3d_sub(tb->pos_m, par->pos_m));
+        double cur_rad = atan2(vec3d_dot(vec3d_cross(r_b1, r_b2), vec3d_make(0.0, 1.0, 0.0)),
+                               vec3d_dot(r_b1, r_b2));
+        g->xfer_phase_req_deg = req_rad / SIM_DEG2RAD;
+        g->xfer_phase_cur_deg = cur_rad / SIM_DEG2RAD;
+
+        /* Step 2A: Solve 3D heliocentric Lambert for exact 3D departure v_inf_3d */
+        double t_dep_h = w->solar.sim_time_s + 1800.0;
+        Vec3d p_par0, v_par0, p_b0, v_b0;
+        sim_solar_body_state_at(&w->solar, b->parent_idx, t_dep_h, &p_par0, &v_par0);
+        sim_solar_body_state_at(&w->solar, v->soi_body,   t_dep_h, &p_b0,   &v_b0);
+        Vec3d r1_h = vec3d_sub(p_b0, p_par0);
+        Vec3d vb_h = vec3d_sub(v_b0, v_par0);
+        Vec3d h_ecl = vec3d_norm(vec3d_cross(r1_h, vb_h));
+
+        double best_vinf = 1.0e30, best_tof = t_hoh;
+        Vec3d best_vinf_vec = vec3d_make(0, 0, 0);
+        int n_tof = high_precision ? 24 : 12;
+        for (int it = 0; it < n_tof; ++it) {
+            double frac = 0.55 + 0.85 * ((double)it / (double)(n_tof - 1));
+            double tof = t_hoh * frac;
+            Vec3d p_par1, v_par1, p_tb1, v_tb1, v1_h, v2_h;
+            sim_solar_body_state_at(&w->solar, b->parent_idx, t_dep_h + tof, &p_par1, &v_par1);
+            sim_solar_body_state_at(&w->solar, tb_idx,        t_dep_h + tof, &p_tb1,  &v_tb1);
+            Vec3d r2_h = vec3d_sub(p_tb1, p_par1);
+            if (gnc_lambert_solve_3d(r1_h, r2_h, tof, par->mu_m3s2, h_ecl, &v1_h, &v2_h)) {
+                Vec3d vinf_v = vec3d_sub(v1_h, vb_h);
+                double vm = vec3d_len(vinf_v);
+                if (vm < best_vinf) {
+                    best_vinf = vm; best_tof = tof; best_vinf_vec = vinf_v;
+                }
+            }
+        }
+        if (best_vinf >= 1.0e29) return false;
+
+        /* Step 2B: Find exact 3D hyperbolic ejection point & 3-axis burn in parking orbit */
+        double r_park = fmax(vec3d_len(v->rel_pos_m), b->radius_m + 150000.0);
+        double v_park = sqrt(b->mu_m3s2 / r_park);
+        double v_ej   = sqrt(best_vinf * best_vinf + 2.0 * b->mu_m3s2 / r_park);
+        g->xfer_time_s = best_tof;
+
+        if (v->state == SIM_FLIGHT_FLYING && v->orbit.valid && !v->orbit.is_hyperbolic &&
+            v->orbit.period_s > 60.0) {
+            Vec3d vinf_hat = vec3d_scale(best_vinf_vec, 1.0 / fmax(best_vinf, 1.0));
+            Vec3d h_orb = v->orbit.h_hat;
+            double v_oop = vec3d_dot(best_vinf_vec, h_orb);
+            double best_align = -2.0;
+            double best_dt = 90.0;
+            Vec3d best_rp = v->rel_pos_m, best_vp = v->rel_vel_mps;
+            int n_dt = high_precision ? 72 : 36;
+            for (int id = 0; id < n_dt; ++id) {
+                double dt_d = 90.0 + v->orbit.period_s * ((double)id / (double)n_dt);
+                Vec3d rp, vp;
+                sim_orbit_propagate_on_rails(&v->orbit, b->mu_m3s2, dt_d, &rp, &vp);
+                double rm = vec3d_len(rp);
+                double e_esc = 1.0 + rm * best_vinf * best_vinf / b->mu_m3s2;
+                Vec3d rh = vec3d_scale(rp, 1.0 / rm);
+                Vec3d vh = vec3d_norm(vp);
+                Vec3d asym = vec3d_norm(vec3d_add(vec3d_scale(rh, -1.0 / e_esc),
+                                                  vec3d_scale(vh, sqrt(fmax(e_esc * e_esc - 1.0, 0.0)) / e_esc)));
+                double al = vec3d_dot(asym, vinf_hat);
+                if (al > best_align) {
+                    best_align = al; best_dt = dt_d; best_rp = rp; best_vp = vp;
+                }
+            }
+            double rm = vec3d_len(best_rp);
+            double v_esc_loc = sqrt(best_vinf * best_vinf + 2.0 * b->mu_m3s2 / rm);
+            double v_inp = sqrt(fmax(v_esc_loc * v_esc_loc - v_oop * v_oop, 1.0));
+            Vec3d v_tgt = vec3d_add(vec3d_scale(vec3d_norm(best_vp), v_inp),
+                                    vec3d_scale(h_orb, v_oop));
+            Vec3d dv_w = vec3d_sub(v_tgt, best_vp);
+            gnc_world_to_pnr(best_rp, best_vp, dv_w,
+                             &g->xfer_dv_pro_mps, &g->xfer_dv_nrm_mps, &g->xfer_dv_rad_mps);
+            g->xfer_dv_mps    = vec3d_len(dv_w);
+            g->xfer_node_dt_s = best_dt;
+            g->xfer_valid     = true;
+            return true;
+        }
+
+        /* Pad fallback */
+        g->xfer_dv_pro_mps = v_ej - v_park;
+        g->xfer_dv_mps     = g->xfer_dv_pro_mps;
+        g->xfer_node_dt_s  = 120.0;
+        g->xfer_valid      = true;
+        return true;
+    }
+
+    return false;
+}
+
+bool sim_gnc_plan_3d_transfer(SimGncState *g, const SimWorld *w) {
+    if (!g || !w) return false;
+    if (!gnc_solve_3d_transfer(g, w, true)) return false;
+
+    g->node_active     = true;
+    g->node_burning    = false;
+    g->node_dv_pro_mps = g->xfer_dv_pro_mps;
+    g->node_dv_nrm_mps = g->xfer_dv_nrm_mps;
+    g->node_dv_rad_mps = g->xfer_dv_rad_mps;
+    g->node_ut_s       = w->solar.sim_time_s + fmax(g->xfer_node_dt_s, 30.0);
+    g->active_tab      = SIM_GNC_TAB_MANEUVER;
+
+    g->xfer_cache_ut_s   = w->solar.sim_time_s;
+    g->xfer_cache_target = g->transfer_target_body;
+    const SimWorldEntity *act = sim_world_active_const(w);
+    g->xfer_cache_soi    = act ? act->vessel.soi_body : -1;
+    g->xfer_cache_valid  = true;
+
+    sim_gnc_recompute_solutions(g, w);
+    return true;
 }
 
 /* ============================================================================
@@ -230,20 +619,41 @@ bool sim_gnc_is_typing(const SimGncState *g) {
 
 double sim_gnc_calc_burn_time_s(const SimVessel *v, double dv_mps) {
     if (!v || dv_mps <= 1.0e-4) return 0.0;
-    int32_t s = v->current_stage;
-    if (s < 0 || s >= v->bp.stage_count) return 0.0;
+    int32_t s0 = v->current_stage;
+    if (s0 < 0 || s0 >= v->bp.stage_count) return 0.0;
 
-    double p_f = gnc_clampd(v->atmo_pressure_atm, 0.0, 1.0);
-    double thrust = v->bp.stage_thrust_vac_n[s] * (1.0 - p_f) + v->bp.stage_thrust_sl_n[s] * p_f;
-    double isp    = v->bp.stage_isp_vac_s[s]    * (1.0 - p_f) + v->bp.stage_isp_sl_s[s]    * p_f;
-    if (thrust < 10.0 || isp < 10.0) return 0.0;
+    double dv_rem = dv_mps;
+    double total_t = 0.0;
 
-    double ve = isp * SIM_G0_MPS2;
-    double m0 = sim_vessel_total_mass(v);
-    double mdot = thrust / ve;
-    /* Exact Tsiolkovsky propellant consumed: dm = m0 * (1 - exp(-dv / ve)) */
-    double dm = m0 * (1.0 - exp(-dv_mps / ve));
-    return dm / mdot;
+    /* Exact multi-stage Tsiolkovsky burn-time integration across remaining active stages */
+    for (int32_t s = s0; s < v->bp.stage_count && dv_rem > 1.0e-4; ++s) {
+        double p_f = (s == s0) ? gnc_clampd(v->atmo_pressure_atm, 0.0, 1.0) : 0.0;
+        double thrust = v->bp.stage_thrust_vac_n[s] * (1.0 - p_f) + v->bp.stage_thrust_sl_n[s] * p_f;
+        double isp    = v->bp.stage_isp_vac_s[s]    * (1.0 - p_f) + v->bp.stage_isp_sl_s[s]    * p_f;
+        double fuel   = v->stage_fuel_kg[s];
+        if (thrust < 10.0 || isp < 10.0 || fuel <= 1.0e-3) continue;
+
+        double m_wet = 0.0;
+        for (int32_t k = s; k < v->bp.stage_count; ++k) {
+            m_wet += v->bp.stage_dry_mass_kg[k] + v->stage_fuel_kg[k];
+        }
+        double m_dry = m_wet - fuel;
+        if (m_dry <= 1.0) continue;
+
+        double ve = isp * SIM_G0_MPS2;
+        double mdot = thrust / ve;
+        double dv_stage = ve * log(m_wet / m_dry);
+
+        if (dv_rem >= dv_stage) {
+            total_t += fuel / mdot;
+            dv_rem -= dv_stage;
+        } else {
+            double dm = m_wet * (1.0 - exp(-dv_rem / ve));
+            total_t += dm / mdot;
+            dv_rem = 0.0;
+        }
+    }
+    return total_t;
 }
 
 void sim_gnc_set_node_from_click(SimGncState *g, const SimWorld *w, double dt_s) {
@@ -336,7 +746,7 @@ void sim_gnc_recompute_solutions(SimGncState *g, const SimWorld *w) {
         double dt = fmax(g->node_ut_s - w->solar.sim_time_s, 0.0);
         Vec3d r_node = v->rel_pos_m;
         Vec3d v_node = v->rel_vel_mps;
-        if (dt > 0.1 && !v->orbit.is_hyperbolic) {
+        if (dt > 0.1 && sim_orbit_can_rails(&v->orbit)) {
             sim_orbit_propagate_on_rails(&v->orbit, b->mu_m3s2, dt, &r_node, &v_node);
         }
         Vec3d dv_w = gnc_pnr_to_world(r_node, v_node,
@@ -344,69 +754,18 @@ void sim_gnc_recompute_solutions(SimGncState *g, const SimWorld *w) {
         sim_orbit_compute_full(r_node, vec3d_add(v_node, dv_w), b->mu_m3s2, &g->preview_orbit);
     }
 
-    /* 2. Hohmann Transfer Calculator to target body (moon or sibling planet) */
-    g->xfer_valid = false;
+    /* 2. Full 3D Lambert Transfer Calculator (cached for 60 FPS on Pi 5 & Android) */
     int32_t tb_idx = g->transfer_target_body;
-    if (tb_idx >= 0 && tb_idx < SIM_BODY_COUNT && tb_idx != v->soi_body) {
-        const SimCelestialBody *tb = &w->solar.bodies[tb_idx];
-        if (tb->parent_idx == v->soi_body) {
-            /* Direct satellite transfer (e.g., Earth LEO -> Moon) using actual elliptic radius */
-            double r1 = fmax(vec3d_len(v->rel_pos_m), b->radius_m + 100000.0);
-            double r2_cur = vec3d_len(vec3d_sub(tb->pos_m, b->pos_m));
-            double r2 = (r2_cur > b->radius_m * 2.0) ? (0.5 * (tb->a_m + r2_cur)) : tb->a_m;
-            if (r2 > r1 * 1.1) {
-                double a_tr = 0.5 * (r1 + r2);
-                double v_circ = sqrt(b->mu_m3s2 / r1);
-                double v_tr   = sqrt(b->mu_m3s2 * (2.0 / r1 - 1.0 / a_tr));
-                double t_tof  = SIM_PI * sqrt((a_tr * a_tr * a_tr) / b->mu_m3s2);
-                double n_tgt  = sqrt(b->mu_m3s2 / (r2 * r2 * r2));
-                double req_rad = SIM_PI - n_tgt * t_tof;
-                while (req_rad < -SIM_PI) req_rad += 2.0 * SIM_PI;
-                while (req_rad >  SIM_PI) req_rad -= 2.0 * SIM_PI;
-
-                Vec3d r_ship = vec3d_norm(v->rel_pos_m);
-                Vec3d r_tgt  = vec3d_norm(vec3d_sub(tb->pos_m, b->pos_m));
-                Vec3d h_nrm  = v->orbit.valid ? v->orbit.h_hat : vec3d_make(0.0, 1.0, 0.0);
-                double cur_rad = atan2(vec3d_dot(vec3d_cross(r_ship, r_tgt), h_nrm),
-                                       vec3d_dot(r_ship, r_tgt));
-
-                g->xfer_dv_mps        = v_tr - v_circ;
-                g->xfer_time_s        = t_tof;
-                g->xfer_phase_req_deg = req_rad / SIM_DEG2RAD;
-                g->xfer_phase_cur_deg = cur_rad / SIM_DEG2RAD;
-                g->xfer_valid         = true;
-            }
-        } else if (tb->parent_idx == b->parent_idx && b->parent_idx >= 0) {
-            /* Interplanetary Hohmann transfer (e.g., Earth -> Mars around Sun) */
-            const SimCelestialBody *par = &w->solar.bodies[b->parent_idx];
-            double r1 = b->a_m;
-            double r2 = tb->a_m;
-            double a_tr = 0.5 * (r1 + r2);
-            double v_orb1 = sqrt(par->mu_m3s2 / r1);
-            double v_tr1  = sqrt(par->mu_m3s2 * (2.0 / r1 - 1.0 / a_tr));
-            double v_inf  = fabs(v_tr1 - v_orb1);
-            /* Hyperbolic excess injection from current parking orbit (Oberth effect) */
-            double r_park = fmax(vec3d_len(v->rel_pos_m), b->radius_m + 150000.0);
-            double v_park = sqrt(b->mu_m3s2 / r_park);
-            double v_ej   = sqrt(v_inf * v_inf + 2.0 * b->mu_m3s2 / r_park);
-
-            double t_tof  = SIM_PI * sqrt((a_tr * a_tr * a_tr) / par->mu_m3s2);
-            double n_tgt  = sqrt(par->mu_m3s2 / (r2 * r2 * r2));
-            double req_rad = SIM_PI - n_tgt * t_tof;
-            while (req_rad < -SIM_PI) req_rad += 2.0 * SIM_PI;
-            while (req_rad >  SIM_PI) req_rad -= 2.0 * SIM_PI;
-
-            Vec3d r_b1 = vec3d_norm(vec3d_sub(b->pos_m,  par->pos_m));
-            Vec3d r_b2 = vec3d_norm(vec3d_sub(tb->pos_m, par->pos_m));
-            double cur_rad = atan2(vec3d_dot(vec3d_cross(r_b1, r_b2), vec3d_make(0.0, 1.0, 0.0)),
-                                   vec3d_dot(r_b1, r_b2));
-
-            g->xfer_dv_mps        = v_ej - v_park;
-            g->xfer_time_s        = t_tof;
-            g->xfer_phase_req_deg = req_rad / SIM_DEG2RAD;
-            g->xfer_phase_cur_deg = cur_rad / SIM_DEG2RAD;
-            g->xfer_valid         = true;
-        }
+    bool need_xfer = (!g->xfer_cache_valid ||
+                      g->xfer_cache_soi != v->soi_body ||
+                      g->xfer_cache_target != tb_idx ||
+                      fabs(w->solar.sim_time_s - g->xfer_cache_ut_s) > 1.0);
+    if (need_xfer && (g->active_tab == SIM_GNC_TAB_TRANSFER || !g->xfer_cache_valid)) {
+        gnc_solve_3d_transfer(g, w, false);
+        g->xfer_cache_ut_s   = w->solar.sim_time_s;
+        g->xfer_cache_soi    = v->soi_body;
+        g->xfer_cache_target = tb_idx;
+        g->xfer_cache_valid  = true;
     }
 }
 
@@ -562,7 +921,7 @@ static void gnc_step_maneuver(SimGncState *g, SimWorld *w, SimWorldEntity *ent,
     if (!g->node_burning) {
         /* Compute burn direction at the node and slew ahead of time */
         Vec3d r_n = v->rel_pos_m, v_n = v->rel_vel_mps;
-        if (t_rem > 0.2 && v->orbit.valid && !v->orbit.is_hyperbolic) {
+        if (t_rem > 0.2 && sim_orbit_can_rails(&v->orbit)) {
             sim_orbit_propagate_on_rails(&v->orbit, b->mu_m3s2, t_rem, &r_n, &v_n);
         }
         Vec3d dv_w = gnc_pnr_to_world(r_n, v_n, g->node_dv_pro_mps, g->node_dv_nrm_mps, g->node_dv_rad_mps);
@@ -1175,16 +1534,9 @@ bool sim_gnc_handle_click(SimGncState *g, SimWorld *w, float mx, float my,
                 return true;
             }
         }
-        /* [ PLAN HOHMANN NODE ] button */
-        if (my >= cy + 80.0f && my <= cy + 104.0f && g->xfer_valid) {
-            g->node_active = true;
-            g->node_burning = false;
-            g->node_dv_pro_mps = g->xfer_dv_mps;
-            g->node_dv_nrm_mps = 0.0;
-            g->node_dv_rad_mps = 0.0;
-            g->node_ut_s = w->solar.sim_time_s + 120.0;
-            g->active_tab = SIM_GNC_TAB_MANEUVER;
-            sim_gnc_recompute_solutions(g, w);
+        /* [ PLAN 3D TRANSFER ] button: populates all 3 axes (Pro + Nrm + Rad) & exact T-node! */
+        if (my >= cy + 80.0f && my <= cy + 106.0f && g->xfer_valid) {
+            sim_gnc_plan_3d_transfer(g, w);
             return true;
         }
         /* [ ENGAGE DOCK/RDV ] / [ ABORT ] */
@@ -1407,11 +1759,18 @@ void sim_gnc_append_hud(const SimGncState *g, const SimWorld *w,
                  SIM_TR("M/S", "М/С"), SIM_TR("BURN", "ИМП"), g->node_burn_time_s);
         sim_hud_gpu_text(batch, px + 10.0f, cy + 126.0f, 11.5f, 0.98f, 0.84f, 0.36f, 1.0f, buf);
 
-        if (g->preview_orbit.valid && !g->preview_orbit.is_hyperbolic) {
+        if (g->preview_orbit.valid) {
             double rad = w->solar.bodies[g->preview_soi_body].radius_m;
-            snprintf(buf, sizeof(buf), "%s:%.0f %s  %s:%.0f %s",
-                     SIM_TR("NEW AP", "НОВ АП"), (g->preview_orbit.ap_m - rad) * 1.0e-3, SIM_TR("KM", "КМ"),
-                     SIM_TR("PE", "ПЕ"),         (g->preview_orbit.pe_m - rad) * 1.0e-3, SIM_TR("KM", "КМ"));
+            if (!g->preview_orbit.is_hyperbolic) {
+                snprintf(buf, sizeof(buf), "%s:%.0f %s  %s:%.0f %s",
+                         SIM_TR("NEW AP", "НОВ АП"), (g->preview_orbit.ap_m - rad) * 1.0e-3, SIM_TR("KM", "КМ"),
+                         SIM_TR("PE", "ПЕ"),         (g->preview_orbit.pe_m - rad) * 1.0e-3, SIM_TR("KM", "КМ"));
+            } else {
+                snprintf(buf, sizeof(buf), "%s  %s:%.0f %s (e=%.2f)",
+                         SIM_TR("ESC", "ОТЛЕТ"),
+                         SIM_TR("PE", "ПЕ"), (g->preview_orbit.pe_m - rad) * 1.0e-3, SIM_TR("KM", "КМ"),
+                         g->preview_orbit.ecc);
+            }
             sim_hud_gpu_text(batch, px + 10.0f, cy + 144.0f, 11.0f, 0.62f, 0.92f, 1.00f, 1.0f, buf);
         }
 
@@ -1433,15 +1792,21 @@ void sim_gnc_append_hud(const SimGncState *g, const SimWorld *w,
         sim_hud_gpu_text(batch, px + pw - 36.0f, cy + 4.0f, 12.0f, 0.94f, 0.98f, 1.00f, 1.0f, ">");
 
         if (g->xfer_valid) {
-            snprintf(buf, sizeof(buf), "%s: %.0f %s", SIM_TR("HOHMANN DV", "ГОМАН ΔV"), g->xfer_dv_mps, SIM_TR("M/S", "М/С"));
-            sim_hud_gpu_text(batch, px + 10.0f, cy + 28.0f, 11.5f, 0.56f, 0.94f, 1.00f, 1.0f, buf);
+            snprintf(buf, sizeof(buf), "3D ΔV:%.0f %s | T+%.0f%s",
+                     g->xfer_dv_mps, SIM_TR("M/S", "М/С"), g->xfer_node_dt_s, SIM_TR("S", "С"));
+            sim_hud_gpu_text(batch, px + 10.0f, cy + 24.0f, 11.2f, 0.56f, 0.94f, 1.00f, 1.0f, buf);
+            snprintf(buf, sizeof(buf), "%s:%+.0f %s:%+.0f %s:%+.0f",
+                     SIM_TR("P", "П"), g->xfer_dv_pro_mps,
+                     SIM_TR("N", "Н"), g->xfer_dv_nrm_mps,
+                     SIM_TR("R", "Р"), g->xfer_dv_rad_mps);
+            sim_hud_gpu_text(batch, px + 10.0f, cy + 42.0f, 10.8f, 0.98f, 0.86f, 0.42f, 1.0f, buf);
             snprintf(buf, sizeof(buf), "%s:%.1f %s  %s:%.0f/%.0f",
                      SIM_TR("TOF", "ПОЛЕТ"), g->xfer_time_s / 3600.0, SIM_TR("HR", "Ч"),
                      SIM_TR("PHASE", "ФАЗА"), g->xfer_phase_cur_deg, g->xfer_phase_req_deg);
-            sim_hud_gpu_text(batch, px + 10.0f, cy + 48.0f, 11.0f, 0.84f, 0.92f, 0.98f, 1.0f, buf);
-            sim_hud_gpu_rect(batch, px + 8.0f, cy + 80.0f, pw - 16.0f, 22.0f, 0.18f, 0.38f, 0.56f, 0.95f);
-            sim_hud_gpu_text(batch, px + 44.0f, cy + 85.0f, 11.5f, 0.96f, 0.98f, 1.00f, 1.0f,
-                             SIM_TR("PLAN HOHMANN NODE", "ПОСТРОИТЬ УЗЕЛ ГОМАНА"));
+            sim_hud_gpu_text(batch, px + 10.0f, cy + 60.0f, 10.8f, 0.84f, 0.92f, 0.98f, 1.0f, buf);
+            sim_hud_gpu_rect(batch, px + 8.0f, cy + 82.0f, pw - 16.0f, 22.0f, 0.18f, 0.42f, 0.62f, 0.95f);
+            sim_hud_gpu_text(batch, px + 54.0f, cy + 87.0f, 11.5f, 0.96f, 0.98f, 1.00f, 1.0f,
+                             SIM_TR("PLAN 3D TRANSFER", "ПОСТРОИТЬ 3D УЗЕЛ"));
         } else {
             sim_hud_gpu_text(batch, px + 10.0f, cy + 32.0f, 11.5f, 0.72f, 0.76f, 0.84f, 1.0f,
                              SIM_TR("SELECT SIBLING OR MOON", "ВЫБЕРИТЕ ЛУНУ ИЛИ ПЛАНЕТУ"));

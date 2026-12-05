@@ -526,12 +526,67 @@ static inline void sim_orbit_compute_full(Vec3d r_vec, Vec3d v_vec, double mu, S
         out->period_s = 0.0;
         double abs_a = fabs(out->a_m);
         out->n_rads = (abs_a > 1.0 && abs_a < 1.0e20) ? sqrt(mu / (abs_a * abs_a * abs_a)) : 0.0;
+        if (ecc > 1.0001) {
+            double th = sqrt((ecc - 1.0) / (ecc + 1.0)) * tan(out->nu_rad * 0.5);
+            if (th >  0.999999999999) th =  0.999999999999;
+            if (th < -0.999999999999) th = -0.999999999999;
+            double H = 2.0 * atanh(th);
+            out->M_rad = ecc * sinh(H) - H;
+        }
     }
     out->valid = true;
 }
 
+/* Newton-Raphson hyperbolic Kepler solver: e*sinh(H) - H = Mh */
+static inline double sim_solve_kepler_h(double Mh, double ecc) {
+    if (fabs(Mh) < 1.0e-14) return 0.0;
+    double sgn = (Mh < 0.0) ? -1.0 : 1.0;
+    double M = fabs(Mh);
+    double H = (M < 0.5 && ecc < 1.25) ? cbrt(6.0 * M / ecc) : asinh(M / ecc);
+    for (int i = 0; i < 24; ++i) {
+        double sH = sinh(H);
+        double cH = cosh(H);
+        double f  = ecc * sH - H - M;
+        double fp = ecc * cH - 1.0;
+        if (fabs(fp) < 1.0e-12) break;
+        double dH = f / fp;
+        if (dH >  2.0) dH =  2.0;
+        if (dH < -2.0) dH = -2.0;
+        H -= dH;
+        if (fabs(dH) < 1.0e-13 * (1.0 + fabs(H))) break;
+    }
+    return sgn * H;
+}
+
+static inline bool sim_orbit_can_rails(const SimOrbitFull *orb) {
+    if (!orb || !orb->valid || orb->n_rads < 1.0e-14) return false;
+    if (orb->is_hyperbolic) return (orb->ecc > 1.0002 && fabs(orb->a_m) < 1.0e19);
+    return (orb->ecc < 0.9998 && orb->a_m > 1.0);
+}
+
 static inline void sim_orbit_propagate_on_rails(const SimOrbitFull *orb, double mu, double dt_s,
                                                 Vec3d *out_r, Vec3d *out_v) {
+    if (orb->is_hyperbolic) {
+        double abs_a = fabs(orb->a_m);
+        double Mh = orb->M_rad + orb->n_rads * dt_s;
+        double H = sim_solve_kepler_h(Mh, orb->ecc);
+        double coshH = cosh(H);
+        double sinhH = sinh(H);
+        double sq = sqrt(fmax(orb->ecc * orb->ecc - 1.0, 1.0e-12));
+
+        double xp = abs_a * (orb->ecc - coshH);
+        double yp = abs_a * sq * sinhH;
+        double r  = abs_a * (orb->ecc * coshH - 1.0);
+        if (r < 1.0) r = 1.0;
+        double vfac = sqrt(mu * abs_a) / r;
+        double vxp = -vfac * sinhH;
+        double vyp =  vfac * sq * coshH;
+
+        *out_r = vec3d_add(vec3d_scale(orb->p_hat, xp), vec3d_scale(orb->q_hat, yp));
+        *out_v = vec3d_add(vec3d_scale(orb->p_hat, vxp), vec3d_scale(orb->q_hat, vyp));
+        return;
+    }
+
     double M = sim_wrap_2pi(orb->M_rad + orb->n_rads * dt_s);
     double E = sim_solve_kepler_e(M, orb->ecc);
     double cosE = cos(E);
@@ -1006,7 +1061,7 @@ static inline void sim_vessel_check_soi(SimVessel *v, const SimSolarSystem *sys)
     for (int i = 0; i < SIM_BODY_COUNT; ++i) {
         if (sys->bodies[i].parent_idx != v->soi_body) continue;
         Vec3d d = vec3d_sub(v->pos_m, sys->bodies[i].pos_m);
-        if (vec3d_len(d) < sys->bodies[i].soi_radius_m * 0.98) {
+        if (vec3d_len(d) < sys->bodies[i].soi_radius_m * 0.99) {
             v->soi_body = i;
             v->rel_pos_m = d;
             v->rel_vel_mps = vec3d_sub(v->vel_mps, sys->bodies[i].vel_mps);
@@ -1018,7 +1073,7 @@ static inline void sim_vessel_check_soi(SimVessel *v, const SimSolarSystem *sys)
     }
 
     /* 2. Check escape to parent SOI */
-    if (cur->parent_idx >= 0 && dist_cur > cur->soi_radius_m * 1.02) {
+    if (cur->parent_idx >= 0 && dist_cur > cur->soi_radius_m * 1.01) {
         int32_t parent = cur->parent_idx;
         v->soi_body = parent;
         v->rel_pos_m = vec3d_sub(v->pos_m, sys->bodies[parent].pos_m);
@@ -1243,21 +1298,143 @@ static inline void sim_vessel_step(SimVessel *v, SimSolarSystem *sys, double dt_
         v->att = quatd_norm(quatd_mul(v->att, quatd_mul(q_yaw, quatd_mul(q_pitch, q_roll))));
     }
 
-    /* 3. On-Rails Keplerian Propagation when in vacuum, engines off, warp >= 10x */
-    if (!in_atmo && !thrusting && warp >= 10.0 && v->orbit.valid && !v->orbit.is_hyperbolic) {
+    /* 3. Analytical On-Rails Keplerian Propagation (Elliptic & Hyperbolic!) with Substepped SOI Bisection */
+    double dt_rk4 = dt_sim;
+    double t_end = sys->sim_time_s;
+    double t_seg = t_end - dt_sim;
+
+    if (!in_atmo && !thrusting && warp >= 10.0 && sim_orbit_can_rails(&v->orbit)) {
         v->on_rails = true;
-        sim_orbit_propagate_on_rails(&v->orbit, b->mu_m3s2, dt_sim, &v->rel_pos_m, &v->rel_vel_mps);
-        sim_vessel_refresh_telemetry(v, sys);
-        sim_vessel_check_soi(v, sys);
-        return;
+        bool fell_back_to_rk4 = false;
+
+        for (int soi_pass = 0; soi_pass < 4 && (t_end - t_seg) > 1.0e-6; ++soi_pass) {
+            const SimCelestialBody *cb = &sys->bodies[v->soi_body];
+            double dt_rem = t_end - t_seg;
+            if (!sim_orbit_can_rails(&v->orbit)) {
+                dt_rk4 = dt_rem;
+                fell_back_to_rk4 = true;
+                break;
+            }
+
+            /* Substep resolution catches even fast Moon/planet SOI encounters at 10,000,000x warp */
+            int n_sub = (dt_rem <= 60.0) ? 1 : (int)ceil(dt_rem / 3600.0);
+            if (n_sub < 8 && dt_rem > 60.0) n_sub = 8;
+            if (n_sub > 64) n_sub = 64;
+
+            double r_safe_low = cb->radius_m + cb->atmo_height_m + 5000.0;
+            bool switched_soi = false;
+            Vec3d last_r = v->rel_pos_m;
+            Vec3d last_v = v->rel_vel_mps;
+
+            for (int k = 1; k <= n_sub; ++k) {
+                double t_prev = t_seg + dt_rem * ((double)(k - 1) / (double)n_sub);
+                double t_k    = t_seg + dt_rem * ((double)k / (double)n_sub);
+                Vec3d r_k, v_k;
+                sim_orbit_propagate_on_rails(&v->orbit, cb->mu_m3s2, t_k - t_seg, &r_k, &v_k);
+
+                /* Drop smoothly to RK4 before hitting atmosphere or surface */
+                if (vec3d_len(r_k) < r_safe_low) {
+                    if (k > 1) {
+                        v->rel_pos_m = last_r;
+                        v->rel_vel_mps = last_v;
+                        t_seg = t_prev;
+                    }
+                    dt_rk4 = t_end - t_seg;
+                    fell_back_to_rk4 = true;
+                    break;
+                }
+
+                /* Check child SOI capture and parent SOI escape at synchronized time t_k */
+                int32_t cross_soi = -1;
+                bool cross_is_child = false;
+                Vec3d cb_pos_k, cb_vel_k;
+                sim_solar_body_state_at(sys, v->soi_body, t_k, &cb_pos_k, &cb_vel_k);
+                Vec3d wpos_k = vec3d_add(cb_pos_k, r_k);
+
+                for (int i = 0; i < SIM_BODY_COUNT; ++i) {
+                    if (sys->bodies[i].parent_idx != v->soi_body) continue;
+                    Vec3d cp, cv;
+                    sim_solar_body_state_at(sys, i, t_k, &cp, &cv);
+                    if (vec3d_len(vec3d_sub(wpos_k, cp)) < sys->bodies[i].soi_radius_m * 0.99) {
+                        cross_soi = i;
+                        cross_is_child = true;
+                        break;
+                    }
+                }
+                if (cross_soi < 0 && cb->parent_idx >= 0 && vec3d_len(r_k) > cb->soi_radius_m * 1.01) {
+                    cross_soi = cb->parent_idx;
+                    cross_is_child = false;
+                }
+
+                if (cross_soi >= 0) {
+                    /* 12-iteration bisection on [t_prev, t_k] for exact SOI boundary crossing */
+                    double lo = t_prev, hi = t_k;
+                    for (int bi = 0; bi < 12; ++bi) {
+                        double mid = 0.5 * (lo + hi);
+                        Vec3d rm, vm;
+                        sim_orbit_propagate_on_rails(&v->orbit, cb->mu_m3s2, mid - t_seg, &rm, &vm);
+                        bool crossed = false;
+                        if (cross_is_child) {
+                            Vec3d p_cur, v_cur, p_ch, v_ch;
+                            sim_solar_body_state_at(sys, v->soi_body, mid, &p_cur, &v_cur);
+                            sim_solar_body_state_at(sys, cross_soi, mid, &p_ch, &v_ch);
+                            crossed = (vec3d_len(vec3d_sub(vec3d_add(p_cur, rm), p_ch)) <
+                                       sys->bodies[cross_soi].soi_radius_m * 0.99);
+                        } else {
+                            crossed = (vec3d_len(rm) > cb->soi_radius_m * 1.01);
+                        }
+                        if (crossed) hi = mid; else lo = mid;
+                    }
+
+                    double t_cross = hi;
+                    Vec3d r_c, v_c;
+                    sim_orbit_propagate_on_rails(&v->orbit, cb->mu_m3s2, t_cross - t_seg, &r_c, &v_c);
+                    Vec3d p_old, v_old, p_new, v_new;
+                    sim_solar_body_state_at(sys, v->soi_body, t_cross, &p_old, &v_old);
+                    sim_solar_body_state_at(sys, cross_soi,   t_cross, &p_new, &v_new);
+
+                    v->soi_body    = cross_soi;
+                    v->rel_pos_m   = vec3d_sub(vec3d_add(p_old, r_c), p_new);
+                    v->rel_vel_mps = vec3d_sub(vec3d_add(v_old, v_c), v_new);
+                    sim_orbit_compute_full(v->rel_pos_m, v->rel_vel_mps,
+                                           sys->bodies[cross_soi].mu_m3s2, &v->orbit);
+                    fprintf(stdout, "[SOI] %s %s Sphere of Influence! (Pe=%.1f km, e=%.3f)\n",
+                            cross_is_child ? "Entered" : "Escaped to",
+                            sys->bodies[cross_soi].name,
+                            (v->orbit.pe_m - sys->bodies[cross_soi].radius_m) * 1e-3, v->orbit.ecc);
+
+                    t_seg = t_cross;
+                    switched_soi = true;
+                    break;
+                }
+
+                last_r = r_k;
+                last_v = v_k;
+            }
+
+            if (fell_back_to_rk4) break;
+            if (!switched_soi) {
+                v->rel_pos_m   = last_r;
+                v->rel_vel_mps = last_v;
+                t_seg = t_end;
+                break;
+            }
+        }
+
+        if (!fell_back_to_rk4) {
+            sim_vessel_refresh_telemetry(v, sys);
+            return;
+        }
+        /* Refresh body pointer in case SOI changed before falling back to RK4 */
+        b = &sys->bodies[v->soi_body];
     }
 
     /* 4. 4th-Order Runge-Kutta (RK4) Integration with Substeps */
     v->on_rails = false;
-    int substeps = (int)ceil(dt_sim / 0.04);
+    int substeps = (int)ceil(dt_rk4 / 0.04);
     if (substeps < 1) substeps = 1;
     if (substeps > 64) substeps = 64;
-    double h = dt_sim / (double)substeps;
+    double h = dt_rk4 / (double)substeps;
 
     for (int step = 0; step < substeps; ++step) {
         int32_t s = v->current_stage;
@@ -1318,6 +1495,37 @@ static inline void sim_vessel_step(SimVessel *v, SimSolarSystem *sys, double dt_
 
         v->rel_pos_m = vec3d_add(r0, dr);
         v->rel_vel_mps = vec3d_add(v0, dv);
+
+        /* Check SOI boundary inside RK4 substeps when integrating larger spans (e.g. near-parabolic warp) */
+        if (dt_rk4 > 1.0) {
+            double t_sub = t_seg + h * (double)(step + 1);
+            Vec3d b_pos_s, b_vel_s;
+            sim_solar_body_state_at(sys, v->soi_body, t_sub, &b_pos_s, &b_vel_s);
+            Vec3d wpos_s = vec3d_add(b_pos_s, v->rel_pos_m);
+            int32_t next_soi = -1;
+            bool is_ch = false;
+            for (int ci = 0; ci < SIM_BODY_COUNT; ++ci) {
+                if (sys->bodies[ci].parent_idx != v->soi_body) continue;
+                Vec3d cp, cv;
+                sim_solar_body_state_at(sys, ci, t_sub, &cp, &cv);
+                if (vec3d_len(vec3d_sub(wpos_s, cp)) < sys->bodies[ci].soi_radius_m * 0.99) {
+                    next_soi = ci; is_ch = true; break;
+                }
+            }
+            if (next_soi < 0 && b->parent_idx >= 0 && vec3d_len(v->rel_pos_m) > b->soi_radius_m * 1.01) {
+                next_soi = b->parent_idx; is_ch = false;
+            }
+            if (next_soi >= 0) {
+                Vec3d np, nv;
+                sim_solar_body_state_at(sys, next_soi, t_sub, &np, &nv);
+                v->soi_body    = next_soi;
+                v->rel_pos_m   = vec3d_sub(wpos_s, np);
+                v->rel_vel_mps = vec3d_sub(vec3d_add(b_vel_s, v->rel_vel_mps), nv);
+                b = &sys->bodies[next_soi];
+                fprintf(stdout, "[SOI] %s %s Sphere of Influence!\n",
+                        is_ch ? "Entered" : "Escaped to", b->name);
+            }
+        }
 
         /* Surface contact / landing check synchronized 1:1 with 3D planetary terrain height */
         double r_new = vec3d_len(v->rel_pos_m);

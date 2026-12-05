@@ -1399,19 +1399,23 @@ void sim_world_step(SimWorld *w, SimJobSystem *jobs, double dt_real_s,
 
     /* 1. Clamp time warp on main thread for the active vessel before parallel stepping */
     SimWorldEntity *act = sim_world_active(w);
+    int32_t act_prev_soi = act ? act->vessel.soi_body : -1;
     if (act) {
         const SimVessel *v = &act->vessel;
         const SimCelestialBody *b = &w->solar.bodies[v->soi_body];
-        bool in_atmo = (v->altitude_m < b->atmo_height_m);
+        bool in_atmo = (v->state == SIM_FLIGHT_FLYING && v->altitude_m < b->atmo_height_m);
         bool thrusting = (v->stage_ignited && !v->engine_shutdown && v->throttle > 1.0e-3 &&
                           v->stage_fuel_kg[v->current_stage] > 1.0e-3);
         bool rcs_firing = (act->rcs.enabled && act->rcs.monoprop_kg > 1e-4 &&
                            (fabs(in.trans_x) > 0.01 || fabs(in.trans_y) > 0.01 || fabs(in.trans_z) > 0.01));
-        if ((in_atmo || thrusting || rcs_firing || v->state == SIM_FLIGHT_LANDED) && w->solar.warp_index > 1) {
-            w->solar.warp_index = 1;
+        if (v->state == SIM_FLIGHT_LANDED && !thrusting && !rcs_firing && w->solar.warp_index > 4) {
+            w->solar.warp_index = 4; /* Allow up to 10000x on pad for launch windows */
+        }
+        if (in_atmo && w->solar.warp_index > 1) {
+            w->solar.warp_index = 1; /* Max 10x while flying in atmosphere */
         }
         if ((thrusting || rcs_firing) && w->solar.warp_index > 0) {
-            w->solar.warp_index = 0;
+            w->solar.warp_index = 0; /* 1x during active burn or RCS */
         }
     }
 
@@ -1438,6 +1442,19 @@ void sim_world_step(SimWorld *w, SimJobSystem *jobs, double dt_real_s,
     }
 
     if (w->solar.paused) return;
+
+    /* 2b. Sync post-step active vessel safety warp limits (SOI transition / atmo entry) */
+    act = sim_world_active(w);
+    if (act) {
+        const SimVessel *v = &act->vessel;
+        const SimCelestialBody *b = &w->solar.bodies[v->soi_body];
+        if (act_prev_soi >= 0 && v->soi_body != act_prev_soi && w->solar.warp_index > 0) {
+            w->solar.warp_index = 0; /* Drop cleanly to 1x on SOI boundary crossing */
+        }
+        if (v->state == SIM_FLIGHT_FLYING && v->altitude_m < b->atmo_height_m && w->solar.warp_index > 1) {
+            w->solar.warp_index = 1;
+        }
+    }
 
     /* 3. Main-thread post-step events: partial breakup, craters, vessel collisions & reentry plasma */
     w->cam_shake_amp *= exp(-4.5 * dt_real_s);

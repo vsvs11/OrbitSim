@@ -2291,12 +2291,24 @@ static SimIvaEventKind iva_handle_center_du_click(SimIvaState *iva, SimWorld *w,
     }
 
     if (iva->mfd_tab == SIM_IVA_MFD_MANV) {
-        if (v >= 0.26f && v <= 0.44f) {
-            if (u >= 0.52f && u < 0.75f) { gnc->node_dv_pro_mps -= 50.0; gnc->node_active = true; }
-            else if (u >= 0.75f)         { gnc->node_dv_pro_mps += 50.0; gnc->node_active = true; }
+        /* Full 3-axis 3D Maneuver Editing inside Orion CENTER DU: PRO, NRM, RAD */
+        if (v >= 0.16f && v < 0.30f) {
+            if (u >= 0.54f && u < 0.77f) { gnc->node_dv_pro_mps -= 50.0; gnc->node_active = true; }
+            else if (u >= 0.77f)         { gnc->node_dv_pro_mps += 50.0; gnc->node_active = true; }
             sim_gnc_recompute_solutions(gnc, w);
-        } else if (v >= 0.48f && v <= 0.64f) {
-            if (u < 0.50f) {
+        } else if (v >= 0.30f && v < 0.44f) {
+            if (u >= 0.54f && u < 0.77f) { gnc->node_dv_nrm_mps -= 25.0; gnc->node_active = true; }
+            else if (u >= 0.77f)         { gnc->node_dv_nrm_mps += 25.0; gnc->node_active = true; }
+            sim_gnc_recompute_solutions(gnc, w);
+        } else if (v >= 0.44f && v < 0.58f) {
+            if (u >= 0.54f && u < 0.77f) { gnc->node_dv_rad_mps -= 25.0; gnc->node_active = true; }
+            else if (u >= 0.77f)         { gnc->node_dv_rad_mps += 25.0; gnc->node_active = true; }
+            sim_gnc_recompute_solutions(gnc, w);
+        } else if (v >= 0.60f && v < 0.74f) {
+            if (u < 0.34f) {
+                sim_gnc_plan_3d_transfer(gnc, w);
+                gnc->open = false;
+            } else if (u < 0.67f) {
                 iva_set_node_at_ap(iva, w, gnc);
             } else {
                 gnc->node_dv_pro_mps = gnc->node_dv_nrm_mps = gnc->node_dv_rad_mps = 0.0;
@@ -2305,7 +2317,7 @@ static SimIvaEventKind iva_handle_center_du_click(SimIvaState *iva, SimWorld *w,
                 if (gnc->mode == SIM_GNC_MANEUVER) gnc->mode = SIM_GNC_OFF;
                 sim_gnc_recompute_solutions(gnc, w);
             }
-        } else if (v >= 0.74f) {
+        } else if (v >= 0.75f) {
             if (u < 0.56f) {
                 gnc->node_active = true;
                 gnc->node_burning = false;
@@ -2816,22 +2828,33 @@ static void iva_draw_center_du_gnc(const SimIvaState *iva, const SimWorld *w,
             sim_hud_gpu_rect(b, px + pw * 0.59f, py + ph * 0.76f, pw * 0.38f, ph * 0.19f, 0.52f, 0.14f, 0.16f, 0.95f);
             sim_hud_gpu_text(b, px + pw * 0.64f, py + ph * 0.81f, fs * 0.94f, 1.0f * br, 0.90f * br, 0.90f * br, 1.0f, "ABORT");
         } else if (iva->mfd_tab == SIM_IVA_MFD_MANV) {
-            snprintf(buf, sizeof(buf), "DV: %+.0f M/S", gnc->node_dv_pro_mps);
-            sim_hud_gpu_text(b, px + 6.0f, y1, fs, 1.00f * br, 0.88f * br, 0.36f * br, 1.0f, buf);
-            sim_hud_gpu_rect(b, px + pw * 0.54f, py + ph * 0.27f, pw * 0.20f, ph * 0.14f, 0.12f, 0.24f, 0.36f, 0.95f);
-            sim_hud_gpu_text(b, px + pw * 0.61f, py + ph * 0.30f, fs, 1.0f * br, 1.0f * br, 1.0f * br, 1.0f, "-");
-            sim_hud_gpu_rect(b, px + pw * 0.77f, py + ph * 0.27f, pw * 0.20f, ph * 0.14f, 0.12f, 0.24f, 0.36f, 0.95f);
-            sim_hud_gpu_text(b, px + pw * 0.84f, py + ph * 0.30f, fs, 1.0f * br, 1.0f * br, 1.0f * br, 1.0f, "+");
-
-            sim_hud_gpu_rect(b, px + 3.0f, py + ph * 0.50f, pw * 0.45f, ph * 0.15f, 0.12f, 0.26f, 0.44f, 0.95f);
-            sim_hud_gpu_text(b, px + 9.0f, py + ph * 0.53f, fs * 0.90f, 0.92f * br, 0.98f * br, 1.0f * br, 1.0f, "AT AP");
-            sim_hud_gpu_rect(b, px + pw * 0.52f, py + ph * 0.50f, pw * 0.45f, ph * 0.15f, 0.24f, 0.16f, 0.20f, 0.95f);
-            sim_hud_gpu_text(b, px + pw * 0.58f, py + ph * 0.53f, fs * 0.90f, 1.0f * br, 0.86f * br, 0.86f * br, 1.0f, "CLEAR");
-
-            sim_hud_gpu_rect(b, px + 3.0f, py + ph * 0.76f, pw * 0.53f, ph * 0.19f, 0.14f, 0.44f, 0.70f, 0.95f);
-            sim_hud_gpu_text(b, px + 8.0f, py + ph * 0.81f, fs * 0.94f, 0.96f * br, 1.0f * br, 1.0f * br, 1.0f, "EXEC ND");
-            sim_hud_gpu_rect(b, px + pw * 0.59f, py + ph * 0.76f, pw * 0.38f, ph * 0.19f, 0.52f, 0.14f, 0.16f, 0.95f);
-            sim_hud_gpu_text(b, px + pw * 0.64f, py + ph * 0.81f, fs * 0.94f, 1.0f * br, 0.90f * br, 0.90f * br, 1.0f, "ABORT");
+            static const char *ax_lbl[3] = { "PRO", "NRM", "RAD" };
+            double ax_val[3] = { gnc->node_dv_pro_mps, gnc->node_dv_nrm_mps, gnc->node_dv_rad_mps };
+            float ax_col[3][3] = { {1.00f,0.88f,0.36f}, {0.92f,0.44f,1.00f}, {0.38f,0.92f,1.00f} };
+            for (int r = 0; r < 3; ++r) {
+                float ry = py + ph * (0.17f + (float)r * 0.14f);
+                snprintf(buf, sizeof(buf), "%s %+.0f", ax_lbl[r], ax_val[r]);
+                sim_hud_gpu_text(b, px + 5.0f, ry + 3.0f, fs * 0.90f,
+                                 ax_col[r][0] * br, ax_col[r][1] * br, ax_col[r][2] * br, 1.0f, buf);
+                sim_hud_gpu_rect(b, px + pw * 0.55f, ry, pw * 0.19f, ph * 0.115f, 0.12f, 0.24f, 0.36f, 0.95f);
+                sim_hud_gpu_text(b, px + pw * 0.62f, ry + 2.0f, fs * 0.92f, 1.0f * br, 1.0f * br, 1.0f * br, 1.0f, "-");
+                sim_hud_gpu_rect(b, px + pw * 0.77f, ry, pw * 0.19f, ph * 0.115f, 0.12f, 0.24f, 0.36f, 0.95f);
+                sim_hud_gpu_text(b, px + pw * 0.84f, ry + 2.0f, fs * 0.92f, 1.0f * br, 1.0f * br, 1.0f * br, 1.0f, "+");
+            }
+            float bw3 = pw / 3.0f;
+            static const char *ql[3] = { "3D XF", "AT AP", "CLR" };
+            for (int i = 0; i < 3; ++i) {
+                sim_hud_gpu_rect(b, px + (float)i * bw3 + 1.5f, py + ph * 0.61f, bw3 - 3.0f, ph * 0.12f,
+                                 (i == 0) ? 0.16f : ((i == 2) ? 0.28f : 0.12f),
+                                 (i == 0) ? 0.42f : ((i == 2) ? 0.16f : 0.26f),
+                                 (i == 0) ? 0.58f : ((i == 2) ? 0.20f : 0.44f), 0.95f);
+                sim_hud_gpu_text(b, px + (float)i * bw3 + 4.0f, py + ph * 0.635f, fs * 0.84f,
+                                 0.94f * br, 0.98f * br, 1.0f * br, 1.0f, ql[i]);
+            }
+            sim_hud_gpu_rect(b, px + 3.0f, py + ph * 0.77f, pw * 0.53f, ph * 0.18f, 0.14f, 0.44f, 0.70f, 0.95f);
+            sim_hud_gpu_text(b, px + 8.0f, py + ph * 0.82f, fs * 0.94f, 0.96f * br, 1.0f * br, 1.0f * br, 1.0f, "EXEC ND");
+            sim_hud_gpu_rect(b, px + pw * 0.59f, py + ph * 0.77f, pw * 0.38f, ph * 0.18f, 0.52f, 0.14f, 0.16f, 0.95f);
+            sim_hud_gpu_text(b, px + pw * 0.64f, py + ph * 0.82f, fs * 0.94f, 1.0f * br, 0.90f * br, 0.90f * br, 1.0f, "ABORT");
         } else {
             sim_hud_gpu_text(b, px + 6.0f, y1, fs * 0.88f, 0.48f * br, 0.98f * br, 0.70f * br, 1.0f, gnc->status_line);
             float bw3 = pw / 3.0f;

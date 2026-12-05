@@ -113,12 +113,21 @@ typedef struct {
     SimOrbitFull preview_orbit;
     int32_t preview_soi_body;
 
-    /* 3. TRANSFER & DOCKING state */
+    /* 3. TRANSFER & DOCKING state (Full 3D Lambert Solver) */
     int32_t transfer_target_body;
     double xfer_dv_mps;
+    double xfer_dv_pro_mps;
+    double xfer_dv_nrm_mps;
+    double xfer_dv_rad_mps;
+    double xfer_node_dt_s;
     double xfer_time_s;
     double xfer_phase_req_deg;
     double xfer_phase_cur_deg;
+    double xfer_miss_km;
+    double xfer_cache_ut_s;
+    int32_t xfer_cache_soi;
+    int32_t xfer_cache_target;
+    bool xfer_cache_valid;
     bool xfer_valid;
     double rdv_standoff_m;
     SimDockPhase dock_phase;
@@ -164,7 +173,10 @@ void sim_gnc_set_node_from_click(SimGncState *g, const SimWorld *w, double dt_s)
 /* Computes Hohmann + inclination solution to w->target_idx and engages 50m standoff + docking autopilot */
 void sim_gnc_dock_target(SimGncState *g, SimWorld *w);
 
-/* Updates predicted post-maneuver orbit & Hohmann transfer metrics */
+/* Plans an exact 3D Lambert transfer node (Prograde + Normal + Radial + optimal T-node) */
+bool sim_gnc_plan_3d_transfer(SimGncState *g, const SimWorld *w);
+
+/* Updates predicted post-maneuver orbit & 3D transfer metrics */
 void sim_gnc_recompute_solutions(SimGncState *g, const SimWorld *w);
 
 /* Steps active autopilot program (ASCENT / MANEUVER / RENDEZVOUS / ATTITUDE / LANDING),

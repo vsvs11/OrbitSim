@@ -298,7 +298,7 @@ static void android_prepare_storage_and_assets(void) {
     mkdir("texturepacks", 0755);
 
     /* Refresh extracted assets whenever asset stamp version changes */
-    const char *stamp_file = ".orbitsim_assets_v062";
+    const char *stamp_file = ".orbitsim_assets_v063";
     struct stat st_chk;
     bool need_extract = (stat(stamp_file, &st_chk) != 0);
 

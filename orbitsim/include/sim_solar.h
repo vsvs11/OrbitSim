@@ -317,6 +317,26 @@ static inline void sim_solar_setup_body(SimSolarSystem *sys, SimBodyId id,
     }
 }
 
+/* Evaluates exact heliocentric world position & velocity of any body at arbitrary time t_s */
+static inline void sim_solar_body_state_at(const SimSolarSystem *sys, int32_t body_idx, double t_s,
+                                           Vec3d *out_pos, Vec3d *out_vel) {
+    const SimCelestialBody *b = &sys->bodies[body_idx];
+    if (b->parent_idx < 0) {
+        *out_pos = vec3d_make(0.0, 0.0, 0.0);
+        *out_vel = vec3d_make(0.0, 0.0, 0.0);
+        return;
+    }
+    Vec3d p_pos, p_vel;
+    sim_solar_body_state_at(sys, b->parent_idx, t_s, &p_pos, &p_vel);
+    const SimCelestialBody *p = &sys->bodies[b->parent_idx];
+    double M = b->m0_rad + b->mean_motion_rads * t_s;
+    Vec3d rel_p, rel_v;
+    sim_kepler_to_state(b->a_m, b->ecc, b->inc_rad, b->lan_rad, b->argp_rad,
+                        M, p->mu_m3s2, &rel_p, &rel_v);
+    *out_pos = vec3d_add(p_pos, rel_p);
+    *out_vel = vec3d_add(p_vel, rel_v);
+}
+
 static inline void sim_solar_update(SimSolarSystem *sys, double dt_real_s) {
     if (!sys->paused) {
         double warp = SIM_WARP_TABLE[sys->warp_index];
