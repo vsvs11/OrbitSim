@@ -206,6 +206,7 @@ static inline Mat4f mat4f_look_dir_origin(Vec3d forward, Vec3d world_up) {
 
 typedef struct {
     Vec3d focus_pos_m;
+    Vec3d pan_offset_m;  /* Free RMB / 2-finger screen-plane pan offset in MAP view */
     double yaw_rad;
     double pitch_rad;
     double distance_m;
@@ -217,6 +218,7 @@ typedef struct {
 
 static inline void sim_camera_init(SimCamera *cam) {
     cam->focus_pos_m = vec3d_make(0.0, 0.0, 0.0);
+    cam->pan_offset_m = vec3d_make(0.0, 0.0, 0.0);
     cam->yaw_rad = 0.65;
     cam->pitch_rad = 0.35;
     cam->distance_m = 18000000.0; /* 18,000 km from Earth center */
@@ -240,6 +242,10 @@ static inline void sim_camera_zoom(SimCamera *cam, double factor) {
     if (cam->distance_m > cam->max_dist_m) cam->distance_m = cam->max_dist_m;
 }
 
+static inline Vec3d sim_camera_target_pos(const SimCamera *cam) {
+    return vec3d_add(cam->focus_pos_m, cam->pan_offset_m);
+}
+
 static inline Vec3d sim_camera_world_pos(const SimCamera *cam) {
     double cp = cos(cam->pitch_rad);
     Vec3d offset = vec3d_make(
@@ -247,13 +253,36 @@ static inline Vec3d sim_camera_world_pos(const SimCamera *cam) {
         cam->distance_m * sin(cam->pitch_rad),
         cam->distance_m * cp * cos(cam->yaw_rad)
     );
-    return vec3d_add(cam->focus_pos_m, offset);
+    return vec3d_add(sim_camera_target_pos(cam), offset);
 }
 
 static inline Mat4f sim_camera_view_mat(const SimCamera *cam) {
+    Vec3d target  = sim_camera_target_pos(cam);
     Vec3d cam_pos = sim_camera_world_pos(cam);
-    Vec3d forward = vec3d_sub(cam->focus_pos_m, cam_pos);
+    Vec3d forward = vec3d_sub(target, cam_pos);
     return mat4f_look_dir_origin(forward, vec3d_make(0.0, 1.0, 0.0));
+}
+
+static inline void sim_camera_reset_pan(SimCamera *cam) {
+    if (!cam) return;
+    cam->pan_offset_m = vec3d_make(0.0, 0.0, 0.0);
+}
+
+/* Free screen-plane panning in MAP view (desktop RMB drag / mobile 2-finger drag) */
+static inline void sim_camera_pan(SimCamera *cam, double dx_px, double dy_px) {
+    if (!cam) return;
+    Mat4f v = sim_camera_view_mat(cam);
+    Vec3d right = vec3d_make((double)v.m[0], (double)v.m[4], (double)v.m[8]);
+    Vec3d up    = vec3d_make((double)v.m[1], (double)v.m[5], (double)v.m[9]);
+    double scale = cam->distance_m * 0.00145;
+    Vec3d delta = vec3d_add(vec3d_scale(right, -dx_px * scale),
+                            vec3d_scale(up,     dy_px * scale));
+    cam->pan_offset_m = vec3d_add(cam->pan_offset_m, delta);
+    double max_pan = 7.5e12 /* ~50 AU */;
+    double plen = vec3d_len(cam->pan_offset_m);
+    if (plen > max_pan) {
+        cam->pan_offset_m = vec3d_scale(cam->pan_offset_m, max_pan / plen);
+    }
 }
 
 static inline void sim_camera_clip_planes(const SimCamera *cam, double focus_radius_m, float *out_near, float *out_far) {

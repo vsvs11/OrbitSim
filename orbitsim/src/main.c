@@ -304,7 +304,7 @@ static void android_prepare_storage_and_assets(void) {
     mkdir("texturepacks", 0755);
 
     /* Refresh extracted assets whenever asset stamp version changes */
-    const char *stamp_file = ".orbitsim_assets_v068";
+    const char *stamp_file = ".orbitsim_assets_v069";
     struct stat st_chk;
     bool need_extract = (stat(stamp_file, &st_chk) != 0);
 
@@ -1890,6 +1890,7 @@ static void focus_map_on_body(SimCamera *cam, const SimSolarSystem *sys,
 
     const SimCelestialBody *b = &sys->bodies[body_idx];
     cam->focus_pos_m = b->pos_m;
+    sim_camera_reset_pan(cam);
     cam->min_dist_m = b->radius_m * 1.12;
     cam->max_dist_m = 45.0 * SIM_AU_M;
     if (reset_dist) {
@@ -3322,9 +3323,11 @@ int main(int argc, char **argv) {
                     sim_solar_step_warp(&world->solar, -1);
                 } else if (key == SDLK_RIGHTBRACKET) {
                     sim_world_cycle_active(world, 1, true);
+                    interact.cam.orbit_pan_y_m = 0.0;
                     act = sim_world_active(world);
                 } else if (key == SDLK_LEFTBRACKET) {
                     sim_world_cycle_active(world, -1, true);
+                    interact.cam.orbit_pan_y_m = 0.0;
                     act = sim_world_active(world);
                 } else if (key == SDLK_BACKSPACE) {
                     world->solar.warp_index = 0;
@@ -3561,11 +3564,16 @@ int main(int argc, char **argv) {
                                 menu->has_active_session = true;
                                 vstate.map_view_active = false;
                                 interact.cam.mode = SIM_CAM_ORBIT;
+                                interact.cam.orbit_pan_y_m = 0.0;
                                 interact.cam.orbit_dist_m = fmax(48.0, vab->report.total_height_m * 1.65);
                                 act = sim_world_active(world);
                             }
                         } else if (vev == SIM_VAB_EVT_EXIT) {
                             sim_vab_close(vab);
+                        } else if (vev == SIM_VAB_EVT_NONE) {
+                            if (sim_vab_pick_part(vab, (float)mouse_x, (float)mouse_y, ww, wh, vstate.last_fov_rad) >= 0) {
+                                sim_audio_play_oneshot(audio, SIM_SND_UI_CLICK, 0.80f, 1.08f);
+                            }
                         }
                     } else if (replay->crash.active) {
                         SimCrashAction ca = sim_replay_handle_click(replay, (float)mouse_x, (float)mouse_y, ww, wh);
@@ -3624,11 +3632,17 @@ int main(int argc, char **argv) {
                         sim_vab_cam_pan_y(vab, (double)e.motion.yrel * pan_scale);
                     } else if (vab->open && dragging) {
                         sim_vab_cam_orbit(vab, (double)e.motion.xrel, (double)e.motion.yrel);
+                    } else if (vstate.map_view_active && iva_look_drag) {
+                        /* RMB / MMB drag pans MAP camera freely in screen plane! */
+                        sim_camera_pan(&map_cam, (double)e.motion.xrel, (double)e.motion.yrel);
                     } else if (vstate.map_view_active && dragging) {
                         sim_camera_orbit(&map_cam, -(double)e.motion.xrel * 0.005, (double)e.motion.yrel * 0.005);
                     } else if (!replay->crash.active) {
                         if (interact.cam.mode == SIM_CAM_IVA && (iva_look_drag || dragging)) {
                             sim_iva_mouse_look(iva, (double)e.motion.xrel, (double)e.motion.yrel);
+                        } else if (interact.cam.mode != SIM_CAM_IVA && iva_look_drag) {
+                            /* RMB / MMB drag up/down pans flight camera smoothly along rocket height! */
+                            sim_cam_ctrl_pan_y(&interact.cam, world, (double)e.motion.yrel);
                         } else if (interact.cam.mode != SIM_CAM_IVA && dragging) {
                             sim_cam_ctrl_mouse_look(&interact.cam, (double)e.motion.xrel, (double)e.motion.yrel);
                         }
@@ -3660,7 +3674,7 @@ int main(int argc, char **argv) {
             continue;
         }
 
-        /* Apply 2-finger pinch-to-zoom smoothly across VAB, Map, Flight & Orion IVA */
+        /* Apply 2-finger pinch-to-zoom & 2-finger pan (mobile RMB equivalent!) across VAB, Map & Flight */
         float pinch_z = sim_touch_consume_zoom(&touch);
         if (fabsf(pinch_z) > 1e-4f && !sim_menu_is_open(menu)) {
             if (vab->open) {
@@ -3670,6 +3684,18 @@ int main(int argc, char **argv) {
             } else if (!replay->crash.active) {
                 if (interact.cam.mode == SIM_CAM_IVA) sim_iva_mouse_zoom(iva, (double)pinch_z * 1.4);
                 else sim_cam_ctrl_zoom(&interact.cam, (double)pinch_z);
+            }
+        }
+        float pan_dx = 0.0f, pan_dy = 0.0f;
+        if (sim_touch_consume_pan(&touch, &pan_dx, &pan_dy) && !sim_menu_is_open(menu)) {
+            if (vab->open) {
+                double pan_scale = 0.065 * fmax(vab->cam_dist_m / 36.0, 0.35);
+                sim_vab_cam_pan_y(vab, (double)pan_dy * pan_scale);
+            } else if (vstate.map_view_active) {
+                sim_camera_pan(&map_cam, (double)pan_dx, (double)pan_dy);
+            } else if (!replay->crash.active) {
+                if (interact.cam.mode == SIM_CAM_IVA) sim_iva_mouse_look(iva, (double)pan_dx, (double)pan_dy);
+                else sim_cam_ctrl_pan_y(&interact.cam, world, (double)pan_dy);
             }
         }
 

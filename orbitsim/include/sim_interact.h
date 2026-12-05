@@ -94,6 +94,7 @@ typedef struct {
     double orbit_dist_m;
     double orbit_yaw;
     double orbit_pitch;
+    double orbit_pan_y_m; /* RMB / 2-finger vertical pan offset along rocket axis */
     /* FREE camera state (stored relative to active vessel pos in double precision -> zero jitter) */
     Vec3d free_offset_m;
     double free_yaw;
@@ -141,6 +142,7 @@ const char *sim_cam_mode_name(SimFlightCamMode mode);
 /* Mouse orbit / free-look rotation and scroll zoom */
 void sim_cam_ctrl_mouse_look(SimCamController *c, double dx_px, double dy_px);
 void sim_cam_ctrl_zoom(SimCamController *c, double wheel_y);
+void sim_cam_ctrl_pan_y(SimCamController *c, const SimWorld *w, double dy_px);
 
 /* Moves FREE camera on WASD + Up/Down + Shift boost (call only when mode == SIM_CAM_FREE) */
 void sim_cam_ctrl_step_free(SimCamController *c, const SimWorld *w, double dt_s,

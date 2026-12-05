@@ -63,7 +63,11 @@ typedef struct {
     SimTouchFinger fingers[SIM_TOUCH_MAX_FINGERS];
     bool pinch_active;
     float last_pinch_dist_px;
+    float last_pinch_mid_x;
+    float last_pinch_mid_y;
     float pending_zoom_delta; /* Positive = zoom in, negative = zoom out */
+    float pending_pan_dx;     /* 2-finger drag X delta (px) -> RMB pan equivalent */
+    float pending_pan_dy;     /* 2-finger drag Y delta (px) -> RMB pan equivalent */
 } SimTouchState;
 
 void sim_touch_init(SimTouchState *t, bool enabled);
@@ -92,6 +96,9 @@ bool sim_touch_is_ui_busy(const SimTouchState *t);
 
 /* Consumes accumulated 2-finger pinch zoom delta (wheel-equivalent units) */
 float sim_touch_consume_zoom(SimTouchState *t);
+
+/* Consumes accumulated 2-finger pan delta in screen pixels (RMB drag equivalent on mobile) */
+bool sim_touch_consume_pan(SimTouchState *t, float *out_dx, float *out_dy);
 
 /* Applies active virtual stick / roll / throttle drag into flight SimControlInput & vessel throttle */
 void sim_touch_apply_controls(const SimTouchState *t, SimControlInput *io_ctl, SimVessel *opt_vessel);

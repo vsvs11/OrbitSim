@@ -14,8 +14,8 @@ android {
         applicationId "com.vsvs11.orbitsim"
         minSdk 26
         targetSdk 34
-        versionCode 68
-        versionName "0.6.8-vab-parts"
+        versionCode 69
+        versionName "0.6.9-vab-icons-pan"
 
         ndk {
             abiFilters.addAll(abiList)

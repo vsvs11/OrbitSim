@@ -142,6 +142,8 @@ void sim_touch_reset_holds(SimTouchState *t) {
     t->thr_active = false;
     t->pinch_active = false;
     t->pending_zoom_delta = 0.0f;
+    t->pending_pan_dx = 0.0f;
+    t->pending_pan_dy = 0.0f;
     for (uint32_t i = 0; i < SIM_TOUCH_MAX_FINGERS; ++i) {
         t->fingers[i].active = false;
         t->fingers[i].owns_ui = false;
@@ -175,12 +177,20 @@ static void st_update_pinch(SimTouchState *t, float win_h) {
         float dx = f[0]->x_px - f[1]->x_px;
         float dy = f[0]->y_px - f[1]->y_px;
         float dist = sqrtf(dx * dx + dy * dy);
+        float mid_x = 0.5f * (f[0]->x_px + f[1]->x_px);
+        float mid_y = 0.5f * (f[0]->y_px + f[1]->y_px);
         if (t->pinch_active && dist > 8.0f && t->last_pinch_dist_px > 8.0f) {
             float delta = (dist - t->last_pinch_dist_px) / fmaxf(win_h * 0.055f, 18.0f);
             t->pending_zoom_delta += st_clampf(delta, -4.0f, 4.0f);
+            float pdx = mid_x - t->last_pinch_mid_x;
+            float pdy = mid_y - t->last_pinch_mid_y;
+            if (fabsf(pdx) < 160.0f) t->pending_pan_dx += pdx;
+            if (fabsf(pdy) < 160.0f) t->pending_pan_dy += pdy;
         }
         t->pinch_active = true;
         t->last_pinch_dist_px = dist;
+        t->last_pinch_mid_x = mid_x;
+        t->last_pinch_mid_y = mid_y;
     } else {
         t->pinch_active = false;
         t->last_pinch_dist_px = 0.0f;
@@ -402,6 +412,17 @@ float sim_touch_consume_zoom(SimTouchState *t) {
     float d = t->pending_zoom_delta;
     t->pending_zoom_delta = 0.0f;
     return d;
+}
+
+bool sim_touch_consume_pan(SimTouchState *t, float *out_dx, float *out_dy) {
+    if (!t) return false;
+    float dx = t->pending_pan_dx;
+    float dy = t->pending_pan_dy;
+    t->pending_pan_dx = 0.0f;
+    t->pending_pan_dy = 0.0f;
+    if (out_dx) *out_dx = dx;
+    if (out_dy) *out_dy = dy;
+    return (fabsf(dx) > 0.05f || fabsf(dy) > 0.05f);
 }
 
 void sim_touch_apply_controls(const SimTouchState *t, SimControlInput *io_ctl, SimVessel *opt_vessel) {

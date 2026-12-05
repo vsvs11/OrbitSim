@@ -235,6 +235,23 @@ void sim_cam_ctrl_zoom(SimCamController *c, double wheel_y) {
     }
 }
 
+void sim_cam_ctrl_pan_y(SimCamController *c, const SimWorld *w, double dy_px) {
+    if (!c) return;
+    double active_h = 35.0;
+    const SimWorldEntity *act = w ? sim_world_active_const(w) : NULL;
+    if (act && act->vessel.bp.stage_count > 0) {
+        active_h = act->vessel.bp.stage_top_y_m[act->vessel.bp.stage_count - 1] -
+                   sim_vessel_active_bottom_y(&act->vessel);
+        if (active_h < 6.0) active_h = 6.0;
+    }
+    double pan_scale = 0.055 * fmax(c->orbit_dist_m / 36.0, 0.25);
+    c->orbit_pan_y_m += dy_px * pan_scale;
+    double lo = -active_h * 0.55 - 8.0;
+    double hi =  active_h * 0.72 + 12.0;
+    if (c->orbit_pan_y_m < lo) c->orbit_pan_y_m = lo;
+    if (c->orbit_pan_y_m > hi) c->orbit_pan_y_m = hi;
+}
+
 void sim_cam_ctrl_step_free(SimCamController *c, const SimWorld *w, double dt_s,
                             double fwd_in, double right_in, double up_in, bool boost) {
     (void)w;
@@ -289,8 +306,13 @@ void sim_cam_ctrl_compute_view(const SimCamController *c, const SimWorld *w,
     }
 
     double active_h = v->bp.stage_top_y_m[v->bp.stage_count - 1] - sim_vessel_active_bottom_y(v);
+    double pan_lo = -active_h * 0.55 - 8.0;
+    double pan_hi =  active_h * 0.72 + 12.0;
+    double clamped_pan = c->orbit_pan_y_m;
+    if (clamped_pan < pan_lo) clamped_pan = pan_lo;
+    if (clamped_pan > pan_hi) clamped_pan = pan_hi;
     Vec3d nose_w = quatd_rotate_vec3(v->att, vec3d_make(0.0, 1.0, 0.0));
-    Vec3d target_m = vec3d_add(v->pos_m, vec3d_scale(nose_w, active_h * 0.42));
+    Vec3d target_m = vec3d_add(v->pos_m, vec3d_scale(nose_w, active_h * 0.42 + clamped_pan));
 
     /* Subtle tactile buffeting shake during reentry plasma, Max-Q, liftoff & impacts */
     if (!w->solar.paused && w->cam_shake_amp > 0.015) {

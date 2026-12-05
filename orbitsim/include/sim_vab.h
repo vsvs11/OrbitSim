@@ -228,6 +228,10 @@ void sim_vab_append_hud(const SimVabState *vab, const SimModManager *mods,
 SimVabEventKind sim_vab_handle_click(SimVabState *vab, SimModManager *mods,
                                      float mx, float my, float win_w, float win_h);
 
+/* 3D raycast pick directly on the rocket/spaceplane mesh in VAB/SPH; returns picked part index or -1 */
+int32_t sim_vab_pick_part(SimVabState *vab, float mx, float my,
+                          float win_w, float win_h, double fov_y_rad);
+
 /* Handles keyboard shortcuts inside VAB/SPH (X=symmetry, C=snap, S=skin, Del=delete, Tab=VAB/SPH) */
 SimVabEventKind sim_vab_handle_char(SimVabState *vab, SimModManager *mods, char ch);
 

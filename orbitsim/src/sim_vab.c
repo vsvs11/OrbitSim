@@ -1186,6 +1186,196 @@ static const char *sv_cat_label(SimPartCategory cat) {
     }
 }
 
+
+/* Crisp procedural 2D technical preview icon for every part in the VAB/SPH catalog */
+static void sv_draw_part_icon(SimHudGpuBatch *b, const SimPartCatalogEntry *pe,
+                              float ix, float iy, float iw, float ih) {
+    if (!b || !pe) return;
+    /* Blueprint frame background */
+    sim_hud_gpu_rect(b, ix, iy, iw, ih, 0.03f, 0.06f, 0.11f, 0.96f);
+    sim_hud_gpu_rect(b, ix, iy, iw, 1.0f, 0.22f, 0.44f, 0.64f, 0.72f);
+    sim_hud_gpu_rect(b, ix, iy + ih - 1.0f, iw, 1.0f, 0.22f, 0.44f, 0.64f, 0.55f);
+
+    float cx = ix + iw * 0.5f;
+    float cy = iy + ih * 0.5f;
+    float cr = pe->spec.color[0], cg = pe->spec.color[1], cb = pe->spec.color[2];
+    SimPartType pt = pe->spec.type;
+
+    if (pt == SIM_PART_CAPSULE) {
+        if (strcmp(pe->id, "probe_okto") == 0) {
+            /* Golden octagonal probe core + tiny telemetry dish */
+            sim_hud_gpu_rect(b, cx - 7.0f, cy - 5.0f, 14.0f, 12.0f, 0.88f, 0.72f, 0.20f, 1.0f);
+            sim_hud_gpu_rect(b, cx - 5.0f, cy - 3.0f, 10.0f, 8.0f,  0.18f, 0.22f, 0.28f, 1.0f);
+            sim_hud_gpu_line(b, cx, cy - 5.0f, cx, iy + 4.0f, 1.8f, 0.78f, 0.86f, 0.94f, 1.0f);
+            sim_hud_gpu_ring(b, cx, iy + 5.5f, 3.0f, 1.4f, 10, 0.40f, 0.92f, 1.00f, 1.0f);
+        } else if (strcmp(pe->id, "pod_lander") == 0) {
+            /* Gold-MLI lunar lander cabin + rectangular visor */
+            sim_hud_gpu_rect(b, cx - 9.0f, cy - 7.0f, 18.0f, 15.0f, 0.86f, 0.70f, 0.22f, 1.0f);
+            sim_hud_gpu_rect(b, cx - 6.0f, cy - 4.0f, 12.0f, 5.0f,  0.10f, 0.22f, 0.34f, 1.0f);
+            sim_hud_gpu_rect(b, cx - 5.0f, iy + 5.0f, 10.0f, 3.0f,  0.65f, 0.68f, 0.74f, 1.0f);
+        } else if (strcmp(pe->id, "cockpit_sph") == 0) {
+            /* Sleek pointed spaceplane nosecone + angled glass canopy */
+            sim_hud_gpu_rect(b, cx - 8.0f, cy + 1.0f, 16.0f, 10.0f, 0.90f, 0.92f, 0.95f, 1.0f);
+            sim_hud_gpu_rect(b, cx - 6.0f, cy - 5.0f, 12.0f, 6.0f,  0.86f, 0.89f, 0.93f, 1.0f);
+            sim_hud_gpu_rect(b, cx - 3.5f, cy - 10.0f, 7.0f, 5.0f,  0.82f, 0.86f, 0.92f, 1.0f);
+            sim_hud_gpu_rect(b, cx - 5.0f, cy - 3.0f, 10.0f, 4.5f,  0.10f, 0.28f, 0.46f, 1.0f);
+        } else {
+            /* Classic Apollo / Orion tapered command capsule + heatshield base + window */
+            sim_hud_gpu_rect(b, cx - 10.0f, cy + 5.0f,  20.0f, 4.5f, 0.20f, 0.21f, 0.24f, 1.0f);
+            sim_hud_gpu_rect(b, cx - 9.0f,  cy - 1.0f,  18.0f, 6.0f, cr, cg, cb, 1.0f);
+            sim_hud_gpu_rect(b, cx - 6.5f,  cy - 6.5f,  13.0f, 5.5f, cr * 0.96f, cg * 0.96f, cb * 0.98f, 1.0f);
+            sim_hud_gpu_rect(b, cx - 4.0f,  cy - 10.5f, 8.0f,  4.0f, 0.56f, 0.60f, 0.66f, 1.0f);
+            sim_hud_gpu_rect(b, cx - 2.5f,  cy - 4.0f,  5.0f,  3.5f, 0.08f, 0.20f, 0.34f, 1.0f);
+        }
+    } else if (pt == SIM_PART_TANK) {
+        if (pe->is_science) {
+            /* Science Bay with glowing instrument LEDs */
+            sim_hud_gpu_rect(b, cx - 8.5f, cy - 9.0f, 17.0f, 18.0f, 0.82f, 0.68f, 0.24f, 1.0f);
+            sim_hud_gpu_rect(b, cx - 6.0f, cy - 6.0f, 12.0f, 12.0f, 0.12f, 0.16f, 0.22f, 1.0f);
+            sim_hud_gpu_rect(b, cx - 4.0f, cy - 3.0f, 3.0f,  3.0f,  0.22f, 0.95f, 0.52f, 1.0f);
+            sim_hud_gpu_rect(b, cx + 1.0f, cy - 3.0f, 3.0f,  3.0f,  0.24f, 0.82f, 1.00f, 1.0f);
+            sim_hud_gpu_rect(b, cx - 4.0f, cy + 2.0f, 8.0f,  2.0f,  0.96f, 0.72f, 0.18f, 1.0f);
+        } else if (pe->spec.radius_m > pe->spec.top_radius_m + 0.08f) {
+            /* Tapered fuel adapter cone */
+            sim_hud_gpu_rect(b, cx - 10.5f, cy + 3.0f, 21.0f, 7.0f, cr, cg, cb, 1.0f);
+            sim_hud_gpu_rect(b, cx - 8.0f,  cy - 3.0f, 16.0f, 6.0f, cr * 0.94f, cg * 0.94f, cb * 0.96f, 1.0f);
+            sim_hud_gpu_rect(b, cx - 5.5f,  cy - 9.0f, 11.0f, 6.0f, cr * 0.90f, cg * 0.90f, cb * 0.94f, 1.0f);
+            sim_hud_gpu_rect(b, cx - 10.5f, cy + 8.5f, 21.0f, 2.0f, 0.42f, 0.46f, 0.52f, 1.0f);
+        } else {
+            /* Propellant tank scaled subtly by diameter */
+            float tw = (pe->spec.radius_m >= 1.7f) ? 20.0f : ((pe->spec.radius_m >= 1.1f) ? 16.0f : ((pe->spec.radius_m >= 0.55f) ? 12.0f : 9.0f));
+            float th = (pe->spec.height_m >= 10.0f) ? 24.0f : ((pe->spec.height_m >= 3.0f) ? 19.0f : 13.0f);
+            float tx = cx - tw * 0.5f, ty = cy - th * 0.5f;
+            sim_hud_gpu_rect(b, tx, ty, tw, th, cr, cg, cb, 1.0f);
+            /* Specular metallic highlight bar & end flanges */
+            sim_hud_gpu_rect(b, tx + tw * 0.20f, ty + 2.0f, fmaxf(2.0f, tw * 0.18f), th - 4.0f, 1.0f, 1.0f, 1.0f, 0.24f);
+            sim_hud_gpu_rect(b, tx - 0.5f, ty, tw + 1.0f, 2.2f, 0.44f, 0.48f, 0.54f, 1.0f);
+            sim_hud_gpu_rect(b, tx - 0.5f, ty + th - 2.2f, tw + 1.0f, 2.2f, 0.44f, 0.48f, 0.54f, 1.0f);
+            if (pe->monoprop_cap_kg > 1.0) {
+                sim_hud_gpu_rect(b, tx, cy - 2.0f, tw, 4.0f, 0.96f, 0.78f, 0.14f, 1.0f);
+            } else if (pe->xenon_cap_kg > 1.0) {
+                sim_hud_gpu_rect(b, tx, cy - 2.0f, tw, 4.0f, 0.18f, 0.84f, 1.00f, 1.0f);
+            } else {
+                sim_hud_gpu_rect(b, tx, cy - 1.0f, tw, 2.0f, 0.14f, 0.18f, 0.24f, 0.65f);
+            }
+        }
+    } else if (pt == SIM_PART_ENGINE) {
+        if (pe->is_ion_engine) {
+            sim_hud_gpu_rect(b, cx - 7.0f, cy - 8.0f, 14.0f, 11.0f, 0.54f, 0.58f, 0.65f, 1.0f);
+            sim_hud_gpu_ring(b, cx, cy + 5.0f, 6.0f, 2.4f, 12, 0.22f, 0.88f, 1.00f, 1.0f);
+            sim_hud_gpu_rect(b, cx - 3.0f, cy + 3.0f, 6.0f, 4.0f, 0.75f, 0.96f, 1.00f, 1.0f);
+        } else if (strcmp(pe->id, "eng_cluster9") == 0) {
+            /* 3-bell heavy cluster silhouette */
+            sim_hud_gpu_rect(b, cx - 11.0f, iy + 5.0f, 22.0f, 5.0f, 0.24f, 0.26f, 0.30f, 1.0f);
+            for (int k = -1; k <= 1; ++k) {
+                float bx = cx + (float)k * 7.0f;
+                sim_hud_gpu_rect(b, bx - 2.0f, iy + 10.0f, 4.0f, 6.0f, 0.42f, 0.44f, 0.48f, 1.0f);
+                sim_hud_gpu_rect(b, bx - 3.2f, iy + 16.0f, 6.4f, 9.0f, 0.56f, 0.54f, 0.56f, 1.0f);
+                sim_hud_gpu_rect(b, bx - 2.4f, iy + 23.0f, 4.8f, 2.2f, 1.00f, 0.52f, 0.14f, 0.95f);
+            }
+        } else {
+            /* Standard / vacuum / nuclear parabolic nozzle bell */
+            sim_hud_gpu_rect(b, cx - 8.0f, iy + 4.0f, 16.0f, 5.0f, 0.26f, 0.28f, 0.33f, 1.0f);
+            sim_hud_gpu_rect(b, cx - 4.0f, iy + 9.0f, 8.0f,  5.0f, 0.44f, 0.46f, 0.50f, 1.0f);
+            sim_hud_gpu_rect(b, cx - 6.5f, iy + 14.0f, 13.0f, 6.0f, 0.54f, 0.54f, 0.58f, 1.0f);
+            sim_hud_gpu_rect(b, cx - 8.5f, iy + 20.0f, 17.0f, 6.0f, 0.40f, 0.40f, 0.45f, 1.0f);
+            if (strcmp(pe->id, "eng_nerv") == 0) {
+                sim_hud_gpu_rect(b, cx - 6.0f, iy + 10.0f, 12.0f, 3.0f, 0.96f, 0.82f, 0.14f, 1.0f);
+            } else {
+                sim_hud_gpu_rect(b, cx - 6.5f, iy + 24.5f, 13.0f, 2.2f, 1.00f, 0.50f, 0.12f, 0.95f);
+            }
+        }
+    } else if (pt == SIM_PART_BOOSTER) {
+        /* Tall orange SRB + white nosecone + black-white roll band + bottom nozzle */
+        sim_hud_gpu_rect(b, cx - 3.5f, iy + 3.0f,  7.0f,  5.0f, 0.94f, 0.95f, 0.98f, 1.0f);
+        sim_hud_gpu_rect(b, cx - 5.5f, iy + 8.0f,  11.0f, 15.0f, 0.86f, 0.34f, 0.14f, 1.0f);
+        sim_hud_gpu_rect(b, cx - 5.5f, iy + 10.5f, 11.0f, 2.5f, 0.94f, 0.94f, 0.96f, 1.0f);
+        sim_hud_gpu_rect(b, cx - 5.5f, iy + 13.0f, 5.5f,  2.5f, 0.12f, 0.13f, 0.15f, 1.0f);
+        sim_hud_gpu_rect(b, cx - 4.0f, iy + 23.0f, 8.0f,  5.0f, 0.36f, 0.38f, 0.42f, 1.0f);
+        sim_hud_gpu_rect(b, cx - 3.0f, iy + 26.5f, 6.0f,  2.0f, 1.00f, 0.56f, 0.14f, 1.0f);
+    } else if (pt == SIM_PART_DECOUPLER) {
+        if (pe->is_docking_port) {
+            sim_hud_gpu_ring(b, cx, cy, 9.5f, 2.8f, 16, 0.72f, 0.78f, 0.84f, 1.0f);
+            sim_hud_gpu_ring(b, cx, cy, 4.5f, 1.8f, 12, 0.34f, 0.78f, 0.96f, 1.0f);
+        } else if (pe->torque_knm > 1.0) {
+            sim_hud_gpu_rect(b, cx - 10.0f, cy - 6.0f, 20.0f, 12.0f, 0.22f, 0.24f, 0.28f, 1.0f);
+            sim_hud_gpu_ring(b, cx, cy, 4.5f, 1.8f, 12, 0.24f, 0.92f, 1.00f, 1.0f);
+        } else {
+            /* Stage separator ring with yellow hazard band & upward separation chevron */
+            sim_hud_gpu_rect(b, cx - 10.5f, cy - 5.0f, 21.0f, 11.0f, 0.24f, 0.26f, 0.30f, 1.0f);
+            sim_hud_gpu_rect(b, cx - 10.5f, cy - 1.5f, 21.0f, 3.0f,  0.94f, 0.76f, 0.16f, 1.0f);
+            sim_hud_gpu_line(b, cx - 4.0f, cy - 7.0f, cx, cy - 11.0f, 1.8f, 0.96f, 0.84f, 0.26f, 1.0f);
+            sim_hud_gpu_line(b, cx + 4.0f, cy - 7.0f, cx, cy - 11.0f, 1.8f, 0.96f, 0.84f, 0.26f, 1.0f);
+        }
+    } else if (pt == SIM_PART_RADIAL_DECOUPLER) {
+        /* Side hydraulic pylon + red pyro band + horizontal clamp bars */
+        sim_hud_gpu_rect(b, cx - 4.0f, iy + 5.0f, 8.0f, 22.0f, 0.62f, 0.66f, 0.72f, 1.0f);
+        sim_hud_gpu_rect(b, cx - 5.0f, cy - 2.5f, 10.0f, 5.0f, 0.88f, 0.22f, 0.16f, 1.0f);
+        sim_hud_gpu_line(b, cx - 10.0f, iy + 9.0f,  cx + 10.0f, iy + 9.0f,  2.2f, 0.78f, 0.82f, 0.88f, 1.0f);
+        sim_hud_gpu_line(b, cx - 10.0f, iy + 23.0f, cx + 10.0f, iy + 23.0f, 2.2f, 0.78f, 0.82f, 0.88f, 1.0f);
+    } else if (pt == SIM_PART_HEAT_SHIELD) {
+        /* Convex bronze-charcoal ablative shield dome + silver upper flange */
+        sim_hud_gpu_rect(b, cx - 11.0f, cy - 4.0f, 22.0f, 4.0f, 0.64f, 0.68f, 0.74f, 1.0f);
+        sim_hud_gpu_rect(b, cx - 11.5f, cy,        23.0f, 4.0f, 0.44f, 0.28f, 0.16f, 1.0f);
+        sim_hud_gpu_rect(b, cx - 8.5f,  cy + 4.0f, 17.0f, 3.5f, 0.36f, 0.22f, 0.13f, 1.0f);
+        sim_hud_gpu_rect(b, cx - 4.5f,  cy + 7.5f, 9.0f,  2.0f, 0.95f, 0.46f, 0.14f, 0.85f);
+    } else if (pt == SIM_PART_FAIRING) {
+        /* Tall white clamshell nose fairing with vertical split line */
+        sim_hud_gpu_rect(b, cx - 9.0f, cy + 2.0f, 18.0f, 10.0f, 0.92f, 0.94f, 0.97f, 1.0f);
+        sim_hud_gpu_rect(b, cx - 7.0f, cy - 4.0f, 14.0f, 6.0f,  0.90f, 0.92f, 0.96f, 1.0f);
+        sim_hud_gpu_rect(b, cx - 4.0f, cy - 10.0f, 8.0f, 6.0f,  0.88f, 0.91f, 0.95f, 1.0f);
+        sim_hud_gpu_line(b, cx, cy - 10.0f, cx, cy + 12.0f, 1.4f, 0.24f, 0.34f, 0.46f, 0.9f);
+    } else if (pt == SIM_PART_LANDING_LEG) {
+        /* White mounting housing + angled telescoping leg + V-brace + footpad */
+        sim_hud_gpu_rect(b, ix + 5.0f, iy + 5.0f, 6.0f, 12.0f, 0.88f, 0.90f, 0.94f, 1.0f);
+        sim_hud_gpu_line(b, ix + 9.0f, iy + 7.0f,  ix + 18.0f, iy + 17.0f, 3.0f, 0.28f, 0.32f, 0.38f, 1.0f);
+        sim_hud_gpu_line(b, ix + 18.0f, iy + 17.0f, ix + 24.0f, iy + 25.0f, 2.0f, 0.76f, 0.80f, 0.86f, 1.0f);
+        sim_hud_gpu_line(b, ix + 8.0f, iy + 18.0f, ix + 18.0f, iy + 17.0f, 1.6f, 0.62f, 0.68f, 0.76f, 1.0f);
+        sim_hud_gpu_rect(b, ix + 19.0f, iy + 25.0f, 10.0f, 3.0f, 0.32f, 0.36f, 0.42f, 1.0f);
+    } else if (pt == SIM_PART_SOLAR_PANEL) {
+        /* White canister + sapphire-blue PV array grid with silver busbars */
+        sim_hud_gpu_rect(b, ix + 3.0f, cy - 6.0f, 4.5f, 12.0f, 0.88f, 0.90f, 0.94f, 1.0f);
+        sim_hud_gpu_rect(b, ix + 8.5f, cy - 7.0f, 20.5f, 14.0f, 0.08f, 0.24f, 0.62f, 1.0f);
+        sim_hud_gpu_line(b, ix + 8.5f,  cy, ix + 29.0f, cy, 1.2f, 0.66f, 0.78f, 0.92f, 0.9f);
+        sim_hud_gpu_line(b, ix + 15.0f, cy - 7.0f, ix + 15.0f, cy + 7.0f, 1.2f, 0.66f, 0.78f, 0.92f, 0.9f);
+        sim_hud_gpu_line(b, ix + 22.0f, cy - 7.0f, ix + 22.0f, cy + 7.0f, 1.2f, 0.66f, 0.78f, 0.92f, 0.9f);
+    } else if (pt == SIM_PART_PARACHUTE) {
+        /* Orange & white dome canopy + shroud lines + canister cap */
+        sim_hud_gpu_rect(b, cx - 10.0f, iy + 5.0f, 20.0f, 7.0f, 0.92f, 0.38f, 0.14f, 1.0f);
+        sim_hud_gpu_rect(b, cx - 4.0f,  iy + 5.0f, 8.0f,  7.0f, 0.96f, 0.96f, 0.98f, 1.0f);
+        sim_hud_gpu_line(b, cx - 9.0f, iy + 12.0f, cx - 2.0f, iy + 23.0f, 1.2f, 0.85f, 0.88f, 0.94f, 0.95f);
+        sim_hud_gpu_line(b, cx + 9.0f, iy + 12.0f, cx + 2.0f, iy + 23.0f, 1.2f, 0.85f, 0.88f, 0.94f, 0.95f);
+        sim_hud_gpu_rect(b, cx - 4.5f, iy + 23.0f, 9.0f, 4.5f, 0.76f, 0.28f, 0.12f, 1.0f);
+    } else {
+        /* SIM_PART_FIN variants: RCS block, RTG, GridFin, Delta Wing, Tail Fin */
+        if (strncmp(pe->id, "rcs_", 4) == 0) {
+            sim_hud_gpu_rect(b, cx - 4.5f, cy - 4.5f, 9.0f, 9.0f, 0.68f, 0.72f, 0.78f, 1.0f);
+            sim_hud_gpu_line(b, cx - 11.0f, cy, cx + 11.0f, cy, 2.4f, 0.85f, 0.90f, 0.95f, 1.0f);
+            sim_hud_gpu_line(b, cx, cy - 11.0f, cx, cy + 11.0f, 2.4f, 0.85f, 0.90f, 0.95f, 1.0f);
+        } else if (strcmp(pe->id, "power_rtg") == 0) {
+            sim_hud_gpu_rect(b, cx - 5.5f, iy + 5.0f, 11.0f, 22.0f, 0.36f, 0.40f, 0.46f, 1.0f);
+            sim_hud_gpu_rect(b, cx - 9.0f, iy + 9.0f,  18.0f, 2.5f, 0.92f, 0.68f, 0.18f, 1.0f);
+            sim_hud_gpu_rect(b, cx - 9.0f, iy + 15.0f, 18.0f, 2.5f, 0.92f, 0.68f, 0.18f, 1.0f);
+            sim_hud_gpu_rect(b, cx - 9.0f, iy + 21.0f, 18.0f, 2.5f, 0.92f, 0.68f, 0.18f, 1.0f);
+        } else if (strcmp(pe->id, "aero_gridfin") == 0) {
+            sim_hud_gpu_rect(b, cx - 9.0f, cy - 9.0f, 18.0f, 18.0f, 0.22f, 0.25f, 0.30f, 1.0f);
+            for (int k = -1; k <= 1; ++k) {
+                sim_hud_gpu_line(b, cx - 9.0f, cy + (float)k * 5.0f, cx + 9.0f, cy + (float)k * 5.0f, 1.4f, 0.72f, 0.76f, 0.84f, 1.0f);
+                sim_hud_gpu_line(b, cx + (float)k * 5.0f, cy - 9.0f, cx + (float)k * 5.0f, cy + 9.0f, 1.4f, 0.72f, 0.76f, 0.84f, 1.0f);
+            }
+        } else if (strcmp(pe->id, "aero_wing") == 0) {
+            sim_hud_gpu_line(b, ix + 5.0f, iy + 6.0f,  ix + 26.0f, iy + 24.0f, 4.5f, 0.90f, 0.92f, 0.96f, 1.0f);
+            sim_hud_gpu_line(b, ix + 5.0f, iy + 24.0f, ix + 26.0f, iy + 24.0f, 4.0f, 0.76f, 0.80f, 0.86f, 1.0f);
+            sim_hud_gpu_rect(b, ix + 5.0f, iy + 11.0f, 11.0f, 13.0f, 0.86f, 0.89f, 0.94f, 1.0f);
+        } else {
+            /* Swept tail stabilizer fin */
+            sim_hud_gpu_line(b, ix + 8.0f, iy + 6.0f,  ix + 23.0f, iy + 22.0f, 4.0f, 0.34f, 0.38f, 0.46f, 1.0f);
+            sim_hud_gpu_rect(b, ix + 8.0f, iy + 12.0f, 9.0f, 14.0f, 0.24f, 0.28f, 0.34f, 1.0f);
+            sim_hud_gpu_line(b, ix + 8.0f, iy + 25.0f, ix + 24.0f, iy + 23.0f, 2.5f, 0.62f, 0.68f, 0.76f, 1.0f);
+        }
+    }
+}
+
 void sim_vab_append_hud(const SimVabState *vab, const SimModManager *mods,
                         SimHudGpuBatch *batch, float win_w, float win_h) {
     if (!vab || !vab->open || !batch || win_w < 640.0f || win_h < 400.0f) return;
@@ -1268,23 +1458,26 @@ void sim_vab_append_hud(const SimVabState *vab, const SimModManager *mods,
         const SimPartCatalogEntry *pe = &mods->catalog[cat_idxs[idx]];
         float ry = list_y + (float)r * 42.0f;
         sim_hud_gpu_rect(batch, lx + 8.0f, ry, lw - 16.0f, 38.0f, 0.07f, 0.11f, 0.17f, 0.88f);
-        sim_hud_gpu_text(batch, lx + 14.0f, ry + 5.0f, 12.0f, 0.94f, 0.98f, 1.00f, 1.0f, pe->title);
+        sv_draw_part_icon(batch, pe, lx + 11.0f, ry + 3.0f, 32.0f, 32.0f);
+        char short_title[28];
+        snprintf(short_title, sizeof(short_title), "%.21s", pe->title);
+        sim_hud_gpu_text(batch, lx + 48.0f, ry + 5.0f, 11.5f, 0.94f, 0.98f, 1.00f, 1.0f, short_title);
 
         char sub[72];
         if (pe->spec.thrust_vac_n > 1.0) {
-            snprintf(sub, sizeof(sub), "%.0f%s  Isp:%.0f  %.1f%s",
+            snprintf(sub, sizeof(sub), "%.0f%s Isp:%.0f %.1f%s",
                      pe->spec.thrust_vac_n * 1e-3, SIM_TR("kN", "кН"), pe->spec.isp_vac_s,
                      (pe->spec.dry_mass_kg + pe->spec.fuel_cap_kg) * 1e-3, SIM_TR("t", "т"));
         } else if (pe->spec.fuel_cap_kg > 1.0) {
-            snprintf(sub, sizeof(sub), "%s:%.1f%s  %s:%.1f%s  R:%.2f",
+            snprintf(sub, sizeof(sub), "%s:%.1f%s %s:%.1f%s",
                      SIM_TR("Fuel", "Топл"), pe->spec.fuel_cap_kg * 1e-3, SIM_TR("t", "т"),
-                     SIM_TR("Dry", "Сух"), pe->spec.dry_mass_kg * 1e-3, SIM_TR("t", "т"), pe->spec.radius_m);
+                     SIM_TR("Dry", "Сух"), pe->spec.dry_mass_kg * 1e-3, SIM_TR("t", "т"));
         } else {
-            snprintf(sub, sizeof(sub), "%s:%.2f%s  R:%.2f%s",
+            snprintf(sub, sizeof(sub), "%s:%.2f%s R:%.2f%s",
                      SIM_TR("Mass", "Масса"), pe->spec.dry_mass_kg * 1e-3, SIM_TR("t", "т"),
                      pe->spec.radius_m, SIM_TR("m", "м"));
         }
-        sim_hud_gpu_text(batch, lx + 14.0f, ry + 21.0f, 10.2f, 0.62f, 0.80f, 0.92f, 0.95f, sub);
+        sim_hud_gpu_text(batch, lx + 48.0f, ry + 21.0f, 9.8f, 0.62f, 0.80f, 0.92f, 0.95f, sub);
         sim_hud_gpu_rect(batch, lx + lw - 42.0f, ry + 7.0f, 28.0f, 24.0f, 0.12f, 0.44f, 0.24f, 0.92f);
         sim_hud_gpu_text(batch, lx + lw - 33.0f, ry + 12.0f, 13.0f, 1.0f, 1.0f, 1.0f, 1.0f, "+");
     }
@@ -1697,4 +1890,116 @@ SimVabEventKind sim_vab_handle_char(SimVabState *vab, SimModManager *mods, char 
         return sim_vab_save_current(vab, mods) ? SIM_VAB_EVT_SAVED : SIM_VAB_EVT_CONSUMED;
     }
     return SIM_VAB_EVT_NONE;
+}
+
+
+/* Analytical ray-cylinder intersection (axis-aligned along craft +Y) for direct 3D part clicking */
+static bool sv_ray_cylinder(Vec3d ro, Vec3d rd, double cx, double cz,
+                            double y0, double y1, double rad, double *out_t) {
+    double ox = ro.x - cx, oz = ro.z - cz;
+    double best = 1.0e30;
+    bool hit = false;
+
+    double a = rd.x * rd.x + rd.z * rd.z;
+    if (a > 1.0e-10) {
+        double b = 2.0 * (ox * rd.x + oz * rd.z);
+        double c = ox * ox + oz * oz - rad * rad;
+        double disc = b * b - 4.0 * a * c;
+        if (disc >= 0.0) {
+            double sq = sqrt(disc);
+            double ts[2] = { (-b - sq) / (2.0 * a), (-b + sq) / (2.0 * a) };
+            for (int k = 0; k < 2; ++k) {
+                if (ts[k] > 0.05 && ts[k] < best) {
+                    double yh = ro.y + rd.y * ts[k];
+                    if (yh >= y0 && yh <= y1) { best = ts[k]; hit = true; }
+                }
+            }
+        }
+    }
+    if (fabs(rd.y) > 1.0e-8) {
+        double ys[2] = { y0, y1 };
+        for (int k = 0; k < 2; ++k) {
+            double t = (ys[k] - ro.y) / rd.y;
+            if (t > 0.05 && t < best) {
+                double dx = (ro.x + rd.x * t) - cx;
+                double dz = (ro.z + rd.z * t) - cz;
+                if (dx * dx + dz * dz <= rad * rad) { best = t; hit = true; }
+            }
+        }
+    }
+    if (hit && out_t) *out_t = best;
+    return hit;
+}
+
+int32_t sim_vab_pick_part(SimVabState *vab, float mx, float my,
+                          float win_w, float win_h, double fov_y_rad) {
+    if (!vab || !vab->open || vab->part_count <= 0 || win_w < 10.0f || win_h < 10.0f) return -1;
+
+    Vec3d cam_pos;
+    Mat4f view_mat;
+    sim_vab_compute_camera(vab, &cam_pos, &view_mat);
+
+    double ndc_x = ((double)mx / (double)win_w) * 2.0 - 1.0;
+    double ndc_y = ((double)my / (double)win_h) * 2.0 - 1.0;
+    double aspect = (double)win_w / (double)win_h;
+    double tan_half = tan(fov_y_rad * 0.5);
+
+    Vec3d right = vec3d_make((double)view_mat.m[0],  (double)view_mat.m[4],  (double)view_mat.m[8]);
+    Vec3d up    = vec3d_make((double)view_mat.m[1],  (double)view_mat.m[5],  (double)view_mat.m[9]);
+    Vec3d fwd   = vec3d_make(-(double)view_mat.m[2], -(double)view_mat.m[6], -(double)view_mat.m[10]);
+    Vec3d ray_w = vec3d_norm(vec3d_add(fwd, vec3d_add(vec3d_scale(right, ndc_x * aspect * tan_half),
+                                                      vec3d_scale(up,   -ndc_y * tan_half))));
+
+    /* Transform world ray into craft-local coordinates (accounts for SPH horizontal rotation!) */
+    Vec3d ro = cam_pos;
+    Vec3d rd = ray_w;
+    if (vab->mode == SIM_VAB_MODE_SPH) {
+        ro = vec3d_make(cam_pos.x, cam_pos.z, 2.5 - cam_pos.y);
+        rd = vec3d_make(ray_w.x,   ray_w.z,  -ray_w.y);
+    }
+
+    int32_t best_idx = -1;
+    double best_t = 1.0e30;
+
+    for (int32_t i = 0; i < vab->part_count; ++i) {
+        const SimVabPart *vp = &vab->parts[i];
+        const SimPartSpec *p = &vp->spec;
+        int32_t sym = (p->symmetry > 0) ? p->symmetry : 1;
+        double rad = fmax((double)fmaxf(p->radius_m, p->top_radius_m), 0.35);
+        /* Give thin radial attachments slightly generous click hitbox for mouse & mobile fingers */
+        if (p->type == SIM_PART_LANDING_LEG || p->type == SIM_PART_SOLAR_PANEL ||
+            p->type == SIM_PART_FIN || p->type == SIM_PART_RADIAL_DECOUPLER) {
+            rad = fmax(rad * 1.9, 0.72);
+            if (p->type == SIM_PART_SOLAR_PANEL && vab->preview_solar_deploy > 0.25) {
+                rad = fmax(rad, (double)p->height_m * 0.95);
+            }
+        }
+        double y0 = (double)p->y_bottom_m;
+        double y1 = y0 + fmax((double)p->height_m, 0.45);
+        if (p->type == SIM_PART_BOOSTER) { y0 -= 1.1; y1 += (double)p->radius_m * 2.2; }
+
+        for (int32_t s = 0; s < sym; ++s) {
+            double ang = 2.0 * SIM_PI * (double)s / (double)sym;
+            double cx = (double)p->radial_offset_m * cos(ang);
+            double cz = (double)p->radial_offset_m * sin(ang);
+            double t = 0.0;
+            if (sv_ray_cylinder(ro, rd, cx, cz, y0, y1, rad, &t) && t < best_t) {
+                best_t = t;
+                best_idx = i;
+            }
+        }
+    }
+
+    if (best_idx >= 0) {
+        vab->selected_part = best_idx;
+        /* Auto-scroll right parts panel so picked part is immediately visible */
+        if (best_idx < vab->parts_scroll) vab->parts_scroll = best_idx;
+        else if (best_idx >= vab->parts_scroll + 8) vab->parts_scroll = best_idx - 7;
+        char msg[80];
+        snprintf(msg, sizeof(msg), "%s: %s (S%d)",
+                 SIM_TR("Selected", "Выбрано"),
+                 vab->parts[best_idx].label, vab->parts[best_idx].spec.stage_idx + 1);
+        sv_set_status(vab, msg);
+    }
+    return best_idx;
 }
