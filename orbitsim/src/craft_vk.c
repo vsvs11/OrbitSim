@@ -1493,8 +1493,11 @@ void craft_vk_draw_terrain(const CraftVk *c,
     cpc.up_dir[1]    = 1.0f;
     cpc.up_dir[2]    = 0.0f;
     cpc.up_dir[3]    = sim_clampf((float)patm, 0.0f, 1.0f);
+    float alt_fade = 1.0f - sim_smoothstepf(22000.0f, 41000.0f, (float)cam_alt);
+    if (alt_fade <= 0.005f) return;
+
     cpc.fx_params[0] = time_s;
-    cpc.fx_params[1] = 0.0f;
+    cpc.fx_params[1] = alt_fade; /* Smooth orbital altitude dissolve [0..1] */
     cpc.fx_params[2] = 1.0f / (float)SIM_SHADOW_MAP_SIZE;
     cpc.fx_params[3] = 0.0022f;
 

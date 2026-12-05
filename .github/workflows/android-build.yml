@@ -86,7 +86,7 @@ jobs:
           cp -r android/third_party/SDL2/android-project/app/src/main/java/org/libsdl \
                 android/app/src/main/java/org/libsdl
 
-      - name: Compile all 23 Vulkan GLSL 450 shaders -> APK assets/shaders/*.spv
+      - name: Compile all 25 Vulkan GLSL 450 shaders -> APK assets/shaders/*.spv
         shell: bash
         run: |
           set -euo pipefail

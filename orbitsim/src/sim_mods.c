@@ -1504,21 +1504,21 @@ bool sim_mods_apply_planet_textures(const SimModManager *mgr, SimBodyId body_id,
         if (sm_find_tex_in_dir(pdir, stem, path, sizeof(path)) &&
             sim_mods_load_image_rgba(path, inout_tex->width, inout_tex->height, &img, &iw, &ih)) {
             sm_blit_resample_rgba(img, iw, ih, inout_tex->detail_aux,
-                                  inout_tex->width, inout_tex->height, 0x02U, 0, 1);
+                                  inout_tex->width, inout_tex->height, 0x04U, 0, 2);
             free(img); applied = true;
         }
         snprintf(stem, sizeof(stem), "%s_night", low);
         if (sm_find_tex_in_dir(pdir, stem, path, sizeof(path)) &&
             sim_mods_load_image_rgba(path, inout_tex->width, inout_tex->height, &img, &iw, &ih)) {
             sm_blit_resample_rgba(img, iw, ih, inout_tex->detail_aux,
-                                  inout_tex->width, inout_tex->height, 0x04U, 0, 2);
+                                  inout_tex->width, inout_tex->height, 0x08U, 0, 3);
             free(img); applied = true;
         }
         snprintf(stem, sizeof(stem), "%s_normal", low);
         if (sm_find_tex_in_dir(pdir, stem, path, sizeof(path)) &&
             sim_mods_load_image_rgba(path, inout_tex->width, inout_tex->height, &img, &iw, &ih)) {
             sm_blit_resample_rgba(img, iw, ih, inout_tex->detail_aux,
-                                  inout_tex->width, inout_tex->height, 0x01U, 0, 0);
+                                  inout_tex->width, inout_tex->height, 0x03U, -1, -1);
             free(img); applied = true;
         }
     }
@@ -1532,12 +1532,16 @@ bool sim_mods_apply_planet_textures(const SimModManager *mgr, SimBodyId body_id,
             sm_blit_resample_rgba(img, iw, ih, inout_tex->albedo_spec, inout_tex->width, inout_tex->height, 0x07U, -1, -1);
             free(img); applied = true;
         }
+        if (md->normal_path[0] && sim_mods_load_image_rgba(md->normal_path, inout_tex->width, inout_tex->height, &img, &iw, &ih)) {
+            sm_blit_resample_rgba(img, iw, ih, inout_tex->detail_aux, inout_tex->width, inout_tex->height, 0x03U, -1, -1);
+            free(img); applied = true;
+        }
         if (md->clouds_path[0] && sim_mods_load_image_rgba(md->clouds_path, inout_tex->width, inout_tex->height, &img, &iw, &ih)) {
-            sm_blit_resample_rgba(img, iw, ih, inout_tex->detail_aux, inout_tex->width, inout_tex->height, 0x02U, 0, 1);
+            sm_blit_resample_rgba(img, iw, ih, inout_tex->detail_aux, inout_tex->width, inout_tex->height, 0x04U, 0, 2);
             free(img); applied = true;
         }
         if (md->night_path[0] && sim_mods_load_image_rgba(md->night_path, inout_tex->width, inout_tex->height, &img, &iw, &ih)) {
-            sm_blit_resample_rgba(img, iw, ih, inout_tex->detail_aux, inout_tex->width, inout_tex->height, 0x04U, 0, 2);
+            sm_blit_resample_rgba(img, iw, ih, inout_tex->detail_aux, inout_tex->width, inout_tex->height, 0x08U, 0, 3);
             free(img); applied = true;
         }
     }

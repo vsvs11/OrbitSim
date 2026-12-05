@@ -14,8 +14,8 @@ android {
         applicationId "com.vsvs11.orbitsim"
         minSdk 26
         targetSdk 34
-        versionCode 66
-        versionName "0.6.6-perf2-audio"
+        versionCode 67
+        versionName "0.6.7-hd-planets"
 
         ndk {
             abiFilters.addAll(abiList)

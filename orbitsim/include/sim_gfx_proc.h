@@ -71,7 +71,7 @@ typedef struct {
     uint32_t width;
     uint32_t height;
     uint8_t *albedo_spec; /* RGBA8: RGB = albedo, A = specular/smoothness mask */
-    uint8_t *detail_aux;  /* RGBA8: R = height, G = clouds, B = night/lava glow, A = glow type */
+    uint8_t *detail_aux;  /* RGBA8: R = tangent dX, G = tangent dY, B = clouds, A = night/lava */
 } SimPlanetTextures;
 
 typedef struct {
@@ -441,8 +441,8 @@ static inline bool sim_generate_detail_texture(SimDetailTexture *out, uint32_t s
         }
     }
 
-    /* Convert heightfield to crisp tangent-space normal perturbation via Sobel gradient */
-    float n_gain = is_rock_type ? 4.2f : 3.2f;
+    /* Convert heightfield to smooth tangent-space normal perturbation via Sobel gradient */
+    float n_gain = is_rock_type ? 2.8f : 2.0f;
     for (uint32_t y = 0; y < size; ++y) {
         uint32_t ym = (y + size - 1) % size;
         uint32_t yp = (y + 1) % size;
@@ -466,12 +466,12 @@ static inline bool sim_generate_detail_texture(SimDetailTexture *out, uint32_t s
             float dx_n = sim_clampf(0.5f + gx * n_gain, 0.0f, 1.0f);
             float dy_n = sim_clampf(0.5f + gy * n_gain, 0.0f, 1.0f);
 
-            /* High-pass micro-albedo contrast centered at 0.5 (neutral = 1.0x) */
+            /* Balanced micro-albedo variation centered cleanly at 0.5 (zero dark/blotchy noise) */
             float avg = (tl + tc + tr + ml + mr + bl + bc + br) * 0.125f;
-            float hp = (mc - avg) * 2.4f;
+            float hp = (mc - avg) * 1.35f;
             float alb_det = is_rock_type
-                                ? sim_clampf(aux[(size_t)y * size + x] + hp, 0.08f, 0.96f)
-                                : sim_clampf(0.50f + (mc - 0.50f) * 0.72f + hp * 1.15f, 0.12f, 0.92f);
+                                ? sim_clampf(0.50f + (aux[(size_t)y * size + x] - 0.50f) * 0.58f + hp, 0.22f, 0.82f)
+                                : sim_clampf(0.50f + (mc - 0.50f) * 0.45f + hp * 0.65f, 0.26f, 0.78f);
 
             size_t off = ((size_t)y * size + x) * 4;
             out->rgba[off + 0] = sim_f2u8(dx_n);
@@ -661,9 +661,11 @@ static inline bool sim_generate_planet_textures(SimPlanetTextures *out,
     size_t px_count = (size_t)width * (size_t)height;
     out->albedo_spec = (uint8_t *)malloc(px_count * 4);
     out->detail_aux  = (uint8_t *)malloc(px_count * 4);
+    float *hbuf      = (float *)malloc(px_count * sizeof(float));
     float *sin_phi   = (float *)malloc((size_t)width * sizeof(float));
     float *cos_phi   = (float *)malloc((size_t)width * sizeof(float));
-    if (!out->albedo_spec || !out->detail_aux || !sin_phi || !cos_phi) {
+    if (!out->albedo_spec || !out->detail_aux || !hbuf || !sin_phi || !cos_phi) {
+        free(hbuf);
         free(sin_phi);
         free(cos_phi);
         sim_planet_textures_free(out);
@@ -691,11 +693,10 @@ static inline bool sim_generate_planet_textures(SimPlanetTextures *out,
             float nz = st * cos_phi[x];
 
             float r = 0.5f, g = 0.5f, b = 0.5f;
-            float spec = 0.05f;
+            float spec = 0.04f;
             float height_val = 0.5f;
             float cloud_val = 0.0f;
             float night_val = 0.0f;
-            float glow_type = 0.0f;
 
             switch (surf) {
             case SIM_SURF_STAR: {
@@ -710,107 +711,142 @@ static inline bool sim_generate_planet_textures(SimPlanetTextures *out,
                 r = sim_lerpf(0.95f, 1.00f, t);
                 g = sim_lerpf(0.36f, 0.92f, t);
                 b = sim_lerpf(0.06f, 0.58f, t * t);
-                height_val = t;
+                height_val = 0.5f;
                 break;
             }
 
             case SIM_SURF_EARTH_LIKE: {
+                /* Exact match to sim_terrain.h macro continents + rich multi-biome Earth palettes */
                 float wx = sim_fbm3d(nx * 2.1f + 2.1f, ny * 2.1f, nz * 2.1f, 3, seed + 17U);
                 float wy = sim_fbm3d(nx * 2.1f, ny * 2.1f + 3.7f, nz * 2.1f, 3, seed + 31U);
                 float cont = sim_fbm3d(nx * 2.5f + wx * 0.65f, ny * 2.5f + wy * 0.65f, nz * 2.5f, 6, seed);
                 float mtn = sim_ridged3d(nx * 8.5f, ny * 8.5f, nz * 8.5f, 4, seed + 71U);
                 float moist = sim_fbm3d(nx * 4.0f - 1.3f, ny * 4.0f, nz * 4.0f + 0.8f, 3, seed + 113U);
+                float micro = sim_fbm3d(nx * 26.0f, ny * 26.0f, nz * 26.0f, 2, seed + 163U);
 
-                float sea_level = 0.025f;
+                const float sea_level = 0.025f;
                 float polar_ice = sim_smoothstepf(0.84f, 0.91f, lat + cont * 0.07f);
 
                 if (cont < sea_level) {
-                    float depth = sim_clampf((sea_level - cont) * 3.0f, 0.0f, 1.0f);
-                    float shelf = 1.0f - sim_smoothstepf(0.0f, 0.18f, depth);
-                    r = sim_lerpf(0.012f, 0.055f, shelf);
-                    g = sim_lerpf(0.058f, 0.290f, shelf);
-                    b = sim_lerpf(0.210f, 0.520f, shelf);
+                    /* Deep navy abyss -> rich cobalt -> turquoise coastal shelf (zero flat cyan!) */
+                    float depth = sim_clampf((sea_level - cont) * 3.2f, 0.0f, 1.0f);
+                    float shelf = 1.0f - sim_smoothstepf(0.0f, 0.14f, depth);
+                    float mid   = 1.0f - sim_smoothstepf(0.10f, 0.55f, depth);
+                    r = sim_lerpf(0.012f, 0.024f, mid);
+                    g = sim_lerpf(0.044f, 0.115f, mid);
+                    b = sim_lerpf(0.145f, 0.275f, mid);
+                    r = sim_lerpf(r, 0.055f, shelf * 0.85f);
+                    g = sim_lerpf(g, 0.305f, shelf * 0.85f);
+                    b = sim_lerpf(b, 0.445f, shelf * 0.85f);
+                    /* Subtle ocean bathymetry nuance */
+                    float bathy = 0.94f + 0.06f * micro;
+                    r *= bathy; g *= bathy; b *= bathy;
                     spec = 0.94f;
                     height_val = 0.24f;
                 } else {
                     float elev = sim_clampf((cont - sea_level) * 2.4f, 0.0f, 1.0f);
                     float peak = elev * (0.42f + 1.05f * mtn);
-                    height_val = sim_clampf(0.30f + peak * 0.70f, 0.30f, 1.0f);
+                    height_val = sim_clampf(0.28f + peak * 0.72f + micro * 0.025f, 0.28f, 1.0f);
 
-                    float arid_belt = expf(-((lat - 0.34f) * (lat - 0.34f)) / 0.052f);
-                    float dryness = sim_clampf(arid_belt * 0.88f - moist * 0.55f, 0.0f, 1.0f);
+                    /* Realistic climate belts: tropical rainforest -> subtropical desert -> temperate -> boreal/tundra */
+                    float arid_belt = expf(-((lat - 0.33f) * (lat - 0.33f)) / 0.045f);
+                    float dryness = sim_clampf(arid_belt * 0.92f - moist * 0.52f + micro * 0.08f, 0.0f, 1.0f);
+                    float tropical = 1.0f - sim_smoothstepf(0.12f, 0.32f, lat);
+                    float boreal = sim_smoothstepf(0.56f, 0.78f, lat);
 
-                    /* Crisp shoreline sand transition */
-                    float beach = 1.0f - sim_smoothstepf(0.0f, 0.045f, elev);
-                    float fr = sim_lerpf(0.08f, 0.22f, elev);
-                    float fg = sim_lerpf(0.28f, 0.36f, elev);
-                    float fb = sim_lerpf(0.07f, 0.12f, elev);
+                    /* Lush rainforest vs temperate olive-green vs steppe */
+                    float gr_r = sim_lerpf(0.125f, 0.068f, tropical);
+                    float gr_g = sim_lerpf(0.275f, 0.215f, tropical);
+                    float gr_b = sim_lerpf(0.088f, 0.062f, tropical);
 
-                    float dr = 0.66f, dg = 0.53f, db = 0.30f;
-                    r = sim_lerpf(fr, dr, dryness);
-                    g = sim_lerpf(fg, dg, dryness);
-                    b = sim_lerpf(fb, db, dryness);
+                    /* Subtle elevation + moisture patchiness (natural satellite view) */
+                    float patch = sim_clampf(0.5f + moist * 0.45f + micro * 0.30f, 0.0f, 1.0f);
+                    float veg_r = sim_lerpf(gr_r * 1.38f, gr_r * 0.78f, patch);
+                    float veg_g = sim_lerpf(gr_g * 1.15f, gr_g * 0.84f, patch);
+                    float veg_b = sim_lerpf(gr_b * 1.18f, gr_b * 0.85f, patch);
 
-                    r = sim_lerpf(r, 0.68f, beach * 0.72f);
-                    g = sim_lerpf(g, 0.61f, beach * 0.72f);
-                    b = sim_lerpf(b, 0.42f, beach * 0.72f);
+                    /* Subarctic tundra olive-brown tint */
+                    veg_r = sim_lerpf(veg_r, 0.26f, boreal * 0.60f);
+                    veg_g = sim_lerpf(veg_g, 0.27f, boreal * 0.60f);
+                    veg_b = sim_lerpf(veg_b, 0.19f, boreal * 0.60f);
 
-                    float rock_m = sim_smoothstepf(0.42f, 0.70f, peak);
-                    r = sim_lerpf(r, 0.39f, rock_m);
-                    g = sim_lerpf(g, 0.36f, rock_m);
-                    b = sim_lerpf(b, 0.33f, rock_m);
+                    /* Warm ochre / terracotta deserts with dune tone variation */
+                    float d_var = 0.88f + 0.22f * micro;
+                    float dr = 0.64f * d_var, dg = 0.50f * d_var, db = 0.30f * d_var;
+                    r = sim_lerpf(veg_r, dr, sim_smoothstepf(0.22f, 0.78f, dryness));
+                    g = sim_lerpf(veg_g, dg, sim_smoothstepf(0.22f, 0.78f, dryness));
+                    b = sim_lerpf(veg_b, db, sim_smoothstepf(0.22f, 0.78f, dryness));
 
-                    float snow_m = sim_smoothstepf(0.66f, 0.84f, peak + lat * 0.28f);
+                    /* Thin coastal sand rim */
+                    float beach = 1.0f - sim_smoothstepf(0.0f, 0.030f, elev);
+                    r = sim_lerpf(r, 0.64f, beach * 0.55f);
+                    g = sim_lerpf(g, 0.57f, beach * 0.55f);
+                    b = sim_lerpf(b, 0.40f, beach * 0.55f);
+
+                    /* Rugged mountain granite spines */
+                    float rock_m = sim_smoothstepf(0.38f, 0.68f, peak);
+                    float r_var = 0.86f + 0.28f * mtn;
+                    r = sim_lerpf(r, 0.34f * r_var, rock_m);
+                    g = sim_lerpf(g, 0.31f * r_var, rock_m);
+                    b = sim_lerpf(b, 0.29f * r_var, rock_m);
+
+                    /* Crisp alpine snowlines */
+                    float snow_m = sim_smoothstepf(0.64f, 0.82f, peak + lat * 0.28f);
                     r = sim_lerpf(r, 0.90f, snow_m);
                     g = sim_lerpf(g, 0.93f, snow_m);
                     b = sim_lerpf(b, 0.97f, snow_m);
-                    spec = sim_lerpf(0.05f, 0.36f, snow_m);
+                    spec = sim_lerpf(0.04f, 0.34f, snow_m);
 
+                    /* Coastal & temperate urban night light clusters */
                     float coast = 1.0f - sim_smoothstepf(0.0f, 0.24f, elev);
                     float hab_lat = 1.0f - sim_smoothstepf(0.55f, 0.78f, lat);
                     float urban_raw = sim_fbm3d(nx * 18.0f, ny * 18.0f, nz * 18.0f, 3, seed + 241U);
                     float urban_fine = sim_vnoise3d(nx * 56.0f, ny * 56.0f, nz * 56.0f, seed + 307U);
-                    float cluster = sim_smoothstepf(0.18f, 0.56f, urban_raw + coast * 0.26f - dryness * 0.35f);
-                    night_val = sim_clampf(cluster * urban_fine * urban_fine * hab_lat * 1.55f, 0.0f, 1.0f);
+                    float cluster = sim_smoothstepf(0.16f, 0.54f, urban_raw + coast * 0.28f - dryness * 0.36f);
+                    night_val = sim_clampf(cluster * urban_fine * urban_fine * hab_lat * 1.65f, 0.0f, 1.0f);
                 }
 
                 if (polar_ice > 0.01f) {
                     r = sim_lerpf(r, 0.90f, polar_ice);
                     g = sim_lerpf(g, 0.93f, polar_ice);
                     b = sim_lerpf(b, 0.97f, polar_ice);
-                    spec = sim_lerpf(spec, 0.45f, polar_ice);
+                    spec = sim_lerpf(spec, 0.42f, polar_ice);
                     night_val *= (1.0f - polar_ice);
                 }
 
-                float sw = sim_fbm3d(nx * 3.2f, ny * 4.0f, nz * 3.2f, 3, seed + 401U);
-                float cl = sim_fbm3d(nx * 5.2f + sw * 1.15f, ny * 6.2f, nz * 5.2f - sw * 1.15f, 5, seed + 467U);
-                cloud_val = sim_smoothstepf(0.06f, 0.52f, cl + 0.09f * sinf(ny * 10.0f));
+                /* Realistic curled global weather bands + mid-latitude cyclones */
+                float sw1 = sim_fbm3d(nx * 2.8f, ny * 3.4f, nz * 2.8f, 3, seed + 401U);
+                float sw2 = sim_fbm3d(nx * 2.8f + 4.3f, ny * 3.4f - 1.9f, nz * 2.8f, 2, seed + 433U);
+                float cl = sim_fbm3d(nx * 4.8f + sw1 * 1.25f, ny * 6.0f + sw2 * 0.65f, nz * 4.8f - sw1 * 1.25f, 5, seed + 467U);
+                float itcz = 0.08f * expf(-(lat * lat) / 0.025f) + 0.09f * expf(-((lat - 0.56f) * (lat - 0.56f)) / 0.032f);
+                cloud_val = sim_smoothstepf(0.05f, 0.48f, cl + itcz);
                 break;
             }
 
             case SIM_SURF_MARS_LIKE: {
                 float base = sim_fbm3d(nx * 3.2f, ny * 3.2f, nz * 3.2f, 5, seed);
                 float ridge = sim_ridged3d(nx * 9.0f, ny * 9.0f, nz * 9.0f, 4, seed + 41U);
+                float dust_n = sim_fbm3d(nx * 22.0f, ny * 22.0f, nz * 22.0f, 2, seed + 177U);
                 float rim1 = 0.0f, rim2 = 0.0f;
                 float cr1 = sim_craters3d(nx, ny, nz, 5.5f, seed + 83U, &rim1);
                 float cr2 = sim_craters3d(nx, ny, nz, 14.0f, seed + 139U, &rim2) * 0.48f;
-                float h = sim_clampf(0.50f + 0.24f * base + 0.26f * (ridge - 0.4f) + 0.30f * (cr1 + cr2), 0.0f, 1.0f);
+                float h = sim_clampf(0.50f + 0.24f * base + 0.26f * (ridge - 0.4f) + 0.30f * (cr1 + cr2) + 0.04f * dust_n, 0.0f, 1.0f);
                 height_val = h;
 
-                float dark_reg = sim_smoothstepf(0.16f, -0.32f, base);
-                float ejecta = sim_clampf((rim1 + rim2 * 0.6f) * 0.45f, 0.0f, 0.25f);
-                r = sim_clampf(sim_lerpf(0.72f, 0.32f, dark_reg) * (0.72f + 0.45f * h) + ejecta, 0.0f, 1.0f);
-                g = sim_clampf(sim_lerpf(0.32f, 0.16f, dark_reg) * (0.70f + 0.42f * h) + ejecta * 0.65f, 0.0f, 1.0f);
-                b = sim_clampf(sim_lerpf(0.15f, 0.10f, dark_reg) * (0.70f + 0.38f * h) + ejecta * 0.45f, 0.0f, 1.0f);
+                float dark_reg = sim_smoothstepf(0.14f, -0.34f, base);
+                float ejecta = sim_clampf((rim1 + rim2 * 0.6f) * 0.42f, 0.0f, 0.24f);
+                r = sim_clampf(sim_lerpf(0.70f, 0.30f, dark_reg) * (0.74f + 0.42f * h) + ejecta, 0.0f, 1.0f);
+                g = sim_clampf(sim_lerpf(0.32f, 0.15f, dark_reg) * (0.72f + 0.38f * h) + ejecta * 0.62f, 0.0f, 1.0f);
+                b = sim_clampf(sim_lerpf(0.16f, 0.10f, dark_reg) * (0.70f + 0.34f * h) + ejecta * 0.42f, 0.0f, 1.0f);
 
                 float ice = sim_smoothstepf(0.89f, 0.94f, lat + base * 0.04f);
                 r = sim_lerpf(r, 0.92f, ice);
                 g = sim_lerpf(g, 0.89f, ice);
                 b = sim_lerpf(b, 0.86f, ice);
-                spec = sim_lerpf(0.04f, 0.28f, ice);
+                spec = sim_lerpf(0.03f, 0.28f, ice);
 
                 float dust = sim_fbm3d(nx * 4.5f, ny * 4.5f, nz * 4.5f, 3, seed + 211U);
-                cloud_val = sim_smoothstepf(0.30f, 0.72f, dust);
+                cloud_val = sim_smoothstepf(0.32f, 0.74f, dust);
                 break;
             }
 
@@ -819,12 +855,12 @@ static inline bool sim_generate_planet_textures(SimPlanetTextures *out,
                 float chevron = sinf(ny * 12.0f + swirl * 3.6f + nx * 1.5f);
                 float fine = sim_fbm3d(nx * 8.0f + swirl, ny * 6.0f, nz * 8.0f, 4, seed + 73U);
                 float t = sim_clampf(0.52f + 0.26f * chevron + 0.22f * fine, 0.0f, 1.0f);
-                r = sim_lerpf(0.66f, 0.96f, t);
-                g = sim_lerpf(0.46f, 0.83f, t);
-                b = sim_lerpf(0.20f, 0.50f, t);
+                r = sim_lerpf(0.68f, 0.96f, t);
+                g = sim_lerpf(0.49f, 0.85f, t);
+                b = sim_lerpf(0.24f, 0.54f, t);
                 height_val = t;
                 cloud_val = sim_smoothstepf(0.15f, 0.85f, t);
-                spec = 0.08f;
+                spec = 0.06f;
                 break;
             }
 
@@ -908,7 +944,6 @@ static inline bool sim_generate_planet_textures(SimPlanetTextures *out,
                     g = sim_lerpf(g, 0.10f, hot);
                     b = sim_lerpf(b, 0.07f, hot);
                     night_val = hot;
-                    glow_type = 1.0f;
                 }
                 height_val = sim_clampf(0.50f + 0.25f * sulf + 0.38f * cald, 0.0f, 1.0f);
                 break;
@@ -929,24 +964,24 @@ static inline bool sim_generate_planet_textures(SimPlanetTextures *out,
 
             case SIM_SURF_ROCKY_CRATERED:
             default: {
-                /* High-contrast crisp lunar/mercurian maria + sharp multi-scale impact craters & bright rims */
-                float maria = sim_fbm3d(nx * 2.5f, ny * 2.5f, nz * 2.5f, 5, seed);
-                float ridge = sim_ridged3d(nx * 9.5f, ny * 9.5f, nz * 9.5f, 4, seed + 47U);
-                float detail = sim_fbm3d(nx * 18.0f, ny * 18.0f, nz * 18.0f, 3, seed + 67U);
+                /* Photorealistic Moon / Mercury / Phobos: dark basalt maria + crisp multi-scale craters & rays */
+                float maria  = sim_fbm3d(nx * 2.5f, ny * 2.5f, nz * 2.5f, 5, seed);
+                float ridge  = sim_ridged3d(nx * 9.5f, ny * 9.5f, nz * 9.5f, 4, seed + 47U);
+                float detail = sim_fbm3d(nx * 22.0f, ny * 22.0f, nz * 22.0f, 3, seed + 67U);
                 float rim1 = 0.0f, rim2 = 0.0f, rim3 = 0.0f;
                 float cr1 = sim_craters3d(nx, ny, nz, 4.5f,  seed + 101U, &rim1);
                 float cr2 = sim_craters3d(nx, ny, nz, 12.5f, seed + 193U, &rim2) * 0.58f;
-                float cr3 = sim_craters3d(nx, ny, nz, 28.0f, seed + 281U, &rim3) * 0.30f;
+                float cr3 = sim_craters3d(nx, ny, nz, 28.0f, seed + 281U, &rim3) * 0.32f;
                 float cr = cr1 + cr2 + cr3;
-                float rims = rim1 * 0.55f + rim2 * 0.35f + rim3 * 0.22f;
+                float rims = rim1 * 0.52f + rim2 * 0.34f + rim3 * 0.20f;
 
                 float mare_mask = sim_smoothstepf(-0.02f, -0.26f, maria);
-                float albedo = sim_lerpf(0.58f, 0.20f, mare_mask)
-                             + 0.14f * (ridge - 0.45f)
-                             + 0.10f * detail
-                             + 0.16f * cr
-                             + 0.22f * rims;
-                albedo = sim_clampf(albedo, 0.10f, 0.90f);
+                float albedo = sim_lerpf(0.56f, 0.21f, mare_mask)
+                             + 0.12f * (ridge - 0.45f)
+                             + 0.08f * detail
+                             + 0.14f * cr
+                             + 0.20f * rims;
+                albedo = sim_clampf(albedo, 0.11f, 0.88f);
 
                 float warm = (id == SIM_BODY_PHOBOS) ? 1.08f : ((id == SIM_BODY_MERCURY) ? 1.04f : 1.00f);
                 float cool = (id == SIM_BODY_PHOBOS) ? 0.85f : ((id == SIM_BODY_MERCURY) ? 0.94f : 1.02f);
@@ -954,35 +989,75 @@ static inline bool sim_generate_planet_textures(SimPlanetTextures *out,
                 g = sim_clampf(albedo, 0.0f, 1.0f);
                 b = sim_clampf(albedo * cool, 0.0f, 1.0f);
 
-                height_val = sim_clampf(0.52f + 0.16f * maria + 0.16f * (ridge - 0.4f) + 0.44f * cr, 0.0f, 1.0f);
+                height_val = sim_clampf(0.52f + 0.16f * maria + 0.16f * (ridge - 0.4f) + 0.44f * cr + 0.03f * detail, 0.0f, 1.0f);
                 spec = 0.02f;
                 break;
             }
             }
 
-            size_t off = ((size_t)y * (size_t)width + (size_t)x) * 4;
+            size_t idx = (size_t)y * (size_t)width + (size_t)x;
+            hbuf[idx] = height_val;
+
+            size_t off = idx * 4U;
             out->albedo_spec[off + 0] = sim_f2u8(r);
             out->albedo_spec[off + 1] = sim_f2u8(g);
             out->albedo_spec[off + 2] = sim_f2u8(b);
             out->albedo_spec[off + 3] = sim_f2u8(spec);
 
-            out->detail_aux[off + 0] = sim_f2u8(height_val);
-            out->detail_aux[off + 1] = sim_f2u8(cloud_val);
-            out->detail_aux[off + 2] = sim_f2u8(night_val);
-            out->detail_aux[off + 3] = sim_f2u8(glow_type);
+            /* RG filled below with pre-baked latitude-corrected Sobel tangent-space normal! */
+            out->detail_aux[off + 0] = 128U;
+            out->detail_aux[off + 1] = 128U;
+            out->detail_aux[off + 2] = sim_f2u8(cloud_val);
+            out->detail_aux[off + 3] = sim_f2u8(night_val);
         }
     }
 
-    free(sin_phi);
-    free(cos_phi);
+    /* Pre-bake clean float32 Sobel tangent-space normal map into detail_aux.rg!
+     * Saves 2 texture taps/pixel in planet.frag AND eliminates 8-bit height stair-stepping! */
+    bool bake_normals = (surf != SIM_SURF_STAR);
+    if (bake_normals) {
+        /* Scale normal gain gently by map resolution so 2048x1024 and 512x256 have matching relief */
+        float res_scale = (float)width / 1024.0f;
+        float base_gain = (surf == SIM_SURF_ROCKY_CRATERED || surf == SIM_SURF_MARS_LIKE) ? 2.45f
+                        : ((surf == SIM_SURF_EARTH_LIKE || surf == SIM_SURF_VOLCANIC_IO || surf == SIM_SURF_ICE_EUROPA) ? 2.05f : 0.45f);
+        float gain = base_gain * res_scale;
 
-    /* Unsharp mask sharpening for crisp crater rims, coastlines & ridges */
-    if (surf == SIM_SURF_ROCKY_CRATERED || surf == SIM_SURF_MARS_LIKE ||
-        surf == SIM_SURF_EARTH_LIKE || surf == SIM_SURF_ICE_EUROPA) {
-        sim_sharpen_rgba_inplace(out->albedo_spec, width, height, 0.65f, false);
-        sim_sharpen_rgba_inplace(out->detail_aux,  width, height, 0.75f, true);
+        for (uint32_t y = 0; y < height; ++y) {
+            uint32_t ym = (y > 0) ? (y - 1U) : 0U;
+            uint32_t yp = (y + 1U < height) ? (y + 1U) : (height - 1U);
+            double theta = (((double)y + 0.5) / (double)height) * SIM_PI;
+            float sin_t = (float)sin(theta);
+            /* Gently damp horizontal gradient right at the poles to prevent pinch artifacts */
+            float pole_atten = sim_smoothstepf(0.06f, 0.24f, sin_t);
+            float inv_sin = (sin_t > 0.18f) ? (1.0f / sin_t) : (1.0f / 0.18f);
+            /* Equirectangular pixel aspect: dPhi = 2*pi/W, dTheta = pi/H (exact 1:1 when W=2H) */
+            float gx_scale = gain * 0.25f * inv_sin * pole_atten;
+            float gy_scale = gain * 0.25f;
+
+            const float *r_m = hbuf + (size_t)ym * width;
+            const float *r_c = hbuf + (size_t)y  * width;
+            const float *r_p = hbuf + (size_t)yp * width;
+
+            for (uint32_t x = 0; x < width; ++x) {
+                uint32_t xm = (x > 0) ? (x - 1U) : (width - 1U);
+                uint32_t xp = (x + 1U < width) ? (x + 1U) : 0U;
+
+                float gx = (r_m[xp] + 2.0f * r_c[xp] + r_p[xp]) - (r_m[xm] + 2.0f * r_c[xm] + r_p[xm]);
+                float gy = (r_p[xm] + 2.0f * r_p[x ] + r_p[xp]) - (r_m[xm] + 2.0f * r_m[x ] + r_m[xp]);
+
+                float dx = sim_clampf(gx * gx_scale, -1.0f, 1.0f);
+                float dy = sim_clampf(gy * gy_scale, -1.0f, 1.0f);
+
+                size_t off = ((size_t)y * (size_t)width + (size_t)x) * 4U;
+                out->detail_aux[off + 0] = sim_f2u8(dx * 0.5f + 0.5f);
+                out->detail_aux[off + 1] = sim_f2u8(dy * 0.5f + 0.5f);
+            }
+        }
     }
 
+    free(hbuf);
+    free(sin_phi);
+    free(cos_phi);
     return true;
 }
 

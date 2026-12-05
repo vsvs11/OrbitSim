@@ -31,6 +31,18 @@ public class OrbitSimActivity extends SDLActivity {
     }
 
     @Override
+    protected void onDestroy() {
+        boolean finishing = isFinishing();
+        super.onDestroy();
+        /* When the user explicitly exits/finishes the Activity, terminate the process cleanly
+         * so a subsequent launch starts with fresh SDL2 + Vulkan ICD state instead of crashing
+         * on reused native globals/driver handles. Home/Recents minimize does NOT trigger this. */
+        if (finishing) {
+            System.exit(0);
+        }
+    }
+
+    @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
         if (hasFocus) {

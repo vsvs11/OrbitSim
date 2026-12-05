@@ -128,6 +128,10 @@ typedef struct {
     VkFence in_flight[MAX_FRAMES_IN_FLIGHT];
     uint32_t current_frame;
     bool framebuffer_resized;
+    bool surface_paused;
+    bool need_surface_rebuild;
+    bool app_terminating;
+    SDL_mutex *render_mutex;
 
     /* Stage 4.5B: 3 pre-generated static Planet LODs + 2 Atmosphere LODs */
     GpuMesh planet_lod[3]; /* LOD0: 64x32, LOD1: 32x16, LOD2: 16x8 */
@@ -209,11 +213,10 @@ static void asset_gen_range_fn(uint32_t start, uint32_t end, uint32_t tid, void 
     for (uint32_t item = start; item < end; ++item) {
         if (item < (uint32_t)SIM_BODY_COUNT) {
             int id = (int)item;
-            bool is_hero = (id == SIM_BODY_EARTH || id == SIM_BODY_MOON || id == SIM_BODY_MARS ||
-                            id == SIM_BODY_JUPITER || id == SIM_BODY_SATURN);
-            bool is_small_moon = (id == SIM_BODY_PHOBOS || id == SIM_BODY_IO || id == SIM_BODY_EUROPA);
-            uint32_t w = is_hero ? 1024U : (is_small_moon ? 256U : 512U);
-            uint32_t h = is_hero ? 512U  : (is_small_moon ? 128U : 256U);
+            bool is_uhd = (id == SIM_BODY_EARTH || id == SIM_BODY_MOON || id == SIM_BODY_MARS);
+            bool is_hd  = (id == SIM_BODY_JUPITER || id == SIM_BODY_SATURN);
+            uint32_t w = is_uhd ? 2048U : (is_hd ? 1024U : 512U);
+            uint32_t h = is_uhd ? 1024U : (is_hd ? 512U  : 256U);
             if (!sim_generate_planet_textures(&b->planets[id], (SimBodyId)id,
                                               b->sys->bodies[id].surface_type, w, h)) {
                 atomic_store_explicit(&b->failed, 1, memory_order_relaxed);
@@ -239,6 +242,8 @@ static float planet_shader_surface_mode(SimBodyId id) {
         return 1.0f;
     case SIM_BODY_EARTH:
         return -1.0f;
+    case SIM_BODY_IO:
+        return 0.25f;
     case SIM_BODY_VENUS:
     case SIM_BODY_JUPITER:
     case SIM_BODY_SATURN:
@@ -299,7 +304,7 @@ static void android_prepare_storage_and_assets(void) {
     mkdir("texturepacks", 0755);
 
     /* Refresh extracted assets whenever asset stamp version changes */
-    const char *stamp_file = ".orbitsim_assets_v066";
+    const char *stamp_file = ".orbitsim_assets_v067";
     struct stat st_chk;
     bool need_extract = (stat(stamp_file, &st_chk) != 0);
 
@@ -1200,16 +1205,12 @@ static bool create_descriptors_and_samplers(VkApp *app) {
     dsai.pSetLayouts = layouts;
     VK_CHECK(vkAllocateDescriptorSets(app->device, &dsai, app->body_desc_sets));
 
-    /* Mipmapped + capped-anisotropy planet sampler (bilinear mip on Android for 2x TMU speed) */
+    /* Smooth trilinear mipmapped planet sampler (zero mipmap band rings; only 2 taps/px from orbit!) */
     VkSamplerCreateInfo sci = {0};
     sci.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
     sci.magFilter = VK_FILTER_LINEAR;
     sci.minFilter = VK_FILTER_LINEAR;
-#ifdef __ANDROID__
-    sci.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
-#else
     sci.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
-#endif
     sci.addressModeU = VK_SAMPLER_ADDRESS_MODE_REPEAT;
     sci.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
     sci.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
@@ -1220,8 +1221,7 @@ static bool create_descriptors_and_samplers(VkApp *app) {
     sci.borderColor = VK_BORDER_COLOR_INT_OPAQUE_BLACK;
     VK_CHECK(vkCreateSampler(app->device, &sci, NULL, &app->planet_sampler));
 
-    /* Fast bilinear-mip tileable detail sampler (REPEAT U & V, avoids trilinear double-fetch) */
-    sci.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+    /* Smooth trilinear tileable detail sampler (only sampled close-up below camDistR < 0.65) */
     sci.addressModeV = VK_SAMPLER_ADDRESS_MODE_REPEAT;
     VK_CHECK(vkCreateSampler(app->device, &sci, NULL, &app->detail_sampler));
 
@@ -1445,11 +1445,11 @@ static bool create_graphics_pipelines(VkApp *app) {
     VkResult r2_in = vkCreateGraphicsPipelines(app->device, VK_NULL_HANDLE, 1, &pci, NULL, &app->pipeline_clouds_inner);
     if (r2 == VK_SUCCESS) r2 = r2_in;
 
-    /* 4. Rayleigh + Mie Atmosphere Shell */
+    /* 4. Rayleigh + Mie Atmosphere Shell (Hardware Early-Z culls 100% of planet disc pixels!) */
     stages[0].module = atmo_vs; stages[1].module = atmo_fs;
     pci.layout = app->atmo_pipe_layout;
     rs.cullMode = VK_CULL_MODE_FRONT_BIT;
-    ds.depthTestEnable = VK_FALSE; ds.depthWriteEnable = VK_FALSE;
+    ds.depthTestEnable = VK_TRUE; ds.depthWriteEnable = VK_FALSE;
     cb.pAttachments = &cb_trans;
     VkResult r3 = vkCreateGraphicsPipelines(app->device, VK_NULL_HANDLE, 1, &pci, NULL, &app->pipeline_atmo);
 
@@ -1501,17 +1501,73 @@ static bool create_graphics_pipelines(VkApp *app) {
 }
 
 static bool recreate_swapchain(VkApp *app) {
+    if (!app || !app->device || !app->window) return false;
     int dw = 0, dh = 0;
     SDL_Vulkan_GetDrawableSize(app->window, &dw, &dh);
+#ifdef __ANDROID__
+    if (dw <= 0 || dh <= 0 || !app->surface) {
+        app->need_surface_rebuild = true;
+        return true; /* Wait cleanly for Android surfaceCreated instead of crashing/exiting */
+    }
+#else
     while (dw == 0 || dh == 0) {
         SDL_Event e;
         SDL_WaitEvent(&e);
         if (e.type == SDL_QUIT) return false;
         SDL_Vulkan_GetDrawableSize(app->window, &dw, &dh);
     }
+#endif
     vkDeviceWaitIdle(app->device);
     cleanup_swapchain(app);
-    return create_swapchain_and_targets(app, false);
+    if (!create_swapchain_and_targets(app, false)) {
+#ifdef __ANDROID__
+        app->need_surface_rebuild = true;
+        return true;
+#else
+        return false;
+#endif
+    }
+    app->framebuffer_resized = false;
+    return true;
+}
+
+/* Full VkSurfaceKHR + VkSwapchainKHR rebuild for Android foreground resume & VK_ERROR_SURFACE_LOST_KHR */
+static bool recreate_surface_and_swapchain(VkApp *app) {
+    if (!app || !app->device || !app->window || !app->instance) return false;
+    int dw = 0, dh = 0;
+    SDL_Vulkan_GetDrawableSize(app->window, &dw, &dh);
+    if (dw <= 0 || dh <= 0) {
+        app->need_surface_rebuild = true;
+        return true; /* Window not yet visible; retry on next tick */
+    }
+
+    vkDeviceWaitIdle(app->device);
+    cleanup_swapchain(app);
+    if (app->surface) {
+        vkDestroySurfaceKHR(app->instance, app->surface, NULL);
+        app->surface = VK_NULL_HANDLE;
+    }
+    if (!SDL_Vulkan_CreateSurface(app->window, app->instance, &app->surface)) {
+        fprintf(stderr, "[Vulkan WARN] SDL_Vulkan_CreateSurface retry pending: %s\n", SDL_GetError());
+        app->need_surface_rebuild = true;
+        return true;
+    }
+
+    VkBool32 sup = VK_FALSE;
+    vkGetPhysicalDeviceSurfaceSupportKHR(app->phys_device, app->present_family, app->surface, &sup);
+    if (!sup) {
+        fprintf(stderr, "[Vulkan WARN] Recreated surface not yet presentable, retrying...\n");
+        app->need_surface_rebuild = true;
+        return true;
+    }
+
+    if (!create_swapchain_and_targets(app, false)) {
+        app->need_surface_rebuild = true;
+        return true;
+    }
+    app->need_surface_rebuild = false;
+    app->framebuffer_resized = false;
+    return true;
 }
 
 static bool reload_planet_textures(VkApp *app, const SimSolarSystem *sys, const SimModManager *mods) {
@@ -1569,9 +1625,9 @@ static bool upload_all_assets(VkApp *app, const SimSolarSystem *sys, SimVessel *
             sim_jobs_thread_count(&app->jobs));
     fflush(stdout);
 
-    /* 1. Pre-generated static Planet LODs (LOD0: 64x32, LOD1: 32x16, LOD2: 16x8) */
-    const uint32_t lod_stacks[3] = { 32, 16,  8 };
-    const uint32_t lod_slices[3] = { 64, 32, 16 };
+    /* 1. Smooth HD static Planet LODs (LOD0: 96x48, LOD1: 48x24, LOD2: 24x12 -> crisp circular horizon!) */
+    const uint32_t lod_stacks[3] = { 48, 24, 12 };
+    const uint32_t lod_slices[3] = { 96, 48, 24 };
     for (int l = 0; l < 3; ++l) {
         SimTexMesh m = {0};
         if (!sim_mesh_build_uv_sphere(&m, lod_stacks[l], lod_slices[l])) return false;
@@ -1580,8 +1636,8 @@ static bool upload_all_assets(VkApp *app, const SimSolarSystem *sys, SimVessel *
         if (!ok) return false;
     }
 
-    const uint32_t atmo_stacks[2] = { 24, 12 };
-    const uint32_t atmo_slices[2] = { 48, 24 };
+    const uint32_t atmo_stacks[2] = { 32, 16 };
+    const uint32_t atmo_slices[2] = { 64, 32 };
     for (int l = 0; l < 2; ++l) {
         SimTexMesh m = {0};
         if (!sim_mesh_build_uv_sphere(&m, atmo_stacks[l], atmo_slices[l])) return false;
@@ -1733,6 +1789,7 @@ static bool vk_app_init(VkApp *app, const SimSolarSystem *sys, SimVessel *vessel
         fprintf(stderr, "[SDL ERROR] %s\n", SDL_GetError());
         return false;
     }
+    app->render_mutex = SDL_CreateMutex();
 
 #ifdef __ANDROID__
     (void)init_w; (void)init_h; (void)init_fs;
@@ -1897,13 +1954,21 @@ static bool draw_frame(VkApp *app, const SimCamera *map_cam, SimWorld *world,
     if (vessel) ref_patm = vessel->atmo_pressure_atm;
     else sim_sample_atmosphere(ref_soi, ref_alt_m, &ref_rho, &ref_patm);
 
+    if (app->surface_paused) return true;
+    if (app->need_surface_rebuild || !app->surface || !app->swapchain) {
+        if (!recreate_surface_and_swapchain(app)) return false;
+        if (!app->surface || !app->swapchain) return true;
+    }
+
     uint32_t frame = app->current_frame;
     VK_CHECK(vkWaitForFences(app->device, 1, &app->in_flight[frame], VK_TRUE, UINT64_MAX));
 
     uint32_t img_idx = 0;
     VkResult acq = vkAcquireNextImageKHR(app->device, app->swapchain, UINT64_MAX,
                                          app->image_available[frame], VK_NULL_HANDLE, &img_idx);
-    if (acq == VK_ERROR_OUT_OF_DATE_KHR) {
+    if (acq == VK_ERROR_SURFACE_LOST_KHR) {
+        return recreate_surface_and_swapchain(app);
+    } else if (acq == VK_ERROR_OUT_OF_DATE_KHR) {
         return recreate_swapchain(app);
     } else if (acq != VK_SUCCESS && acq != VK_SUBOPTIMAL_KHR) {
         fprintf(stderr, "[Vulkan ERROR] vkAcquireNextImageKHR failed (%d)\n", (int)acq);
@@ -2340,17 +2405,7 @@ static bool draw_frame(VkApp *app, const SimCamera *map_cam, SimWorld *world,
         Vec3d cam_dir_w = vec3d_scale(dir, -1.0);
         Vec3d cam_local = vec3d_scale(quatd_rotate_vec3(inv_q, cam_dir_w), eff_cam_radii);
 
-        /* Continuous altitude-locked logarithmic detail octave (uniform per body -> seamless hardware mipmaps!) */
-        double alt_r = fmax(eff_cam_radii - 1.0, 0.00005);
-        double dlog = -log2(alt_r * 1.4);
-        if (dlog < 0.0) dlog = 0.0;
-        if (dlog > 12.0) dlog = 12.0;
-        double step_pos = dlog * 0.5;
-        double oct = floor(step_pos);
-        float detail_scale0 = (float)(6.0 * exp2(oct * 2.0));
-        float detail_blend  = (float)(step_pos - oct);
-
-        /* 1b. Planet Surface (Backface Culled + LOD + Hardware Mipmapped Dual-Scale Detail Maps) */
+        /* 1b. Planet Surface (2K HD Albedo + Pre-Baked Normal Map + Smooth Close-Up Detail + Limb Rayleigh) */
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, app->pipeline_planet);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, app->planet_pipe_layout,
                                 0, 1, &app->body_desc_sets[idx], 0, NULL);
@@ -2369,24 +2424,22 @@ static bool draw_frame(VkApp *app, const SimCamera *map_cam, SimWorld *world,
         ppc.atmo_tint[1] = ac->enabled ? ac->rayleigh_rgb[1] : 0.0f;
         ppc.atmo_tint[2] = ac->enabled ? ac->rayleigh_rgb[2] : 0.0f;
         ppc.atmo_tint[3] = (ac->enabled && vstate->show_atmosphere) ? ac->intensity : 0.0f;
-        bool low_alt_soi = (!vstate->map_view_active && idx == ref_soi && ref_alt_m < 50000.0);
-        bool terrain_covers_fg = (!vstate->map_view_active && idx == ref_soi &&
-                                  b->surface_type != SIM_SURF_STAR && ref_alt_m < 18000.0);
+        bool low_alt_soi = (!vstate->map_view_active && idx == ref_soi && ref_alt_m < 42000.0);
 
         if (idx == SIM_BODY_SUN) {
             ppc.aux_params[0] = (float)fmod(vstate->real_time_s * 0.025, 100.0);
             ppc.aux_params[1] = 0.0f;
         } else {
-            ppc.aux_params[0] = detail_scale0;
-            ppc.aux_params[1] = (vstate->enable_detail && !terrain_covers_fg) ? detail_blend : -1.0f;
+            ppc.aux_params[0] = 1.0f;
+            ppc.aux_params[1] = vstate->enable_detail ? 1.0f : -1.0f;
         }
-        ppc.aux_params[2] = (vstate->enable_bump && !terrain_covers_fg) ? ac->bump_strength : 0.0f;
+        ppc.aux_params[2] = vstate->enable_bump ? ac->bump_strength : 0.0f;
         ppc.aux_params[3] = vstate->show_clouds_lights ? ac->night_strength : 0.0f;
 
         vkCmdPushConstants(cmd, app->planet_pipe_layout,
                            VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
                            0, sizeof(SimPlanetPush), &ppc);
-        draw_mesh_cmd(cmd, &app->planet_lod[(terrain_covers_fg && lod == 0) ? 1 : lod]);
+        draw_mesh_cmd(cmd, &app->planet_lod[lod]);
 
         /* 1c. Translucent 3D Cloud Deck (skipped below 3.8 km on pad for 60 FPS, vivid by 12+ km) */
         float cloud_alt_fade = (!vstate->map_view_active && idx == ref_soi)
@@ -2770,6 +2823,9 @@ static bool draw_frame(VkApp *app, const SimCamera *map_cam, SimWorld *world,
     pi.pImageIndices = &img_idx;
 
     VkResult pres = vkQueuePresentKHR(app->present_queue, &pi);
+    if (pres == VK_ERROR_SURFACE_LOST_KHR) {
+        if (!recreate_surface_and_swapchain(app)) return false;
+    } else
 #ifdef __ANDROID__
     if (pres == VK_ERROR_OUT_OF_DATE_KHR || app->framebuffer_resized) {
         app->framebuffer_resized = false;
@@ -2843,6 +2899,10 @@ static void vk_app_shutdown(VkApp *app) {
     if (app->surface) vkDestroySurfaceKHR(app->instance, app->surface, NULL);
     if (app->instance) vkDestroyInstance(app->instance, NULL);
     if (app->window) SDL_DestroyWindow(app->window);
+    if (app->render_mutex) {
+        SDL_DestroyMutex(app->render_mutex);
+        app->render_mutex = NULL;
+    }
     SDL_Quit();
     sim_jobs_shutdown(&app->jobs);
 }
@@ -2868,6 +2928,67 @@ static char sdl_key_to_text_char(SDL_Keycode key, bool shift) {
     if (key == SDLK_ESCAPE)    return 27;
     return 0;
 }
+
+
+#ifdef __ANDROID__
+typedef struct {
+    VkApp *app;
+    SimAudioSystem *audio;
+    SimTouchState *touch;
+    SimWorld *world;
+    SimMenuState *menu;
+} AndroidLifecycleCtx;
+
+/* Runs synchronously on Android's UI thread BEFORE ANativeWindow is destroyed!
+ * Locking render_mutex guarantees draw_frame() finishes cleanly before we release
+ * VkSwapchainKHR + VkSurfaceKHR — eliminating background/reopen Vulkan crashes! */
+static int SDLCALL android_lifecycle_filter(void *userdata, SDL_Event *event) {
+    AndroidLifecycleCtx *lc = (AndroidLifecycleCtx *)userdata;
+    if (!lc || !lc->app || !event) return 1;
+    VkApp *app = lc->app;
+
+    if (event->type == SDL_APP_WILLENTERBACKGROUND) {
+        if (app->render_mutex) SDL_LockMutex(app->render_mutex);
+        app->surface_paused = true;
+        if (lc->touch) sim_touch_reset_holds(lc->touch);
+        if (lc->audio && lc->audio->device_open && lc->audio->sdl_dev_id != 0) {
+            SDL_PauseAudioDevice((SDL_AudioDeviceID)lc->audio->sdl_dev_id, 1);
+        }
+        if (lc->world) sim_world_save(lc->world, "worlds");
+        if (lc->menu)  sim_settings_save(&lc->menu->settings, lc->menu->settings_path);
+        if (app->device) {
+            vkDeviceWaitIdle(app->device);
+            cleanup_swapchain(app);
+        }
+        if (app->instance && app->surface) {
+            vkDestroySurfaceKHR(app->instance, app->surface, NULL);
+            app->surface = VK_NULL_HANDLE;
+        }
+        app->need_surface_rebuild = true;
+        if (app->render_mutex) SDL_UnlockMutex(app->render_mutex);
+        return 0;
+    } else if (event->type == SDL_APP_DIDENTERFOREGROUND) {
+        if (app->render_mutex) SDL_LockMutex(app->render_mutex);
+        app->need_surface_rebuild = true;
+        app->framebuffer_resized = true;
+        app->surface_paused = false;
+        if (lc->audio && lc->audio->device_open && lc->audio->sdl_dev_id != 0) {
+            SDL_PauseAudioDevice((SDL_AudioDeviceID)lc->audio->sdl_dev_id, 0);
+        }
+        if (app->render_mutex) SDL_UnlockMutex(app->render_mutex);
+        return 0;
+    } else if (event->type == SDL_APP_TERMINATING) {
+        if (app->render_mutex) SDL_LockMutex(app->render_mutex);
+        app->app_terminating = true;
+        app->surface_paused = true;
+        if (lc->world) sim_world_save(lc->world, "worlds");
+        if (lc->menu)  sim_settings_save(&lc->menu->settings, lc->menu->settings_path);
+        if (app->render_mutex) SDL_UnlockMutex(app->render_mutex);
+        return 1;
+    }
+    return 1;
+}
+#endif
 
 int main(int argc, char **argv) {
     bool mobile_mode = false;
@@ -2950,6 +3071,10 @@ int main(int argc, char **argv) {
 
     SimTouchState touch;
     sim_touch_init(&touch, mobile_mode);
+#ifdef __ANDROID__
+    AndroidLifecycleCtx lc_ctx = { &app, audio, &touch, world, menu };
+    SDL_SetEventFilter(android_lifecycle_filter, &lc_ctx);
+#endif
     vstate.last_fov_rad = map_cam.fov_y_deg * SIM_DEG2RAD;
     vstate.last_render_scale = 1.0;
 
@@ -3479,8 +3604,13 @@ int main(int argc, char **argv) {
             }
         }
 
-        if (app_paused) {
+        if (app.app_terminating) {
+            running = false;
+            break;
+        }
+        if (app_paused || app.surface_paused) {
             SDL_Delay(25);
+            last_tick = SDL_GetPerformanceCounter();
             continue;
         }
 
@@ -3631,7 +3761,10 @@ int main(int argc, char **argv) {
 
         map_cam.focus_pos_m = world->solar.bodies[vstate.focus_body].pos_m;
 
-        if (!draw_frame(&app, &map_cam, world, &interact, &gnc, mods, vab, replay, menu, iva, &touch, &vstate)) {
+        if (app.render_mutex) SDL_LockMutex(app.render_mutex);
+        bool ok_frame = draw_frame(&app, &map_cam, world, &interact, &gnc, mods, vab, replay, menu, iva, &touch, &vstate);
+        if (app.render_mutex) SDL_UnlockMutex(app.render_mutex);
+        if (!ok_frame) {
             break;
         }
 
@@ -3654,6 +3787,10 @@ int main(int argc, char **argv) {
         }
     }
 
+#ifdef __ANDROID__
+    SDL_SetEventFilter(NULL, NULL);
+#endif
+    sim_world_save(world, "worlds");
     sim_settings_save(&menu->settings, menu->settings_path);
     sim_audio_shutdown(audio);
     vk_app_shutdown(&app);
