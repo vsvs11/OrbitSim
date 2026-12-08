@@ -1024,9 +1024,12 @@ static inline void sim_hud_gpu_build(SimHudGpuBatch *b, const SimVessel *v, cons
              SIM_TR("AP", "АП"), ap_s, SIM_TR("PE", "ПЕ"), pe_s);
     sim_hud_gpu_text(b, 26.0f, 16.0f, fs, 0.92f, 0.97f, 1.00f, 1.0f, line1);
 
-    const char *st_str = (v->state == SIM_FLIGHT_LANDED) ? SIM_TR("PAD", "СТАРТ")
+    const char *st_str = (v->state == SIM_FLIGHT_LANDED)
+                             ? (v->on_launchpad ? SIM_TR("PAD", "СТАРТ") : SIM_TR("LANDED", "ПОСАДКА"))
                        : ((v->state == SIM_FLIGHT_CRASHED) ? SIM_TR("CRASH", "АВАРИЯ")
-                       : (v->on_rails ? SIM_TR("RAILS", "ОРБИТА") : SIM_TR("FLY", "ПОЛЕТ")));
+                       : (v->in_water ? SIM_TR("SPLASH", "ВОДА")
+                       : ((v->ground_contact_count > 0) ? SIM_TR("GROUND", "ГРУНТ")
+                       : (v->on_rails ? SIM_TR("RAILS", "ОРБИТА") : SIM_TR("FLY", "ПОЛЕТ")))));
     snprintf(line2, sizeof(line2), "%s | T+%02d:%02d:%02d | %s:%.0fX%s | Q:%.1f %s | %s | %.0f FPS",
              v->bp.name, mh, mm, ms,
              SIM_TR("WARP", "УСК"), sim_solar_current_warp(sys),

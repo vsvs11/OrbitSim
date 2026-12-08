@@ -1805,7 +1805,7 @@ static bool vk_app_init(VkApp *app, const SimSolarSystem *sys, SimVessel *vessel
     uint32_t wflags = SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_SHOWN |
                       (init_fs ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0U);
     app->window = SDL_CreateWindow(
-        "OrbitSim [Stage 6.0] | 3D VAB/SPH Hangar, Mods, Texturepacks & Orbital Docking",
+        "OrbitSim [6.5-Phys6DOF] | 3D VAB/SPH Hangar, Mods, Texturepacks & Orbital Docking",
         SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
         (init_w >= 640) ? init_w : 1280, (init_h >= 400) ? init_h : 720,
         wflags
@@ -2304,7 +2304,9 @@ static bool draw_frame(VkApp *app, const SimCamera *map_cam, SimWorld *world,
                 return false;
             }
         }
-        if (!craft_vk_sync_terrain(&app->craft, frame, sys, ref_soi, ref_pos_m, ref_alt_m, &app->jobs)) {
+        Vec3d ref_surf_vel = vessel ? vessel->surf_vel_mps : vec3d_make(0.0, 0.0, 0.0);
+        if (!craft_vk_sync_terrain_vel(&app->craft, frame, sys, ref_soi, ref_pos_m, ref_alt_m,
+                                       ref_surf_vel, sys->bodies[SIM_BODY_SUN].pos_m, &app->jobs)) {
             return false;
         }
     }
@@ -2581,14 +2583,15 @@ static bool draw_frame(VkApp *app, const SimCamera *map_cam, SimWorld *world,
         ppc.atmo_tint[1] = ac->enabled ? ac->rayleigh_rgb[1] : 0.0f;
         ppc.atmo_tint[2] = ac->enabled ? ac->rayleigh_rgb[2] : 0.0f;
         ppc.atmo_tint[3] = (ac->enabled && vstate->show_atmosphere) ? ac->intensity : 0.0f;
-        bool low_alt_soi = (!vstate->map_view_active && idx == ref_soi && ref_alt_m < 42000.0);
+        bool low_alt_soi = (!vstate->map_view_active && idx == ref_soi && ref_alt_m < SIM_TERRAIN_ACTIVE_ALT_M);
 
         if (idx == SIM_BODY_SUN) {
             ppc.aux_params[0] = (float)fmod(vstate->real_time_s * 0.025, 100.0);
             ppc.aux_params[1] = 0.0f;
         } else {
             ppc.aux_params[0] = 1.0f;
-            ppc.aux_params[1] = vstate->enable_detail ? 1.0f : -1.0f;
+            bool terrain_covers = (low_alt_soi && ref_alt_m < 24000.0);
+            ppc.aux_params[1] = (vstate->enable_detail && !terrain_covers) ? 1.0f : -1.0f;
         }
         ppc.aux_params[2] = vstate->enable_bump ? ac->bump_strength : 0.0f;
         ppc.aux_params[3] = vstate->show_clouds_lights ? ac->night_strength : 0.0f;
@@ -2831,8 +2834,12 @@ static bool draw_frame(VkApp *app, const SimCamera *map_cam, SimWorld *world,
         clear_rect.layerCount = 1;
         vkCmdClearAttachments(cmd, 1, &depth_clear, 1, &clear_rect);
 
-        float local_near = (ref_alt_m > 12000.0) ? 1.50f : ((ref_alt_m > 2500.0) ? 0.65f : 0.25f);
-        Mat4f proj_local = mat4f_perspective_vk((float)(fov_y_deg * SIM_DEG2RAD), aspect, local_near, 220000.0f);
+        float local_near = (ref_alt_m > 50000.0) ? 6.00f
+                         : ((ref_alt_m > 25000.0) ? 3.50f
+                         : ((ref_alt_m > 8000.0) ? 1.50f
+                         : ((ref_alt_m > 2000.0) ? 0.65f : 0.25f)));
+        float local_far = (ref_alt_m > 30000.0) ? 560000.0f : 320000.0f;
+        Mat4f proj_local = mat4f_perspective_vk((float)(fov_y_deg * SIM_DEG2RAD), aspect, local_near, local_far);
         vp_local = mat4f_mul(proj_local, view_mat);
         vstate->last_vp_local = vp_local;
 
@@ -4077,7 +4084,7 @@ int main(int argc, char **argv) {
             act = sim_world_active(world);
             char title[256];
             snprintf(title, sizeof(title),
-                     "OrbitSim [6.0] | %.0f FPS | %s (%u) | %s | %s | Shd:%s | Blm:%s",
+                     "OrbitSim [6.5-Phys6DOF] | %.0f FPS | %s (%u) | %s | %s | Shd:%s | Blm:%s",
                      vstate.fps, world->name, sim_world_count_active(world),
                      in_menu ? "MENU" : (in_vab ? "VAB/SPH" : (act ? act->name : "CRATER")),
                      sim_cam_mode_name(interact.cam.mode),

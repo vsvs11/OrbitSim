@@ -312,6 +312,7 @@ static inline void sim_solar_setup_body(SimSolarSystem *sys, SimBodyId id,
         b->mean_motion_rads = sqrt(mu_p / (a_m * a_m * a_m));
         b->period_s = 2.0 * SIM_PI / b->mean_motion_rads;
         b->soi_radius_m = a_m * pow(mu_m3s2 / mu_p, 0.4);
+        if (b->soi_radius_m < radius_m * 3.5) b->soi_radius_m = radius_m * 3.5;
     } else {
         b->soi_radius_m = 1.0e15;
     }

@@ -520,14 +520,14 @@ static bool cvk_init_shadow_resources(CraftVk *c) {
 }
 
 static bool cvk_init_descriptors_and_pipelines(CraftVk *c, VkRenderPass main_render_pass, const char *shader_dir) {
-    /* 1. Descriptor layout: binding 0 = ShadowUBO, 1..3 = PBR Atlas, 4 = sampler2DShadow */
-    VkDescriptorSetLayoutBinding b[5];
+    /* 1. Descriptor layout: binding 0 = ShadowUBO, 1..3 = PBR Atlas, 4 = Shadow, 5 = TerrainDetail */
+    VkDescriptorSetLayoutBinding b[7];
     memset(b, 0, sizeof(b));
     b[0].binding = 0;
     b[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
     b[0].descriptorCount = 1;
     b[0].stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
-    for (uint32_t i = 1; i < 5; ++i) {
+    for (uint32_t i = 1; i < 7; ++i) {
         b[i].binding = i;
         b[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
         b[i].descriptorCount = 1;
@@ -536,7 +536,7 @@ static bool cvk_init_descriptors_and_pipelines(CraftVk *c, VkRenderPass main_ren
 
     VkDescriptorSetLayoutCreateInfo dlci = {0};
     dlci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-    dlci.bindingCount = 5;
+    dlci.bindingCount = 7;
     dlci.pBindings = b;
     CVK_CHECK(vkCreateDescriptorSetLayout(c->device, &dlci, NULL, &c->desc_layout));
 
@@ -544,7 +544,7 @@ static bool cvk_init_descriptors_and_pipelines(CraftVk *c, VkRenderPass main_ren
     ps[0].type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
     ps[0].descriptorCount = CRAFT_VK_FRAMES;
     ps[1].type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    ps[1].descriptorCount = CRAFT_VK_FRAMES * 4;
+    ps[1].descriptorCount = CRAFT_VK_FRAMES * 6;
 
     VkDescriptorPoolCreateInfo dpci = {0};
     dpci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
@@ -577,14 +577,16 @@ static bool cvk_init_descriptors_and_pipelines(CraftVk *c, VkRenderPass main_ren
         }
 
         VkDescriptorBufferInfo bi = { c->shadow_ubo[f].buffer, 0, sizeof(SimCraftShadowUBO) };
-        VkDescriptorImageInfo ii[4];
+        VkDescriptorImageInfo ii[6];
         memset(ii, 0, sizeof(ii));
-        ii[0].sampler = c->atlas_sampler;  ii[0].imageView = c->atlas_albedo.view; ii[0].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-        ii[1].sampler = c->atlas_sampler;  ii[1].imageView = c->atlas_normal.view; ii[1].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-        ii[2].sampler = c->atlas_sampler;  ii[2].imageView = c->atlas_orm.view;    ii[2].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-        ii[3].sampler = c->shadow_sampler; ii[3].imageView = c->shadow_view;       ii[3].imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+        ii[0].sampler = c->atlas_sampler;          ii[0].imageView = c->atlas_albedo.view;   ii[0].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        ii[1].sampler = c->atlas_sampler;          ii[1].imageView = c->atlas_normal.view;   ii[1].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        ii[2].sampler = c->atlas_sampler;          ii[2].imageView = c->atlas_orm.view;      ii[2].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        ii[3].sampler = c->shadow_sampler;         ii[3].imageView = c->shadow_view;         ii[3].imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+        ii[4].sampler = c->terrain_detail_sampler; ii[4].imageView = c->terrain_detail.view; ii[4].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        ii[5].sampler = c->terrain_detail_sampler; ii[5].imageView = c->terrain_macro.view;  ii[5].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 
-        VkWriteDescriptorSet w[5];
+        VkWriteDescriptorSet w[7];
         memset(w, 0, sizeof(w));
         w[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
         w[0].dstSet = c->desc_sets[f];
@@ -593,7 +595,7 @@ static bool cvk_init_descriptors_and_pipelines(CraftVk *c, VkRenderPass main_ren
         w[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
         w[0].pBufferInfo = &bi;
 
-        for (uint32_t k = 0; k < 4; ++k) {
+        for (uint32_t k = 0; k < 6; ++k) {
             w[k + 1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
             w[k + 1].dstSet = c->desc_sets[f];
             w[k + 1].dstBinding = k + 1;
@@ -601,7 +603,7 @@ static bool cvk_init_descriptors_and_pipelines(CraftVk *c, VkRenderPass main_ren
             w[k + 1].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
             w[k + 1].pImageInfo = &ii[k];
         }
-        vkUpdateDescriptorSets(c->device, 5, w, 0, NULL);
+        vkUpdateDescriptorSets(c->device, 7, w, 0, NULL);
     }
 
     /* 2. Vertex input for SimCraftVertex (48 bytes) */
@@ -909,6 +911,28 @@ bool craft_vk_init_ex(CraftVk *c,
     asci.maxLod = VK_LOD_CLAMP_NONE;
     asci.borderColor = VK_BORDER_COLOR_INT_OPAQUE_BLACK;
     CVK_CHECK(vkCreateSampler(c->device, &asci, NULL, &c->atlas_sampler));
+
+    /* 1b. Seamless 512x512 Apollo regolith & rock detail texture (REPEAT + hardware mipmaps) */
+    SimDetailTexture tdet = {0}, tmac = {0};
+    if (!sim_terrain_generate_detail_tex(&tdet, SIM_TERRAIN_DETAIL_SIZE, jobs) ||
+        !sim_terrain_generate_macro_tex(&tmac, SIM_TERRAIN_DETAIL_SIZE, jobs)) {
+        sim_detail_texture_free(&tdet);
+        sim_detail_texture_free(&tmac);
+        return false;
+    }
+    bool ok_tdet = cvk_upload_rgba_tex(c, tdet.size, tdet.size, tdet.rgba, &c->terrain_detail) &&
+                   cvk_upload_rgba_tex(c, tmac.size, tmac.size, tmac.rgba, &c->terrain_macro);
+    sim_detail_texture_free(&tdet);
+    sim_detail_texture_free(&tmac);
+    if (!ok_tdet) return false;
+
+    VkSamplerCreateInfo tsci = asci;
+    tsci.mipmapMode   = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+    tsci.addressModeU = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+    tsci.addressModeV = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+    tsci.addressModeW = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+    tsci.mipLodBias   = -0.25f;
+    CVK_CHECK(vkCreateSampler(c->device, &tsci, NULL, &c->terrain_detail_sampler));
 
     /* 2. Shadow map depth target, sampler2DShadow & render pass */
     if (!cvk_init_shadow_resources(c)) return false;
@@ -1387,21 +1411,27 @@ void craft_vk_draw_world_entities(const CraftVk *c,
     }
 }
 
-bool craft_vk_sync_terrain(CraftVk *c,
-                           uint32_t frame_idx,
-                           const SimSolarSystem *sys,
-                           int32_t body_idx,
-                           Vec3d focus_pos_m,
-                           double focus_alt_m,
-                           SimJobSystem *jobs) {
+bool craft_vk_sync_terrain_vel(CraftVk *c,
+                               uint32_t frame_idx,
+                               const SimSolarSystem *sys,
+                               int32_t body_idx,
+                               Vec3d focus_pos_m,
+                               double focus_alt_m,
+                               Vec3d focus_surf_vel_mps,
+                               Vec3d sun_pos_m,
+                               SimJobSystem *jobs) {
     if (!c || !sys) return true;
     uint32_t f = frame_idx % CRAFT_VK_FRAMES;
 
     if (body_idx < 0 || body_idx >= SIM_BODY_COUNT ||
-        sys->bodies[body_idx].surface_type == SIM_SURF_STAR ||
-        focus_alt_m >= SIM_TERRAIN_ACTIVE_ALT_M) {
+        sys->bodies[body_idx].surface_type == SIM_SURF_STAR) {
         c->terrain_index_count[f] = 0;
-        if (focus_alt_m >= SIM_TERRAIN_ACTIVE_ALT_M + 4000.0) {
+        return true;
+    }
+    double max_alt_m = sim_terrain_max_active_alt(sys->bodies[body_idx].radius_m);
+    if (focus_alt_m >= max_alt_m) {
+        c->terrain_index_count[f] = 0;
+        if (focus_alt_m >= max_alt_m + 4000.0) {
             sim_terrain_patch_reset(&c->terrain_patch);
         }
         return true;
@@ -1419,8 +1449,10 @@ bool craft_vk_sync_terrain(CraftVk *c,
 
     if (sim_terrain_needs_rebuild(&c->terrain_patch, body_idx, up_loc, b->radius_m, alt_eff) ||
         c->terrain_scratch.index_count == 0) {
-        if (!sim_terrain_build_patch(&c->terrain_patch, body_idx, b, up_loc, alt_eff,
-                                     jobs, &c->terrain_scratch)) {
+        Vec3d sun_dir_w   = vec3d_norm(vec3d_sub(sun_pos_m, focus_pos_m));
+        Vec3d sun_dir_loc = quatd_rotate_vec3(sim_quatd_conj(b->rot_quat), sun_dir_w);
+        if (!sim_terrain_build_patch_vel(&c->terrain_patch, body_idx, b, up_loc, alt_eff,
+                                         focus_surf_vel_mps, sun_dir_loc, jobs, &c->terrain_scratch)) {
             return false;
         }
         c->terrain_sync_dirty_mask = (1U << CRAFT_VK_FRAMES) - 1U;
@@ -1441,6 +1473,18 @@ bool craft_vk_sync_terrain(CraftVk *c,
         c->terrain_sync_dirty_mask &= ~(1U << f);
     }
     return true;
+}
+
+bool craft_vk_sync_terrain(CraftVk *c,
+                           uint32_t frame_idx,
+                           const SimSolarSystem *sys,
+                           int32_t body_idx,
+                           Vec3d focus_pos_m,
+                           double focus_alt_m,
+                           SimJobSystem *jobs) {
+    Vec3d sun_p = (sys) ? sys->bodies[SIM_BODY_SUN].pos_m : vec3d_make(0.0, 0.0, 0.0);
+    return craft_vk_sync_terrain_vel(c, frame_idx, sys, body_idx, focus_pos_m, focus_alt_m,
+                                     vec3d_make(0.0, 0.0, 0.0), sun_p, jobs);
 }
 
 void craft_vk_draw_terrain(const CraftVk *c,
@@ -1480,10 +1524,19 @@ void craft_vk_draw_terrain(const CraftVk *c,
 
     SimCraftPush cpc = {0};
     memcpy(cpc.mvp, mvp.m, sizeof(cpc.mvp));
+    float atmo_vis = 0.0f;
+    if (b->surface_type == SIM_SURF_MARS_LIKE) {
+        atmo_vis = sim_clampf((float)(patm / 0.006) * 0.50f, 0.0f, 0.55f);
+    } else if (b->surface_type == SIM_SURF_VENUS_CLOUD) {
+        atmo_vis = sim_clampf((float)(patm / 18.0), 0.0f, 1.0f);
+    } else if (b->atmo_height_m > 100.0) {
+        atmo_vis = sim_clampf((float)patm, 0.0f, 1.0f);
+    }
+
     cpc.light_dir[0] = (float)l_loc.x;
     cpc.light_dir[1] = (float)l_loc.y;
     cpc.light_dir[2] = (float)l_loc.z;
-    cpc.light_dir[3] = 0.0f;
+    cpc.light_dir[3] = (float)bidx;
     cpc.cam_pos[0]   = (float)c_loc.x;
     cpc.cam_pos[1]   = (float)c_loc.y;
     cpc.cam_pos[2]   = (float)c_loc.z;
@@ -1492,13 +1545,14 @@ void craft_vk_draw_terrain(const CraftVk *c,
     cpc.up_dir[0]    = 0.0f;
     cpc.up_dir[1]    = 1.0f;
     cpc.up_dir[2]    = 0.0f;
-    cpc.up_dir[3]    = sim_clampf((float)patm, 0.0f, 1.0f);
-    float alt_fade = 1.0f - sim_smoothstepf(22000.0f, 41000.0f, (float)cam_alt);
+    cpc.up_dir[3]    = atmo_vis;
+    float max_alt_f = (float)sim_terrain_max_active_alt(b->radius_m);
+    float alt_fade = 1.0f - sim_smoothstepf(max_alt_f * 0.50f, max_alt_f * 0.98f, (float)cam_alt);
     if (alt_fade <= 0.005f) return;
 
     cpc.fx_params[0] = time_s;
     cpc.fx_params[1] = alt_fade; /* Smooth orbital altitude dissolve [0..1] */
-    cpc.fx_params[2] = 1.0f / (float)SIM_SHADOW_MAP_SIZE;
+    cpc.fx_params[2] = (float)cam_alt;
     cpc.fx_params[3] = 0.0022f;
 
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, c->terrain_pipeline);
@@ -1846,6 +1900,7 @@ void craft_vk_shutdown(CraftVk *c) {
     if (!c) return;
     sim_craft_mesh_free(&c->active_scratch);
     sim_terrain_mesh_free(&c->terrain_scratch);
+    sim_terrain_patch_free(&c->terrain_patch);
     free(c->particle_scratch);
     c->particle_scratch = NULL;
 
@@ -1876,7 +1931,10 @@ void craft_vk_shutdown(CraftVk *c) {
     cvk_destroy_tex(c->device, &c->atlas_albedo);
     cvk_destroy_tex(c->device, &c->atlas_normal);
     cvk_destroy_tex(c->device, &c->atlas_orm);
+    cvk_destroy_tex(c->device, &c->terrain_detail);
+    cvk_destroy_tex(c->device, &c->terrain_macro);
     if (c->atlas_sampler) vkDestroySampler(c->device, c->atlas_sampler, NULL);
+    if (c->terrain_detail_sampler) vkDestroySampler(c->device, c->terrain_detail_sampler, NULL);
 
     if (c->smoke_pipeline) vkDestroyPipeline(c->device, c->smoke_pipeline, NULL);
     if (c->particle_pipeline) vkDestroyPipeline(c->device, c->particle_pipeline, NULL);

@@ -212,6 +212,15 @@ typedef struct {
     double pitch_deg;
     Vec3d surf_vel_mps;
     SimOrbitFull orbit;
+
+    /* 6-DOF Rigid-Body Terrain Contact, Sleep & Local Gravity Telemetry */
+    bool   on_launchpad;         /* True ONLY while clamped on launch tower before first liftoff */
+    bool   in_water;             /* True when floating/splashed down in Earth ocean */
+    uint8_t ground_contact_count;/* Active hull/leg contact points touching terrain this step */
+    double rest_timer_s;         /* Continuous near-zero-velocity time before rigid-body sleep */
+    double surface_g_mps2;       /* Live local gravity acceleration g = mu / r^2 (m/s^2) */
+    Vec3d  rest_pos_local;       /* Exact body-local resting position (preserves real slope/pose!) */
+    Quatd  rest_att_local;       /* Exact body-local resting orientation (NEVER snaps upright!) */
 } SimVessel;
 
 /* ============================================================================
@@ -750,6 +759,7 @@ static inline void sim_vessel_refresh_telemetry(SimVessel *v, const SimSolarSyst
     v->current_thrust_n = active_t;
 
     double g_loc = b->mu_m3s2 / (r * r);
+    v->surface_g_mps2 = g_loc;
     v->current_twr = (v->current_mass_kg * g_loc > 1.0) ? (max_t / (v->current_mass_kg * g_loc)) : 0.0;
     v->g_force = (active_t / v->current_mass_kg) / SIM_G0_MPS2;
 
@@ -891,6 +901,10 @@ static inline void sim_vessel_reset_fuels(SimVessel *v) {
     v->thermal_exploded = false;
     v->cam_shake = 0.0;
     v->last_impact_mps = 0.0;
+    v->on_launchpad = false;
+    v->in_water = false;
+    v->ground_contact_count = 0;
+    v->rest_timer_s = 0.0;
     v->chute_state = SIM_CHUTE_STOWED;
     v->chute_deploy = 0.0;
     v->engine_shutdown = false;
@@ -933,6 +947,7 @@ static inline void sim_vessel_spawn_custom_on_pad(SimVessel *v, const SimSolarSy
 
     v->soi_body = body_idx;
     v->state = SIM_FLIGHT_LANDED;
+    v->on_launchpad = true;
 
     const SimCelestialBody *b = &sys->bodies[body_idx];
     Vec3d sun_dir_w = vec3d_norm(vec3d_sub(sys->bodies[SIM_BODY_SUN].pos_m, b->pos_m));
@@ -977,6 +992,7 @@ static inline void sim_vessel_spawn_on_pad(SimVessel *v, const SimSolarSystem *s
 
     v->soi_body = body_idx;
     v->state = SIM_FLIGHT_LANDED;
+    v->on_launchpad = true;
 
     const SimCelestialBody *b = &sys->bodies[body_idx];
     Vec3d sun_dir_w = vec3d_norm(vec3d_sub(sys->bodies[SIM_BODY_SUN].pos_m, b->pos_m));
@@ -1035,8 +1051,12 @@ static inline void sim_vessel_spawn_in_orbit(SimVessel *v, const SimSolarSystem 
 
     Vec3d sun_dir_w = vec3d_norm(vec3d_sub(sys->bodies[SIM_BODY_SUN].pos_m, b->pos_m));
     Vec3d pole = quatd_rotate_vec3(b->rot_quat, vec3d_make(0.0, 1.0, 0.0));
-    Vec3d rad_dir = vec3d_norm(vec3d_sub(sun_dir_w, vec3d_scale(pole, vec3d_dot(sun_dir_w, pole))));
-    if (vec3d_len(rad_dir) < 0.5) rad_dir = vec3d_make(1.0, 0.0, 0.0);
+    Vec3d sub_sun = vec3d_norm(vec3d_sub(sun_dir_w, vec3d_scale(pole, vec3d_dot(sun_dir_w, pole))));
+    if (vec3d_len(sub_sun) < 0.5) sub_sun = vec3d_make(1.0, 0.0, 0.0);
+    /* Spawn ~72 deg off subsolar longitude (~18 deg Apollo 11/15 low oblique Sun -> crisp 3D relief!) */
+    Vec3d side_sun = vec3d_norm(vec3d_cross(pole, sub_sun));
+    Vec3d rad_dir = vec3d_norm(vec3d_add(vec3d_scale(sub_sun, cos(1.26)),
+                                         vec3d_scale(side_sun, sin(1.26))));
     Vec3d prograde = vec3d_norm(vec3d_cross(pole, rad_dir));
 
     v->rel_pos_m = vec3d_scale(rad_dir, r);
@@ -1146,6 +1166,259 @@ static inline void sim_vessel_check_soi(SimVessel *v, const SimSolarSystem *sys)
     }
 }
 
+
+/* ============================================================================
+ * Real 6-DOF Multi-Point Rigid-Body Terrain & Crater Contact Physics Engine
+ *   - Generates exact 3D hull + landing-leg footpad contact points from active parts
+ *   - Computes real CoM & principal moments of inertia (Ix, Iy, Iz)
+ *   - Samples exact 3D terrain elevation + true local slope normal (craters, cliffs, hills)
+ *   - Erin Catto PGS Sequential Impulse solver (accumulated normal + Coulomb friction)
+ *   - Works across ALL bodies with real g = mu/r^2 (Earth + oceans, Moon, Mars, Phobos,
+ *     Mercury, Venus, Io, Europa cryo-ice, Gas Giants crush, Sun vaporization!)
+ * ============================================================================ */
+
+#define SIM_RB_MAX_CONTACTS 28U
+
+typedef struct {
+    Vec3d local_pt;       /* Local position relative to vessel active bottom (y = 0) */
+    bool  is_leg;         /* Landing leg shock-absorber footpad */
+    float impact_mult;    /* Structural impact tolerance multiplier */
+} SimRbPoint;
+
+typedef struct {
+    SimRbPoint pts[SIM_RB_MAX_CONTACTS];
+    uint32_t count;
+    double mass_kg;
+    double com_y;         /* Center of mass height above local y = 0 (m) */
+    double inv_ix;        /* Inverse pitch/yaw inertia (1 / (kg*m^2)) */
+    double inv_iy;        /* Inverse roll inertia (1 / (kg*m^2)) */
+    double inv_iz;        /* Inverse pitch/yaw inertia (1 / (kg*m^2)) */
+    double active_h;      /* Total active vessel height (m) */
+    double max_rad;       /* Bounding radius from CoM (m) */
+} SimRbHull;
+
+typedef struct {
+    Vec3d r_arm;          /* World vector from CoM to contact point (m) */
+    Vec3d n_w;            /* Outward 3D terrain slope normal (unit vector, world) */
+    double pen;           /* Penetration depth along n_w (m, > 0 inside ground) */
+    double mu_f;          /* Coulomb friction coefficient */
+    double bounce_v;      /* Pre-computed target bounce speed (m/s) for PGS */
+    double jn_acc;        /* Accumulated normal impulse (N*s) */
+    Vec3d  jt_acc;        /* Accumulated tangential friction impulse (N*s) */
+    bool   is_leg;
+} SimRbContact;
+
+static inline void sim_rb_add_pt(SimRbHull *h, double x, double y, double z,
+                                 bool is_leg, float impact_mult) {
+    if (h->count >= SIM_RB_MAX_CONTACTS) return;
+    h->pts[h->count].local_pt    = vec3d_make(x, y, z);
+    h->pts[h->count].is_leg      = is_leg;
+    h->pts[h->count].impact_mult = impact_mult;
+    h->count++;
+}
+
+static inline void sim_rb_build_hull(const SimVessel *v, SimRbHull *h) {
+    memset(h, 0, sizeof(*h));
+    double y_shift = sim_vessel_active_bottom_y(v);
+    double m_sum = 0.0, my_sum = 0.0;
+    double top_y = 1.5;
+    double r_bot = 0.65, r_mid = 0.85, r_top = 0.55;
+    bool has_legs = false;
+
+    for (int i = 0; i < v->bp.part_count; ++i) {
+        const SimPartSpec *p = &v->bp.parts[i];
+        if (p->stage_idx < v->current_stage) continue;
+        int sym = (p->symmetry > 0) ? p->symmetry : 1;
+        double part_m = p->dry_mass_kg * (double)sym;
+        if (p->fuel_cap_kg > 1.0 && p->stage_idx >= 0 && p->stage_idx < SIM_MAX_STAGES &&
+            v->bp.stage_fuel_cap_kg[p->stage_idx] > 1.0) {
+            double ffrac = v->stage_fuel_kg[p->stage_idx] / v->bp.stage_fuel_cap_kg[p->stage_idx];
+            part_m += p->fuel_cap_kg * (double)sym * sim_clampf((float)ffrac, 0.0f, 1.0f);
+        }
+        double y0 = (double)p->y_bottom_m - y_shift;
+        double y1 = y0 + (double)p->height_m;
+        double ym = 0.5 * (y0 + y1);
+        m_sum  += part_m;
+        my_sum += part_m * ym;
+        if (y1 > top_y) top_y = y1;
+        double er = (double)fmaxf(p->radius_m, p->top_radius_m);
+        if (y0 < 1.2 && p->radial_offset_m < 0.1f && er > r_bot) r_bot = er;
+        if (p->radial_offset_m < 0.1f && er > r_mid) r_mid = er;
+        if (y1 >= top_y - 0.5 && er > r_top) r_top = er;
+        if (p->type == SIM_PART_LANDING_LEG) has_legs = true;
+    }
+
+    h->mass_kg  = fmax(m_sum, 50.0);
+    h->active_h = fmax(top_y, 1.5);
+    h->com_y    = (m_sum > 1.0) ? (my_sum / m_sum) : (h->active_h * 0.42);
+    if (h->com_y < 0.35) h->com_y = 0.35;
+    if (h->com_y > h->active_h - 0.35) h->com_y = h->active_h * 0.5;
+
+    double ix = 0.0, iy = 0.0;
+    for (int i = 0; i < v->bp.part_count; ++i) {
+        const SimPartSpec *p = &v->bp.parts[i];
+        if (p->stage_idx < v->current_stage) continue;
+        int sym = (p->symmetry > 0) ? p->symmetry : 1;
+        double part_m = p->dry_mass_kg * (double)sym;
+        if (p->fuel_cap_kg > 1.0 && p->stage_idx >= 0 && p->stage_idx < SIM_MAX_STAGES &&
+            v->bp.stage_fuel_cap_kg[p->stage_idx] > 1.0) {
+            double ffrac = v->stage_fuel_kg[p->stage_idx] / v->bp.stage_fuel_cap_kg[p->stage_idx];
+            part_m += p->fuel_cap_kg * (double)sym * sim_clampf((float)ffrac, 0.0f, 1.0f);
+        }
+        double y0 = (double)p->y_bottom_m - y_shift;
+        double ph = fmax((double)p->height_m, 0.4);
+        double pr = fmax((double)fmaxf(p->radius_m, p->top_radius_m), 0.3);
+        double ro = (double)p->radial_offset_m;
+        double dy = (y0 + 0.5 * ph) - h->com_y;
+        iy += part_m * (0.5 * pr * pr + ro * ro);
+        ix += part_m * ((ph * ph) / 12.0 + 0.25 * pr * pr + dy * dy + 0.5 * ro * ro);
+    }
+    double min_ix = h->mass_kg * 0.65;
+    double min_iy = h->mass_kg * 0.35;
+    if (ix < min_ix) ix = min_ix;
+    if (iy < min_iy) iy = min_iy;
+    h->inv_ix = 1.0 / ix;
+    h->inv_iy = 1.0 / iy;
+    h->inv_iz = 1.0 / ix;
+
+    /* 1. Deployed Landing Leg Footpads (EXACT match to sim_craft_add_landing_leg geometry!) */
+    if (has_legs && v->gear_deploy > 0.10) {
+        float df = sim_clampf((float)v->gear_deploy, 0.0f, 1.0f);
+        float s_df = df * df * (3.0f - 2.0f * df);
+        float swing = sim_lerpf(0.11f, 0.80f, s_df);
+        float sin_a = sinf(swing), cos_a = cosf(swing);
+        for (int i = 0; i < v->bp.part_count; ++i) {
+            const SimPartSpec *p = &v->bp.parts[i];
+            if (p->stage_idx < v->current_stage || p->type != SIM_PART_LANDING_LEG) continue;
+            int sym = (p->symmetry > 0) ? p->symmetry : 1;
+            float y0 = p->y_bottom_m - (float)y_shift;
+            float leg_r = p->radius_m;
+            float leg_h = p->height_m;
+            float total_len = leg_h * sim_lerpf(0.76f, 1.38f, s_df);
+            for (int s = 0; s < sym && h->count < 10U; ++s) {
+                double ang = 2.0 * SIM_PI * (double)s / (double)sym;
+                float dx = (float)cos(ang), dz = (float)sin(ang);
+                float cx = p->radial_offset_m * dx;
+                float cz = p->radial_offset_m * dz;
+                float fx = cx + dx * (leg_r * 0.25f) + dx * sin_a * total_len;
+                float fy = y0 + leg_h * 0.78f - cos_a * total_len - 0.10f;
+                float fz = cz + dz * (leg_r * 0.25f) + dz * sin_a * total_len;
+                sim_rb_add_pt(h, (double)fx, (double)fy, (double)fz, true, 1.65f);
+            }
+        }
+    }
+
+    /* 2. Bottom Base Ring (4 points around engine/heatshield perimeter) */
+    double rb = fmax(r_bot, 0.65);
+    sim_rb_add_pt(h,  rb, 0.0,  0.0, false, 1.10f);
+    sim_rb_add_pt(h, -rb, 0.0,  0.0, false, 1.10f);
+    sim_rb_add_pt(h, 0.0, 0.0,   rb, false, 1.10f);
+    sim_rb_add_pt(h, 0.0, 0.0,  -rb, false, 1.10f);
+
+    /* 3. Radial Boosters (base & nose of side boosters) */
+    for (int i = 0; i < v->bp.part_count; ++i) {
+        const SimPartSpec *p = &v->bp.parts[i];
+        if (p->stage_idx < v->current_stage || p->type != SIM_PART_BOOSTER || p->radial_offset_m < 0.2f) continue;
+        int sym = (p->symmetry > 0) ? p->symmetry : 1;
+        double y0 = (double)p->y_bottom_m - y_shift;
+        double y1 = y0 + (double)p->height_m;
+        double rr = (double)(p->radial_offset_m + p->radius_m * 0.85f);
+        for (int s = 0; s < sym && h->count + 2U <= SIM_RB_MAX_CONTACTS - 9U; ++s) {
+            double ang = 2.0 * SIM_PI * (double)s / (double)sym;
+            double bx = rr * cos(ang), bz = rr * sin(ang);
+            sim_rb_add_pt(h, bx, y0, bz, false, 1.00f);
+            sim_rb_add_pt(h, bx, y1, bz, false, 0.92f);
+        }
+    }
+
+    /* 4. Mid-Fuselage Ring (4 points), Upper Shoulder Ring (4 points) & Nose Apex */
+    double y_mid = h->active_h * 0.50;
+    double y_shl = h->active_h * 0.86;
+    double rm = fmax(r_mid, 0.65);
+    double rt = fmax(r_top, 0.45);
+    sim_rb_add_pt(h,  rm, y_mid,  0.0, false, 0.95f);
+    sim_rb_add_pt(h, -rm, y_mid,  0.0, false, 0.95f);
+    sim_rb_add_pt(h, 0.0, y_mid,   rm, false, 0.95f);
+    sim_rb_add_pt(h, 0.0, y_mid,  -rm, false, 0.95f);
+
+    if (h->active_h > 3.0) {
+        sim_rb_add_pt(h,  rt, y_shl,  0.0, false, 0.92f);
+        sim_rb_add_pt(h, -rt, y_shl,  0.0, false, 0.92f);
+        sim_rb_add_pt(h, 0.0, y_shl,   rt, false, 0.92f);
+        sim_rb_add_pt(h, 0.0, y_shl,  -rt, false, 0.92f);
+    }
+    sim_rb_add_pt(h, 0.0, h->active_h, 0.0, false, 0.90f);
+
+    double mr = 1.0;
+    for (uint32_t k = 0; k < h->count; ++k) {
+        Vec3d d = vec3d_sub(h->pts[k].local_pt, vec3d_make(0.0, h->com_y, 0.0));
+        double dl = vec3d_len(d);
+        if (dl > mr) mr = dl;
+    }
+    h->max_rad = mr;
+}
+
+static inline Vec3d sim_rb_apply_inv_inertia_world(Quatd att, const SimRbHull *h, Vec3d v_world) {
+    Vec3d v_loc = quatd_rotate_vec3(sim_quatd_conj(att), v_world);
+    Vec3d r_loc = vec3d_make(v_loc.x * h->inv_ix, v_loc.y * h->inv_iy, v_loc.z * h->inv_iz);
+    return quatd_rotate_vec3(att, r_loc);
+}
+
+static inline Vec3d sim_rb_terrain_normal_world(int32_t body_id, const SimCelestialBody *b,
+                                                Vec3d u_loc, double h_center) {
+    if (body_id == SIM_BODY_EARTH) {
+        double cl = cos(SIM_EARTH_PAD_LAT_RAD);
+        Vec3d pad_dir = vec3d_make(cl * sin(SIM_EARTH_PAD_LON_RAD),
+                                   sin(SIM_EARTH_PAD_LAT_RAD),
+                                   cl * cos(SIM_EARTH_PAD_LON_RAD));
+        if (vec3d_len(vec3d_sub(u_loc, pad_dir)) * b->radius_m < 140.0) {
+            return quatd_rotate_vec3(b->rot_quat, u_loc);
+        }
+    }
+
+    Vec3d pole = vec3d_make(0.0, 1.0, 0.0);
+    Vec3d t1 = vec3d_cross(pole, u_loc);
+    t1 = (vec3d_len(t1) > 1.0e-4) ? vec3d_norm(t1) : vec3d_make(1.0, 0.0, 0.0);
+    Vec3d t2 = vec3d_norm(vec3d_cross(u_loc, t1));
+
+    const double eps_m = 1.8;
+    double eps_rad = eps_m / fmax(b->radius_m, 100.0);
+    Vec3d u1 = vec3d_norm(vec3d_add(u_loc, vec3d_scale(t1, eps_rad)));
+    Vec3d u2 = vec3d_norm(vec3d_add(u_loc, vec3d_scale(t2, eps_rad)));
+    double h1 = sim_terrain_height_dir_m(body_id, b->surface_type, b->radius_m, u1);
+    double h2 = sim_terrain_height_dir_m(body_id, b->surface_type, b->radius_m, u2);
+    double dh1 = (h1 - h_center) / eps_m;
+    double dh2 = (h2 - h_center) / eps_m;
+    if (dh1 >  2.5) dh1 =  2.5;
+    if (dh1 < -2.5) dh1 = -2.5;
+    if (dh2 >  2.5) dh2 =  2.5;
+    if (dh2 < -2.5) dh2 = -2.5;
+
+    Vec3d n_loc = vec3d_norm(vec3d_sub(u_loc, vec3d_add(vec3d_scale(t1, dh1), vec3d_scale(t2, dh2))));
+    return quatd_rotate_vec3(b->rot_quat, n_loc);
+}
+
+static inline double sim_rb_surface_friction(SimSurfaceType surf, bool is_leg) {
+    double base = 0.68;
+    switch (surf) {
+    case SIM_SURF_ICE_EUROPA:     base = 0.22; break;
+    case SIM_SURF_ROCKY_CRATERED: base = 0.72; break;
+    case SIM_SURF_EARTH_LIKE:     base = 0.76; break;
+    case SIM_SURF_MARS_LIKE:      base = 0.68; break;
+    case SIM_SURF_VOLCANIC_IO:    base = 0.64; break;
+    default:                      base = 0.65; break;
+    }
+    return is_leg ? fmin(base * 1.25, 0.96) : base;
+}
+
+static inline bool sim_body_is_solid(SimSurfaceType surf) {
+    return (surf != SIM_SURF_STAR &&
+            surf != SIM_SURF_GAS_JUPITER &&
+            surf != SIM_SURF_GAS_SATURN &&
+            surf != SIM_SURF_ICE_URANUS &&
+            surf != SIM_SURF_ICE_NEPTUNE);
+}
+
 static inline void sim_vessel_step(SimVessel *v, SimSolarSystem *sys, double dt_real_s,
                                    double pitch_in, double yaw_in, double roll_in) {
     const SimCelestialBody *b = &sys->bodies[v->soi_body];
@@ -1190,43 +1463,64 @@ static inline void sim_vessel_step(SimVessel *v, SimSolarSystem *sys, double dt_
         }
     }
 
-    /* 1. Landed on Launchpad or Surface */
+    /* 1. Launchpad Hold-Down Clamps OR Naturally Sleeping Rigid Body on Any Planet/Crater */
     if (v->state == SIM_FLIGHT_LANDED) {
         v->reentry_heat = 0.0;
         v->thermal_load = 0.0;
         v->cam_shake = (thrusting && v->altitude_m < 250.0) ? (0.16 * v->throttle) : 0.0;
-        double cl = cos(v->pad_lat_rad);
-        Vec3d n_local = vec3d_make(cl * sin(v->pad_lon_rad), sin(v->pad_lat_rad), cl * cos(v->pad_lon_rad));
-        double terr_h = sim_terrain_height_dir_m(v->soi_body, b->surface_type, b->radius_m, n_local);
-        v->ground_height_m = terr_h;
-        double r_surf = b->radius_m + terr_h;
-        double leg_lift = (sim_vessel_has_legs(v) && v->gear_deploy > 0.05) ? (v->gear_deploy * 1.15) : 0.0;
-        Vec3d up_w = quatd_rotate_vec3(b->rot_quat, n_local);
-        v->rel_pos_m = vec3d_scale(up_w, r_surf + 0.5 + leg_lift);
         Vec3d omega = sim_vessel_body_omega(b);
-        v->rel_vel_mps = vec3d_cross(omega, v->rel_pos_m);
 
-        Vec3d east, north, up;
-        sim_vessel_enu_basis(v, sys, &east, &north, &up);
-        v->att = sim_quatd_from_basis(north, up, east);
-        sim_vessel_refresh_telemetry(v, sys);
+        if (v->on_launchpad) {
+            /* Held upright by launchpad clamps ONLY until first liftoff */
+            double cl = cos(v->pad_lat_rad);
+            Vec3d n_local = vec3d_make(cl * sin(v->pad_lon_rad), sin(v->pad_lat_rad), cl * cos(v->pad_lon_rad));
+            double terr_h = sim_terrain_height_dir_m(v->soi_body, b->surface_type, b->radius_m, n_local);
+            v->ground_height_m = terr_h;
+            double r_surf = b->radius_m + terr_h;
+            Vec3d up_w = quatd_rotate_vec3(b->rot_quat, n_local);
+            v->rel_pos_m = vec3d_scale(up_w, r_surf + 0.04);
+            v->rel_vel_mps = vec3d_cross(omega, v->rel_pos_m);
+            Vec3d east, north, up;
+            sim_vessel_enu_basis(v, sys, &east, &north, &up);
+            v->att = sim_quatd_from_basis(north, up, east);
+            v->ang_vel_rad = vec3d_make(0.0, 0.0, 0.0);
+            sim_vessel_refresh_telemetry(v, sys);
 
-        if (thrusting) {
-            v->engine_heat += (0.95 * v->throttle) * dt_real_s;
-            if (v->engine_heat > 1.0) v->engine_heat = 1.0;
-        } else {
-            v->engine_heat -= 0.25 * dt_real_s;
-            if (v->engine_heat < 0.0) v->engine_heat = 0.0;
+            if (thrusting) {
+                v->engine_heat = fmin(1.0, v->engine_heat + 0.95 * v->throttle * dt_real_s);
+            } else {
+                v->engine_heat = fmax(0.0, v->engine_heat - 0.25 * dt_real_s);
+            }
+
+            double weight = v->current_mass_kg * (b->mu_m3s2 / (r_surf * r_surf));
+            if (v->current_thrust_n > weight * 1.01) {
+                v->state = SIM_FLIGHT_FLYING;
+                v->on_launchpad = false;
+                v->rest_timer_s = 0.0;
+                v->rel_pos_m = vec3d_add(v->rel_pos_m, vec3d_scale(up_w, 0.35));
+                fprintf(stdout, "[FLIGHT] LIFTOFF! %s clearing launch clamps!\n", v->bp.name);
+            }
+            return;
         }
 
-        /* Check liftoff: thrust > local weight */
-        double weight = v->current_mass_kg * (b->mu_m3s2 / (r_surf * r_surf));
-        if (v->current_thrust_n > weight * 1.01) {
+        /* Natural Physics Sleep: preserves EXACT real resting tilt/pose on crater or slope (NO upright snap!) */
+        bool legs_moving = (fabs(v->gear_deploy - (v->gear_deployed ? 1.0 : 0.0)) > 1e-3);
+        bool ctrl_wake   = (fabs(pitch_in) > 0.04 || fabs(yaw_in) > 0.04 || fabs(roll_in) > 0.04);
+        if (thrusting || ctrl_wake || legs_moving) {
             v->state = SIM_FLIGHT_FLYING;
-            v->rel_pos_m = vec3d_add(v->rel_pos_m, vec3d_scale(up_w, 0.8));
-            fprintf(stdout, "[FLIGHT] LIFTOFF! %s clearing launch tower!\n", v->bp.name);
+            v->rest_timer_s = 0.0;
+            v->ground_contact_count = 1;
+        } else {
+            if (vec3d_len(v->rest_pos_local) > 100.0) {
+                v->rel_pos_m = quatd_rotate_vec3(b->rot_quat, v->rest_pos_local);
+                v->att       = quatd_norm(quatd_mul(b->rot_quat, v->rest_att_local));
+            }
+            v->rel_vel_mps = vec3d_cross(omega, v->rel_pos_m);
+            v->ang_vel_rad = vec3d_make(0.0, 0.0, 0.0);
+            v->engine_heat = fmax(0.0, v->engine_heat - 0.25 * dt_real_s);
+            sim_vessel_refresh_telemetry(v, sys);
+            return;
         }
-        return;
     }
 
     if (v->state == SIM_FLIGHT_CRASHED) {
@@ -1362,23 +1656,27 @@ static inline void sim_vessel_step(SimVessel *v, SimSolarSystem *sys, double dt_
         ang_acc = vec3d_sub(ang_acc, vec3d_scale(v->ang_vel_rad, 0.15));
     }
 
-    /* Integrate attitude using real dt (so player controls stay smooth even at slight warp) */
-    double att_dt = (warp > 4.0) ? 0.0 : dt_real_s;
-    v->ang_vel_rad = vec3d_add(v->ang_vel_rad, vec3d_scale(ang_acc, att_dt));
-    double max_w = 1.6;
-    if (v->ang_vel_rad.x >  max_w) v->ang_vel_rad.x =  max_w;
-    if (v->ang_vel_rad.x < -max_w) v->ang_vel_rad.x = -max_w;
-    if (v->ang_vel_rad.y >  max_w) v->ang_vel_rad.y =  max_w;
-    if (v->ang_vel_rad.y < -max_w) v->ang_vel_rad.y = -max_w;
-    if (v->ang_vel_rad.z >  max_w) v->ang_vel_rad.z =  max_w;
-    if (v->ang_vel_rad.z < -max_w) v->ang_vel_rad.z = -max_w;
+    double r_pre = vec3d_len(v->rel_pos_m);
+    bool near_surface_rb = (r_pre < b->radius_m + 6200.0 && warp <= 4.0);
 
-    if (att_dt > 0.0) {
-        /* Small-angle body-local quaternion update: q_new = q * q_delta */
-        Quatd q_pitch = quatd_from_axis_angle(vec3d_make(1.0, 0.0, 0.0), v->ang_vel_rad.x * att_dt);
-        Quatd q_roll  = quatd_from_axis_angle(vec3d_make(0.0, 1.0, 0.0), v->ang_vel_rad.y * att_dt);
-        Quatd q_yaw   = quatd_from_axis_angle(vec3d_make(0.0, 0.0, 1.0), v->ang_vel_rad.z * att_dt);
-        v->att = quatd_norm(quatd_mul(v->att, quatd_mul(q_yaw, quatd_mul(q_pitch, q_roll))));
+    /* When high in space/orbit, integrate attitude once per frame; near ground it couples inside rigid-body substeps! */
+    if (!near_surface_rb) {
+        double att_dt = (warp > 4.0) ? 0.0 : dt_real_s;
+        v->ang_vel_rad = vec3d_add(v->ang_vel_rad, vec3d_scale(ang_acc, att_dt));
+        double max_w = 2.2;
+        if (v->ang_vel_rad.x >  max_w) v->ang_vel_rad.x =  max_w;
+        if (v->ang_vel_rad.x < -max_w) v->ang_vel_rad.x = -max_w;
+        if (v->ang_vel_rad.y >  max_w) v->ang_vel_rad.y =  max_w;
+        if (v->ang_vel_rad.y < -max_w) v->ang_vel_rad.y = -max_w;
+        if (v->ang_vel_rad.z >  max_w) v->ang_vel_rad.z =  max_w;
+        if (v->ang_vel_rad.z < -max_w) v->ang_vel_rad.z = -max_w;
+
+        if (att_dt > 0.0) {
+            Quatd q_pitch = quatd_from_axis_angle(vec3d_make(1.0, 0.0, 0.0), v->ang_vel_rad.x * att_dt);
+            Quatd q_roll  = quatd_from_axis_angle(vec3d_make(0.0, 1.0, 0.0), v->ang_vel_rad.y * att_dt);
+            Quatd q_yaw   = quatd_from_axis_angle(vec3d_make(0.0, 0.0, 1.0), v->ang_vel_rad.z * att_dt);
+            v->att = quatd_norm(quatd_mul(v->att, quatd_mul(q_yaw, quatd_mul(q_pitch, q_roll))));
+        }
     }
 
     /* 3. Analytical On-Rails Keplerian Propagation (Elliptic & Hyperbolic!) with Substepped SOI Bisection */
@@ -1512,12 +1810,18 @@ static inline void sim_vessel_step(SimVessel *v, SimSolarSystem *sys, double dt_
         b = &sys->bodies[v->soi_body];
     }
 
-    /* 4. 4th-Order Runge-Kutta (RK4) Integration with Substeps */
+    /* 4. 4th-Order Runge-Kutta (RK4) + Coupled 6-DOF Multi-Point Rigid-Body Terrain Physics */
     v->on_rails = false;
-    int substeps = (int)ceil(dt_rk4 / 0.04);
+    double max_h = (near_surface_rb && (v->altitude_m < 350.0 || v->ground_contact_count > 0)) ? 0.016 : 0.04;
+    int substeps = (int)ceil(dt_rk4 / max_h);
     if (substeps < 1) substeps = 1;
     if (substeps > 64) substeps = 64;
     double h = dt_rk4 / (double)substeps;
+
+    SimRbHull rb_hull;
+    bool rb_hull_ready = false;
+    v->ground_contact_count = 0;
+    v->in_water = false;
 
     for (int step = 0; step < substeps; ++step) {
         int32_t s = v->current_stage;
@@ -1610,49 +1914,292 @@ static inline void sim_vessel_step(SimVessel *v, SimSolarSystem *sys, double dt_
             }
         }
 
-        /* Surface contact / landing check synchronized 1:1 with 3D planetary terrain height */
+        /* Coupled 6-DOF Rigid-Body Attitude & Multi-Point Terrain / Crater / Ocean / Gas-Giant Physics */
         double r_new = vec3d_len(v->rel_pos_m);
-        if (r_new < b->radius_m + 6000.0) {
-            Vec3d up_w = vec3d_norm(v->rel_pos_m);
-            Vec3d loc = quatd_rotate_vec3(sim_quatd_conj(b->rot_quat), up_w);
-            double terr_h = sim_terrain_height_dir_m(v->soi_body, b->surface_type, b->radius_m, loc);
-            double leg_lift = (sim_vessel_has_legs(v) && v->gear_deploy > 0.05) ? (v->gear_deploy * 1.15) : 0.0;
-            double r_ground = b->radius_m + terr_h + 0.5 + leg_lift;
-            if (r_new <= r_ground) {
-                Vec3d omega = sim_vessel_body_omega(b);
-                Vec3d v_surf = vec3d_sub(v->rel_vel_mps, vec3d_cross(omega, v->rel_pos_m));
-                double impact_spd = vec3d_len(v_surf);
+        if (near_surface_rb && !rb_hull_ready) {
+            sim_rb_build_hull(v, &rb_hull);
+            rb_hull_ready = true;
+        }
 
-                v->ground_height_m = terr_h;
-                v->rel_pos_m = vec3d_scale(up_w, r_ground);
-                v->rel_vel_mps = vec3d_cross(omega, v->rel_pos_m);
+        if (near_surface_rb) {
+            Vec3d com_off_prev = quatd_rotate_vec3(v->att, vec3d_make(0.0, rb_hull.com_y, 0.0));
+            Vec3d r_com = vec3d_add(v->rel_pos_m, com_off_prev);
 
-                v->pad_lat_rad = asin(sim_clampf((float)loc.y, -1.0f, 1.0f));
-                v->pad_lon_rad = atan2(loc.x, loc.z);
+            v->ang_vel_rad = vec3d_add(v->ang_vel_rad, vec3d_scale(ang_acc, h));
+            double max_w = 4.5;
+            if (v->ang_vel_rad.x >  max_w) v->ang_vel_rad.x =  max_w;
+            if (v->ang_vel_rad.x < -max_w) v->ang_vel_rad.x = -max_w;
+            if (v->ang_vel_rad.y >  max_w) v->ang_vel_rad.y =  max_w;
+            if (v->ang_vel_rad.y < -max_w) v->ang_vel_rad.y = -max_w;
+            if (v->ang_vel_rad.z >  max_w) v->ang_vel_rad.z =  max_w;
+            if (v->ang_vel_rad.z < -max_w) v->ang_vel_rad.z = -max_w;
 
-            v->last_impact_mps = impact_spd;
-            if (v->chute_state == SIM_CHUTE_REEFED || v->chute_state == SIM_CHUTE_DEPLOYED) {
-                v->chute_state = SIM_CHUTE_CUT;
-                v->chute_deploy = 0.0;
-                v->mesh_dirty = true;
+            double w_mag = vec3d_len(v->ang_vel_rad);
+            if (w_mag > 1.0e-7) {
+                Quatd dq = quatd_from_axis_angle(vec3d_scale(v->ang_vel_rad, 1.0 / w_mag), w_mag * h);
+                v->att = quatd_norm(quatd_mul(v->att, dq));
             }
-            v->reentry_heat = 0.0;
-            v->thermal_load = 0.0;
-            double safe_lim = (v->crash_speed_limit_mps > 2.0) ? v->crash_speed_limit_mps : 14.0;
-            if (sim_vessel_has_legs(v) && v->gear_deploy > 0.60) safe_lim += 9.5;
-            if (impact_spd < safe_lim) {
-                v->state = SIM_FLIGHT_LANDED;
+            Vec3d com_off_now = quatd_rotate_vec3(v->att, vec3d_make(0.0, rb_hull.com_y, 0.0));
+            v->rel_pos_m = vec3d_sub(r_com, com_off_now);
+            r_new = vec3d_len(v->rel_pos_m);
+        }
+
+        /* Non-solid bodies: Sun thermal vaporization & Gas/Ice Giant crushing pressure */
+        if (!sim_body_is_solid(b->surface_type)) {
+            if (b->surface_type == SIM_SURF_STAR && r_new < b->radius_m * 1.005) {
+                v->state = SIM_FLIGHT_CRASHED;
+                v->thermal_exploded = true;
+                v->last_impact_mps = 250.0;
                 v->throttle = 0.0;
-                v->cam_shake = 0.0;
-                fprintf(stdout, "[FLIGHT] Touchdown on %s at %.1f m/s!\n", b->name, impact_spd);
-            } else {
+                fprintf(stdout, "[STAR] %s vaporized in %s photosphere!\n", v->bp.name, b->name);
+                break;
+            }
+            if (b->surface_type != SIM_SURF_STAR && r_new < b->radius_m - 12000.0) {
+                v->state = SIM_FLIGHT_CRASHED;
+                v->thermal_exploded = true;
+                v->last_impact_mps = 180.0;
+                v->throttle = 0.0;
+                fprintf(stdout, "[CRUSH] %s crushed by %s deep atmospheric pressure!\n", v->bp.name, b->name);
+                break;
+            }
+        } else if (r_new < b->radius_m + 5200.0 + (rb_hull_ready ? rb_hull.max_rad : 30.0)) {
+            if (!rb_hull_ready) {
+                sim_rb_build_hull(v, &rb_hull);
+                rb_hull_ready = true;
+            }
+            Quatd inv_bq = sim_quatd_conj(b->rot_quat);
+            Vec3d omega_b = sim_vessel_body_omega(b);
+            Vec3d com_off_w = quatd_rotate_vec3(v->att, vec3d_make(0.0, rb_hull.com_y, 0.0));
+            Vec3d r_com = vec3d_add(v->rel_pos_m, com_off_w);
+            Vec3d v_com = v->rel_vel_mps;
+            Vec3d w_world = quatd_rotate_vec3(v->att, v->ang_vel_rad);
+            double g_loc = b->mu_m3s2 / fmax(r_new * r_new, 1000.0);
+
+            SimRbContact contacts[SIM_RB_MAX_CONTACTS];
+            uint32_t c_cnt = 0;
+            bool touched_water = false;
+            double max_impact_eff = 0.0;
+            bool fatal_impact = false;
+            double safe_lim = (v->crash_speed_limit_mps > 2.0) ? v->crash_speed_limit_mps : 14.0;
+
+            for (uint32_t pi = 0; pi < rb_hull.count; ++pi) {
+                const SimRbPoint *rp = &rb_hull.pts[pi];
+                Vec3d r_arm = quatd_rotate_vec3(v->att, vec3d_sub(rp->local_pt, vec3d_make(0.0, rb_hull.com_y, 0.0)));
+                Vec3d p_w = vec3d_add(r_com, r_arm);
+                double r_pt = vec3d_len(p_w);
+                if (r_pt > b->radius_m + 4900.0 || r_pt < 10.0) continue;
+
+                Vec3d u_w = vec3d_scale(p_w, 1.0 / r_pt);
+                Vec3d u_loc = quatd_rotate_vec3(inv_bq, u_w);
+                SimTerrainSample smp;
+                sim_terrain_sample_dir(v->soi_body, b->surface_type, b->radius_m, u_loc, &smp);
+
+                /* 1) Earth Ocean Splashdown: Real Archimedes Buoyancy + Hydrodynamic Drag! */
+                if (smp.is_water) {
+                    double sub_d = b->radius_m - r_pt;
+                    if (sub_d > 0.0) {
+                        touched_water = true;
+                        Vec3d v_pt = vec3d_sub(vec3d_add(v_com, vec3d_cross(w_world, r_arm)),
+                                               vec3d_cross(omega_b, p_w));
+                        double vn = vec3d_dot(v_pt, u_w);
+                        if (-vn > safe_lim * 1.45) {
+                            fatal_impact = true;
+                            if (-vn > max_impact_eff) max_impact_eff = -vn;
+                        }
+                        double inv_n = 1.0 / fmax((double)rb_hull.count, 1.0);
+                        double buoy_a = fmin(sub_d * 0.85, 2.2) * g_loc * 2.1 * inv_n;
+                        Vec3d f_buoy = vec3d_scale(u_w, buoy_a * rb_hull.mass_kg);
+                        double v_mag = vec3d_len(v_pt);
+                        Vec3d f_drag = vec3d_scale(v_pt, -rb_hull.mass_kg * (1.85 + 0.35 * v_mag) * inv_n);
+                        Vec3d f_tot  = vec3d_add(f_buoy, f_drag);
+                        v_com = vec3d_add(v_com, vec3d_scale(f_tot, h / rb_hull.mass_kg));
+                        Vec3d tau = vec3d_cross(r_arm, f_tot);
+                        w_world = vec3d_add(w_world, vec3d_scale(sim_rb_apply_inv_inertia_world(v->att, &rb_hull, tau), h));
+                    }
+                    continue;
+                }
+
+                /* 2) Solid Terrain / Crater / Mountain Slope Contact */
+                double r_ground = b->radius_m + smp.height_m;
+                double pen = r_ground - r_pt;
+                if (pen > -0.02) {
+                    Vec3d n_w = sim_rb_terrain_normal_world(v->soi_body, b, u_loc, smp.height_m);
+                    Vec3d v_pt = vec3d_sub(vec3d_add(v_com, vec3d_cross(w_world, r_arm)),
+                                           vec3d_cross(omega_b, p_w));
+                    double vn = vec3d_dot(v_pt, n_w);
+                    Vec3d v_t_vec = vec3d_sub(v_pt, vec3d_scale(n_w, vn));
+                    double vt = vec3d_len(v_t_vec);
+
+                    /* Structural impact check: hard normal slam OR extreme-speed rock scrape (>14 m/s) */
+                    double eff_imp = fmax(-vn, 0.0) + 0.22 * fmax(vt - 12.0, 0.0);
+                    double pt_lim = safe_lim * (double)rp->impact_mult;
+                    if (rp->is_leg) pt_lim = safe_lim + 9.5;
+                    if (pen > 0.0 && eff_imp > pt_lim) {
+                        fatal_impact = true;
+                        if (eff_imp > max_impact_eff) max_impact_eff = eff_imp;
+                    }
+                    if (pen > 0.0 && -vn > max_impact_eff) {
+                        max_impact_eff = -vn;
+                    }
+
+                    if (c_cnt < SIM_RB_MAX_CONTACTS) {
+                        SimRbContact *ct = &contacts[c_cnt++];
+                        ct->r_arm  = r_arm;
+                        ct->n_w    = n_w;
+                        ct->pen    = (pen > 0.0) ? pen : 0.0;
+                        ct->is_leg = rp->is_leg;
+                        ct->mu_f   = sim_rb_surface_friction(b->surface_type, rp->is_leg);
+                        double b_thr = fmax(0.08, 0.95 * sqrt(g_loc / SIM_G0_MPS2));
+                        double rest_e = (-vn > b_thr) ? (rp->is_leg ? 0.08 : 0.26) : 0.0;
+                        ct->bounce_v = (vn < 0.0) ? (rest_e * (-vn)) : 0.0;
+                        ct->jn_acc = 0.0;
+                        ct->jt_acc = vec3d_make(0.0, 0.0, 0.0);
+                    }
+                }
+            }
+
+            if (touched_water) {
+                v->in_water = true;
+                w_world = vec3d_scale(w_world, exp(-1.8 * h));
+                if (v->chute_state == SIM_CHUTE_REEFED || v->chute_state == SIM_CHUTE_DEPLOYED) {
+                    v->chute_state = SIM_CHUTE_CUT;
+                    v->chute_deploy = 0.0;
+                    v->mesh_dirty = true;
+                }
+            }
+
+            if (fatal_impact) {
+                v->last_impact_mps = max_impact_eff;
                 v->state = SIM_FLIGHT_CRASHED;
                 v->heat_scorch = 0.0;
                 v->throttle = 0.0;
-                fprintf(stdout, "[FLIGHT] Impact on %s at %.1f m/s!\n", b->name, impact_spd);
-                }
+                v->reentry_heat = 0.0;
+                v->thermal_load = 0.0;
+                v->rel_vel_mps = v_com;
+                v->ang_vel_rad = quatd_rotate_vec3(sim_quatd_conj(v->att), w_world);
+                fprintf(stdout, "[IMPACT] %s struck %s at %.1f m/s (normal)!\n", v->bp.name, b->name, max_impact_eff);
                 break;
             }
+
+            if (c_cnt > 0) {
+                v->ground_contact_count = (uint8_t)c_cnt;
+                v->reentry_heat = 0.0;
+                v->thermal_load = 0.0;
+                if (max_impact_eff > 1.5) {
+                    v->last_impact_mps = max_impact_eff;
+                    v->cam_shake = fmax(v->cam_shake, fmin(0.65, max_impact_eff * 0.045));
+                }
+                if (v->chute_state == SIM_CHUTE_REEFED || v->chute_state == SIM_CHUTE_DEPLOYED) {
+                    v->chute_state = SIM_CHUTE_CUT;
+                    v->chute_deploy = 0.0;
+                    v->mesh_dirty = true;
+                }
+
+                /* 4-Pass Split-Impulse PGS Solver (pure restitution + Coulomb friction -> zero micro-g catapult!) */
+                double inv_m = 1.0 / rb_hull.mass_kg;
+                for (int iter = 0; iter < 4; ++iter) {
+                    for (uint32_t ci = 0; ci < c_cnt; ++ci) {
+                        SimRbContact *ct = &contacts[ci];
+                        Vec3d v_surf_pt = vec3d_sub(vec3d_add(v_com, vec3d_cross(w_world, ct->r_arm)),
+                                                    vec3d_cross(omega_b, vec3d_add(r_com, ct->r_arm)));
+                        double vn = vec3d_dot(v_surf_pt, ct->n_w);
+                        Vec3d rxn = vec3d_cross(ct->r_arm, ct->n_w);
+                        Vec3d inv_i_rxn = sim_rb_apply_inv_inertia_world(v->att, &rb_hull, rxn);
+                        double k_n = inv_m + vec3d_dot(vec3d_cross(inv_i_rxn, ct->r_arm), ct->n_w);
+                        if (k_n <= 1.0e-12) continue;
+
+                        double djn = (ct->bounce_v - vn) / k_n;
+                        double old_jn = ct->jn_acc;
+                        ct->jn_acc = fmax(0.0, old_jn + djn);
+                        djn = ct->jn_acc - old_jn;
+
+                        if (fabs(djn) > 1.0e-9) {
+                            Vec3d imp_n = vec3d_scale(ct->n_w, djn);
+                            v_com = vec3d_add(v_com, vec3d_scale(imp_n, inv_m));
+                            w_world = vec3d_add(w_world, sim_rb_apply_inv_inertia_world(v->att, &rb_hull,
+                                                                                        vec3d_cross(ct->r_arm, imp_n)));
+                        }
+
+                        if (ct->jn_acc > 1.0e-6) {
+                            Vec3d v_post = vec3d_sub(vec3d_add(v_com, vec3d_cross(w_world, ct->r_arm)),
+                                                     vec3d_cross(omega_b, vec3d_add(r_com, ct->r_arm)));
+                            Vec3d vt_vec = vec3d_sub(v_post, vec3d_scale(ct->n_w, vec3d_dot(v_post, ct->n_w)));
+                            double vt_len = vec3d_len(vt_vec);
+                            if (vt_len > 1.0e-5) {
+                                Vec3d t_hat = vec3d_scale(vt_vec, 1.0 / vt_len);
+                                Vec3d rxt = vec3d_cross(ct->r_arm, t_hat);
+                                Vec3d inv_i_rxt = sim_rb_apply_inv_inertia_world(v->att, &rb_hull, rxt);
+                                double k_t = inv_m + vec3d_dot(vec3d_cross(inv_i_rxt, ct->r_arm), t_hat);
+                                if (k_t > 1.0e-12) {
+                                    Vec3d djt_vec = vec3d_scale(t_hat, -vt_len / k_t);
+                                    Vec3d new_jt = vec3d_add(ct->jt_acc, djt_vec);
+                                    double max_jt = ct->mu_f * ct->jn_acc;
+                                    double nj_len = vec3d_len(new_jt);
+                                    if (nj_len > max_jt && nj_len > 1.0e-9) {
+                                        new_jt = vec3d_scale(new_jt, max_jt / nj_len);
+                                    }
+                                    Vec3d apply_jt = vec3d_sub(new_jt, ct->jt_acc);
+                                    ct->jt_acc = new_jt;
+                                    v_com = vec3d_add(v_com, vec3d_scale(apply_jt, inv_m));
+                                    w_world = vec3d_add(w_world, sim_rb_apply_inv_inertia_world(v->att, &rb_hull,
+                                                                                                vec3d_cross(ct->r_arm, apply_jt)));
+                                }
+                            }
+                        }
+                    }
+                }
+
+                double max_pen = 0.0;
+                Vec3d best_n = vec3d_norm(r_com);
+                for (uint32_t ci = 0; ci < c_cnt; ++ci) {
+                    if (contacts[ci].pen > max_pen) {
+                        max_pen = contacts[ci].pen;
+                        best_n  = contacts[ci].n_w;
+                    }
+                }
+                if (max_pen > 0.003) {
+                    r_com = vec3d_add(r_com, vec3d_scale(best_n, fmin((max_pen - 0.003) * 0.72, 0.65)));
+                }
+
+                Vec3d v_com_surf = vec3d_sub(v_com, vec3d_cross(omega_b, r_com));
+                double v_s_spd = vec3d_len(v_com_surf);
+                double w_spd   = vec3d_len(w_world);
+                bool no_ctrl   = (!thrusting && fabs(pitch_in) < 0.04 && fabs(yaw_in) < 0.04 && fabs(roll_in) < 0.04);
+                bool legs_idle = (fabs(v->gear_deploy - (v->gear_deployed ? 1.0 : 0.0)) < 1e-3);
+                uint32_t min_pts = (g_loc < 0.1) ? 1U : 2U;
+
+                Vec3d up_c = vec3d_norm(r_com);
+                double cos_sl = sim_clampf((float)vec3d_dot(best_n, up_c), 0.0f, 1.0f);
+                double tan_sl = sqrt(fmax(0.0, 1.0 - cos_sl * cos_sl)) / fmax(cos_sl, 0.1);
+                bool slope_holds = (tan_sl < contacts[0].mu_f * 0.90);
+
+                if (c_cnt >= min_pts && no_ctrl && legs_idle && slope_holds && v_s_spd < 0.10 && w_spd < 0.035) {
+                    v->rest_timer_s += h;
+                    if (v->rest_timer_s >= 0.65) {
+                        v->rel_pos_m = vec3d_sub(r_com, com_off_w);
+                        v->rel_vel_mps = vec3d_cross(omega_b, v->rel_pos_m);
+                        v->ang_vel_rad = vec3d_make(0.0, 0.0, 0.0);
+                        v->state = SIM_FLIGHT_LANDED;
+                        v->on_launchpad = false;
+                        v->rest_pos_local = quatd_rotate_vec3(inv_bq, v->rel_pos_m);
+                        v->rest_att_local = quatd_norm(quatd_mul(inv_bq, v->att));
+                        Vec3d u_fin = vec3d_norm(v->rest_pos_local);
+                        v->pad_lat_rad = asin(sim_clampf((float)u_fin.y, -1.0f, 1.0f));
+                        v->pad_lon_rad = atan2(u_fin.x, u_fin.z);
+                        fprintf(stdout, "[FLIGHT] %s settled at rest on %s (g=%.2f m/s^2, pitch=%.1f deg, %u contacts)\n",
+                                v->bp.name, b->name, g_loc, v->pitch_deg, c_cnt);
+                        break;
+                    }
+                } else {
+                    v->rest_timer_s = 0.0;
+                }
+            } else if (!touched_water) {
+                v->rest_timer_s = 0.0;
+            }
+
+            v->rel_pos_m   = vec3d_sub(r_com, com_off_w);
+            v->rel_vel_mps = v_com;
+            v->ang_vel_rad = quatd_rotate_vec3(sim_quatd_conj(v->att), w_world);
         }
     }
 

@@ -64,11 +64,14 @@ typedef struct {
     VkPipelineLayout shadow_pipe_layout;
     VkPipeline shadow_pipeline;
 
-    /* 1024x1024 PBR Craft Atlas (Albedo, Normal, ORM) */
+    /* 1024x1024 PBR Craft Atlas (Albedo, Normal, ORM) + 512x512 Seamless Apollo Regolith Detail */
     CraftGpuTex atlas_albedo;
     CraftGpuTex atlas_normal;
     CraftGpuTex atlas_orm;
+    CraftGpuTex terrain_detail;
+    CraftGpuTex terrain_macro;
     VkSampler atlas_sampler;
+    VkSampler terrain_detail_sampler;
 
     /* Descriptors & per-frame Shadow UBO */
     VkDescriptorSetLayout desc_layout;
@@ -202,7 +205,18 @@ void craft_vk_draw_world_entities(const CraftVk *c,
                                   bool run_shadows,
                                   float time_s);
 
-/* Synchronizes double-buffered local planetary terrain clipmap for any body below 80 km AGL */
+/* Synchronizes double-buffered local planetary terrain clipmap with velocity-lead (below 90 km AGL) */
+bool craft_vk_sync_terrain_vel(CraftVk *c,
+                               uint32_t frame_idx,
+                               const SimSolarSystem *sys,
+                               int32_t body_idx,
+                               Vec3d focus_pos_m,
+                               double focus_alt_m,
+                               Vec3d focus_surf_vel_mps,
+                               Vec3d sun_pos_m,
+                               SimJobSystem *jobs);
+
+/* Legacy wrapper (passes zero surface velocity) */
 bool craft_vk_sync_terrain(CraftVk *c,
                            uint32_t frame_idx,
                            const SimSolarSystem *sys,

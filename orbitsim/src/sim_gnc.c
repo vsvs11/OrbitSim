@@ -1272,12 +1272,20 @@ static void gnc_step_landing(SimGncState *g, SimWorld *w, SimWorldEntity *ent, S
     SimVessel *v = &ent->vessel;
     const SimCelestialBody *b = &w->solar.bodies[v->soi_body];
 
-    if (v->state == SIM_FLIGHT_LANDED || v->state == SIM_FLIGHT_CRASHED) {
+    if (v->state == SIM_FLIGHT_LANDED || v->state == SIM_FLIGHT_CRASHED || v->in_water) {
         v->throttle = 0.0;
         g->land_burning = false;
         g->mode = SIM_GNC_OFF;
         snprintf(g->status_line, sizeof(g->status_line),
-                 v->state == SIM_FLIGHT_LANDED ? "TOUCHDOWN CONFIRMED!" : "LANDING ABORTED");
+                 (v->state == SIM_FLIGHT_LANDED || v->in_water) ? "TOUCHDOWN CONFIRMED!" : "LANDING ABORTED");
+        return;
+    }
+    if (sim_vessel_has_legs(v) && !v->gear_deployed && v->altitude_m < 140.0) {
+        v->gear_deployed = true;
+    }
+    if (v->ground_contact_count > 0 && v->surf_speed_mps < 2.5) {
+        v->throttle = 0.0;
+        snprintf(g->status_line, sizeof(g->status_line), "SETTLING ON SURFACE...");
         return;
     }
 

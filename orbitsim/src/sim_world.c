@@ -963,6 +963,13 @@ static void sw_parallel_entity_step(uint32_t start, uint32_t end, uint32_t threa
         bool is_active = ((int32_t)idx == w->active_idx);
 
         if (is_active) {
+            if (e->vessel.state == SIM_FLIGHT_LANDED && !e->vessel.on_launchpad &&
+                e->rcs.enabled && e->rcs.monoprop_kg > 1e-4 &&
+                (fabs(ctx->active_input.trans_x) > 0.05 || fabs(ctx->active_input.trans_y) > 0.05 ||
+                 fabs(ctx->active_input.trans_z) > 0.05)) {
+                e->vessel.state = SIM_FLIGHT_FLYING;
+                e->vessel.rest_timer_s = 0.0;
+            }
             sim_vessel_step(&e->vessel, &solar_snap, ctx->dt_real,
                             ctx->active_input.pitch, ctx->active_input.yaw, ctx->active_input.roll);
             sw_step_entity_tvc_and_rcs(e, &ctx->active_input, ctx->dt_sim, ctx->dt_real);
@@ -1336,8 +1343,16 @@ static void sw_resolve_entity_collisions(SimWorld *w, const uint32_t *indices, u
             Vec3d n = (dist > 1.0e-5) ? vec3d_scale(diff, 1.0 / dist) : vec3d_make(1.0, 0.0, 0.0);
             double pen = min_dist - dist;
 
-            double inv_ma = (ea->vessel.state == SIM_FLIGHT_LANDED) ? 0.0 : (1.0 / fmax(ea->vessel.current_mass_kg, 50.0));
-            double inv_mb = (eb->vessel.state == SIM_FLIGHT_LANDED) ? 0.0 : (1.0 / fmax(eb->vessel.current_mass_kg, 50.0));
+            if (ea->vessel.state == SIM_FLIGHT_LANDED && !ea->vessel.on_launchpad) {
+                ea->vessel.state = SIM_FLIGHT_FLYING;
+                ea->vessel.rest_timer_s = 0.0;
+            }
+            if (eb->vessel.state == SIM_FLIGHT_LANDED && !eb->vessel.on_launchpad) {
+                eb->vessel.state = SIM_FLIGHT_FLYING;
+                eb->vessel.rest_timer_s = 0.0;
+            }
+            double inv_ma = (ea->vessel.state == SIM_FLIGHT_LANDED && ea->vessel.on_launchpad) ? 0.0 : (1.0 / fmax(ea->vessel.current_mass_kg, 50.0));
+            double inv_mb = (eb->vessel.state == SIM_FLIGHT_LANDED && eb->vessel.on_launchpad) ? 0.0 : (1.0 / fmax(eb->vessel.current_mass_kg, 50.0));
             double inv_sum = inv_ma + inv_mb;
             if (inv_sum <= 1.0e-12) continue;
 
@@ -1570,6 +1585,27 @@ void sim_world_step(SimWorld *w, SimJobSystem *jobs, double dt_real_s,
                                     1.65f, 4.4f, sw_rand_range(w, 1.5f, 2.8f),
                                     0.94f, 0.92f, 0.88f, 0.52f * (float)thr_f);
         }
+    }
+
+    /* Emit regolith/dust puffs when a vessel or stage skids across solid terrain */
+    if (act && act->vessel.ground_contact_count > 0 && !act->vessel.in_water &&
+        act->vessel.surf_speed_mps > 1.8) {
+        const SimVessel *av = &act->vessel;
+        const SimCelestialBody *ab = &w->solar.bodies[av->soi_body];
+        Vec3d up_w = vec3d_norm(av->rel_pos_m);
+        Vec3d v_air = vec3d_cross(sim_vessel_body_omega(ab), av->rel_pos_m);
+        float sf = sim_clampf((float)(av->surf_speed_mps / 18.0), 0.15f, 1.0f);
+        Vec3d jitter = vec3d_make((double)sw_rand_range(w, -1.8f, 1.8f),
+                                  (double)sw_rand_range(w, -1.8f, 1.8f),
+                                  (double)sw_rand_range(w, -1.8f, 1.8f));
+        Vec3d dvel = vec3d_add(v_air, vec3d_add(vec3d_scale(up_w, 1.5 + 2.5 * sf), jitter));
+        float gcol = (ab->surface_type == SIM_SURF_MARS_LIKE) ? 0.56f : 0.40f;
+        float rcol = (ab->surface_type == SIM_SURF_MARS_LIKE) ? 0.72f : gcol;
+        float bcol = (ab->surface_type == SIM_SURF_MARS_LIKE) ? 0.34f : gcol;
+        sim_world_emit_particle(w, SIM_PARTICLE_LAUNCH_SMOKE, av->soi_body,
+                                vec3d_add(av->rel_pos_m, jitter), dvel,
+                                0.65f + 0.55f * sf, 2.2f, sw_rand_range(w, 0.8f, 1.8f),
+                                rcol, gcol, bcol, 0.48f * sf);
     }
 
     sw_step_particles(w, dt_sim);
