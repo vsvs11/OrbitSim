@@ -136,11 +136,12 @@ static void st_bake_detail_rows(uint32_t y0, uint32_t y1, uint32_t tid, void *ud
                 float fine  = sim_fbm2p(u, v, 24, 3, seed + 271U);
 
                 float r1 = 0, r2 = 0, r3 = 0, y1r = 0, y2r = 0, y3r = 0;
-                float c1 = st_apollo_crater2p(u + wx * 0.45f, v + wy * 0.45f, 3,  seed + 331U, 105U, true,  &r1, &y1r) * 0.52f;
-                float c2 = st_apollo_crater2p(u + wx * 0.30f, v + wy * 0.30f, 7,  seed + 419U, 100U, true,  &r2, &y2r) * 0.30f;
-                float c3 = st_apollo_crater2p(u + wx * 0.15f, v + wy * 0.15f, 16, seed + 547U, 88U,  false, &r3, &y3r) * 0.15f;
+                /* Natural sparse crater spacing (no uniform wallpaper polka-dot grid from orbit!) */
+                float c1 = st_apollo_crater2p(u + wx * 0.55f, v + wy * 0.55f, 3,  seed + 331U, 78U, true,  &r1, &y1r) * 0.48f;
+                float c2 = st_apollo_crater2p(u + wx * 0.35f, v + wy * 0.35f, 7,  seed + 419U, 74U, true,  &r2, &y2r) * 0.28f;
+                float c3 = st_apollo_crater2p(u + wx * 0.18f, v + wy * 0.18f, 15, seed + 547U, 66U, false, &r3, &y3r) * 0.14f;
 
-                float h = 0.52f + hills * 0.16f + (rdg - 0.46f) * 0.18f + fine * 0.06f + (c1 + c2 + c3) * 0.56f;
+                float h = 0.52f + hills * 0.21f + (rdg - 0.46f) * 0.22f + fine * 0.07f + (c1 + c2 + c3) * 0.50f;
                 float rim_b = sim_clampf(r1 * 0.55f + r2 * 0.48f + r3 * 0.35f, 0.0f, 1.0f);
                 float ray_b = sim_clampf(y1r * 0.65f + y2r * 0.45f + y3r * 0.25f, 0.0f, 1.0f);
 
@@ -394,9 +395,9 @@ static void st_choose_base_lod(double radius_m, double cam_alt_m,
     double ratio = ideal / base_step; /* [1.0 .. 2.0) */
     float m_alt = sim_smoothstepf(1.52f, 1.98f, (float)ratio);
 
-    /* Determine how many nested levels are needed to clear the geometric horizon */
-    double horiz = sqrt(2.0 * radius_m * fmax(alt, 250.0)) * 1.38;
-    double want_r = fmax(42000.0, horiz);
+    /* Determine how many nested levels are needed to clear the geometric horizon (64+ km even at 0 m AGL!) */
+    double horiz = sqrt(2.0 * radius_m * fmax(alt, 650.0)) * 1.48;
+    double want_r = fmax(62000.0, horiz);
     double cap_r  = fmin(360000.0, radius_m * 0.56);
     if (want_r > cap_r) want_r = cap_r;
 
@@ -792,11 +793,12 @@ bool sim_terrain_build_patch_vel(SimTerrainPatch *p, int32_t body_idx, const Sim
                 float rad_n = sim_clampf((float)(sqrt(du_out * du_out + dv_out * dv_out) / fmax(outer_half, 1.0)),
                                          0.0f, 1.0f);
 
-                /* Gentle outer rim tuck on outermost 11% so horizon tucks cleanly behind macro planet */
+                /* Subtle outer rim tuck only at high orbital altitudes (never sags horizon at 0 m AGL!) */
                 Vec3d p_body = rv->pos_body_m;
-                if (is_outer && rad_n > 0.89f) {
-                    float rim_t = sim_smoothstepf(0.89f, 1.00f, rad_n);
-                    double drop = (double)(rim_t * rim_t) * fmin(outer_half * 0.0085, 850.0);
+                if (is_outer && rad_n > 0.92f && cam_alt_m > 3500.0) {
+                    float rim_t = sim_smoothstepf(0.92f, 1.00f, rad_n);
+                    float alt_k = sim_smoothstepf(3500.0f, 18000.0f, (float)cam_alt_m);
+                    double drop = (double)(rim_t * rim_t * alt_k) * fmin(outer_half * 0.0030, 220.0);
                     Vec3d p_dir = vec3d_norm(p_body);
                     p_body = vec3d_sub(p_body, vec3d_scale(p_dir, drop));
                 }

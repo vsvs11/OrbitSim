@@ -1805,7 +1805,7 @@ static bool vk_app_init(VkApp *app, const SimSolarSystem *sys, SimVessel *vessel
     uint32_t wflags = SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_SHOWN |
                       (init_fs ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0U);
     app->window = SDL_CreateWindow(
-        "OrbitSim [6.9-Missions] | 3D VAB/SPH Hangar, Mods, Texturepacks & Orbital Docking",
+        "OrbitSim [6.9.1-TerrainFix] | 3D VAB/SPH Hangar, Mods, Texturepacks & Orbital Docking",
         SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
         (init_w >= 640) ? init_w : 1280, (init_h >= 400) ? init_h : 720,
         wflags
@@ -2553,7 +2553,16 @@ static bool draw_frame(VkApp *app, const SimCamera *map_cam, SimWorld *world,
         double rad_r = b->radius_m * render_scale;
         double true_rad_r = rad_r;
 
-        /* Stage 5.0.3: Compact 182 m pad sits cleanly on exact 1:1 Earth radius (zero radius dip!) */
+        /* When landed/low in a negative-elevation basin (e.g. Moon mare at -1100 m), keep the Layer 1
+         * macro sphere safely below the local 3D CDLOD basin floor so it NEVER pokes up as a smooth white
+         * wall behind the 3D horizon; smoothly restores to exact 1:1 mean radius above 18 km! */
+        if (!vstate->map_view_active && idx == ref_soi && sim_body_is_solid(b->surface_type) &&
+            ref_alt_m < 18000.0 && app->craft.terrain_patch.valid) {
+            double basin_dip_m = fmax(0.0, -(vessel ? vessel->ground_height_m : 0.0)) + 260.0;
+            if (basin_dip_m > 2800.0) basin_dip_m = 2800.0;
+            double dip_w = 1.0 - (double)sim_smoothstepf(4500.0f, 18000.0f, (float)ref_alt_m);
+            rad_r = (b->radius_m - basin_dip_m * dip_w) * render_scale;
+        }
 
         double eff_dist_r = dist_r;
         double eff_rad_r = rad_r;
@@ -2654,7 +2663,7 @@ static bool draw_frame(VkApp *app, const SimCamera *map_cam, SimWorld *world,
             ppc.aux_params[1] = 0.0f;
         } else {
             ppc.aux_params[0] = 1.0f;
-            bool terrain_covers = (low_alt_soi && ref_alt_m < 24000.0);
+            bool terrain_covers = (low_alt_soi && ref_alt_m < 3500.0);
             ppc.aux_params[1] = (vstate->enable_detail && !terrain_covers) ? 1.0f : -1.0f;
         }
         ppc.aux_params[2] = vstate->enable_bump ? ac->bump_strength : 0.0f;
@@ -4214,7 +4223,7 @@ int main(int argc, char **argv) {
             act = sim_world_active(world);
             char title[256];
             snprintf(title, sizeof(title),
-                     "OrbitSim [6.9-Missions] | %.0f FPS | %s (%u) | %s | %s | Shd:%s | Blm:%s",
+                     "OrbitSim [6.9.1-TerrainFix] | %.0f FPS | %s (%u) | %s | %s | Shd:%s | Blm:%s",
                      vstate.fps, world->name, sim_world_count_active(world),
                      in_menu ? "MENU" : (in_vab ? "VAB/SPH" : (act ? act->name : "CRATER")),
                      sim_cam_mode_name(interact.cam.mode),

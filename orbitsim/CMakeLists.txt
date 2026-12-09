@@ -360,13 +360,19 @@ void main() {
                 Nb = normalize(Nb - (T * dn.x + B * dn.y) * (isOcean ? 0.16 : 0.34));
                 albedo *= albM;
             } else {
-                vec4 d1 = texture(uDetailRock, baseUV * 54.0);
-                vec2 dn = (d1.rg * 2.0 - 1.0) * (w1 * 0.42);
-                float albM = mix(1.0, 0.80 + 0.40 * d1.b, w1 * 0.60);
+                /* Anti-tiled rotated & gently domain-warped orbital rock detail */
+                vec2 warpP = (normAux.rg - 0.5) * 0.014;
+                vec2 uvA = (baseUV + warpP) * 34.0;
+                mat2 r37 = mat2(0.7986355, -0.6018150, 0.6018150, 0.7986355);
+                vec4 d1 = texture(uDetailRock, uvA);
+                vec2 dn = (d1.rg * 2.0 - 1.0) * (w1 * 0.36);
+                float albM = mix(1.0, 0.82 + 0.36 * d1.b, w1 * 0.52);
                 if (w2 > 0.01) {
-                    vec4 d2 = texture(uDetailRock, baseUV * 260.0 + vec2(0.41, 0.23));
-                    dn += (d2.rg * 2.0 - 1.0) * (w2 * 0.38);
-                    albM *= mix(1.0, 0.82 + 0.36 * d2.b, w2 * 0.50);
+                    vec2 uvB = (r37 * (baseUV - warpP * 0.7)) * 145.0 + vec2(0.41, 0.23);
+                    vec4 d2 = texture(uDetailRock, uvB);
+                    vec2 g2 = transpose(r37) * (d2.rg * 2.0 - 1.0);
+                    dn += g2 * (w2 * 0.32);
+                    albM *= mix(1.0, 0.84 + 0.32 * d2.b, w2 * 0.42);
                 }
                 Nb = normalize(Nb - (T * dn.x + B * dn.y));
                 albedo *= albM;
@@ -392,7 +398,9 @@ void main() {
 
     float tBand = (rawNdl - 0.025) * 5.6;
     float termBand = exp(-(tBand * tBand)) * clamp(pc.atmoTint.w, 0.0, 1.3);
-    vec3 sunLight = vec3(1.48, 1.43, 1.35) + vec3(0.95, 0.28, 0.05) * termBand;
+    /* Match airless rocky world (Moon/Mercury/Phobos) radiance 1:1 with 3D CDLOD terrain.frag! */
+    float rockLum = isAirlessRock ? 0.64 : 1.00;
+    vec3 sunLight = (vec3(1.48, 1.43, 1.35) * rockLum) + vec3(0.95, 0.28, 0.05) * termBand;
 
     float spec = 0.0;
     if (specMask > 0.01 && rawNdl > 0.0) {
@@ -1285,6 +1293,7 @@ layout(location = 0) out vec4 outColor;
 const float INV_PI = 0.318309886;
 const mat2 ROT_37  = mat2( 0.7986355, -0.6018150,  0.6018150,  0.7986355);
 const mat2 ROT_M23 = mat2( 0.9205049,  0.3907311, -0.3907311,  0.9205049);
+const mat2 ROT_61  = mat2( 0.4848096, -0.8746197,  0.8746197,  0.4848096);
 
 vec3 acesToneMap(vec3 x) {
     return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
@@ -1312,7 +1321,10 @@ float evalTerrainShadow(vec4 sc, float ndl) {
 void main() {
     float radN = clamp(fragUV.y, 0.0, 1.0);
     float altFade = clamp(pc.fxParams.y, 0.0, 1.0);
-    float outAlpha = (1.0 - smoothstep(0.90, 0.995, radN)) * altFade;
+    float camAltM = max(pc.fxParams.z, 0.0);
+    /* Keep ground-level 65.5 km horizon rock-solid opaque all the way to the rim (96..99.8%) */
+    float rimFadeStart = mix(0.955, 0.890, smoothstep(1500.0, 18000.0, camAltM));
+    float outAlpha = (1.0 - smoothstep(rimFadeStart, 0.998, radN)) * altFade;
     if (outAlpha < 0.008) {
         outColor = vec4(0.0);
         return;
@@ -1346,36 +1358,55 @@ void main() {
     float invDet = (abs(det) > 1e-9) ? (1.0 / det) : 0.0;
     vec3 gradU   = (dp2perp * dPdx.x + dp1perp * dPdy.x) * invDet;
     vec3 gradV   = (dp2perp * dPdx.y + dp1perp * dPdy.y) * invDet;
-    /* Prevent tangent-frame stretch amplification on steep crater walls & cliffs */
     float guL = length(gradU);
     float gvL = length(gradV);
     if (guL > 1.15) gradU *= (1.15 / guL);
     if (gvL > 1.15) gradV *= (1.15 / gvL);
 
-    vec2 uv0 = pPlan * (1.0 / 8192.0);
-    vec2 uv1 = (ROT_37 * pPlan) * (1.0 / 1024.0);
-    vec4 d0  = texture(uTerrainMacro, uv0);
-    vec4 d1  = texture(uTerrainMacro, uv1);
+    /* ========================================================================
+     * Aperiodic Anti-Tiling 5-Scale Distance-Gated Cascade (ZERO grid rows at 10-50 km!)
+     * - Smooth non-periodic macro domain warp breaks all straight tile lines
+     * - Every octave fades out cleanly BEFORE it can tile more than ~3-4x across screen!
+     * ======================================================================== */
+    vec2 aWarp = vec2(
+        sin(pPlan.y * 0.000171 + pPlan.x * 0.000083) + 0.5 * cos(pPlan.x * 0.000247 - pPlan.y * 0.000119),
+        cos(pPlan.x * 0.000163 - pPlan.y * 0.000097) + 0.5 * sin(pPlan.y * 0.000229 + pPlan.x * 0.000131)
+    );
+    /* Regional aperiodic modulation [0.55..1.18] hides large-scale repetition from 15-45 km! */
+    float macroVar = 0.86 + 0.24 * sin(pPlan.x * 0.000143 + pPlan.y * 0.000197) *
+                                   cos(pPlan.x * 0.000113 - pPlan.y * 0.000167);
 
-    float w128 = smoothstep(6500.0, 450.0, camDist);
-    float w16  = smoothstep(1200.0, 75.0,  camDist);
-    vec4 d2 = (w128 > 0.01) ? texture(uTerrainDetail, (ROT_M23 * pPlan) * (1.0 / 128.0)) : vec4(0.5);
-    vec4 d3 = (w16  > 0.01) ? texture(uTerrainDetail, pPlan * (1.0 / 16.0))              : vec4(0.5);
+    /* Distance weights: each octave smoothly hands off to the next larger octave! */
+    float wA = smoothstep(1400.0, 9500.0, camDist);                     /* 26.2 km giant macro (orbital 8..54 km) */
+    float wB = smoothstep(38000.0, 10500.0, camDist);                   /*  6.55 km macro (0..32 km, fades out in orbit!) */
+    float wC = smoothstep(12500.0, 2400.0,  camDist);                   /*  1.31 km regolith/craters (0..11 km) */
+    float wD = smoothstep(2600.0,  320.0,   camDist);                   /*  192 m hills/boulders (0..2.4 km) */
+    float wE = smoothstep(520.0,   45.0,    camDist);                   /*   22 m fine rocks/dust (0..480 m) */
 
-    /* Triplanar Steep-Wall Projection (uses true vertical elevM so cliffs & crater walls NEVER stretch!) */
+    vec2 uvA = (pPlan + aWarp * 1450.0) * (1.0 / 26214.4);
+    vec2 uvB = (ROT_37  * (pPlan - aWarp * 360.0)) * (1.0 / 6553.6);
+    vec2 uvC = (ROT_M23 * (pPlan + aWarp * 85.0))  * (1.0 / 1310.72);
+
+    vec4 dA = (wA > 0.01) ? texture(uTerrainMacro,  uvA) : vec4(0.5);
+    vec4 dB = (wB > 0.01) ? texture(uTerrainMacro,  uvB) : vec4(0.5);
+    vec4 dC = (wC > 0.01) ? texture(uTerrainDetail, uvC) : vec4(0.5);
+    vec4 dD = (wD > 0.01) ? texture(uTerrainDetail, (ROT_61 * pPlan) * (1.0 / 192.0)) : vec4(0.5);
+    vec4 dE = (wE > 0.01) ? texture(uTerrainDetail, pPlan * (1.0 / 22.0))             : vec4(0.5);
+
+    /* Triplanar Steep-Wall Projection (uses vertical elevM so cliffs & crater walls NEVER stretch!) */
     float cliffBlend = smoothstep(0.11, 0.36, slope);
     if (cliffBlend > 0.01) {
-        vec2 wallUV1 = vec2((pPlan.x + pPlan.y) * 0.7071, elevM * 1.15) * (1.0 / 256.0);
-        vec4 cw1 = texture(uTerrainDetail, wallUV1);
-        d1 = mix(d1, cw1, cliffBlend * 0.65);
-        if (w128 > 0.01) {
+        if (wC > 0.01) {
+            vec2 wallUV1 = vec2((pPlan.x + pPlan.y) * 0.7071, elevM * 1.15) * (1.0 / 256.0);
+            dC = mix(dC, texture(uTerrainDetail, wallUV1), cliffBlend * 0.65);
+        }
+        if (wD > 0.01) {
             vec2 wallUV2 = vec2((pPlan.x - pPlan.y) * 0.7071, elevM * 1.15) * (1.0 / 48.0);
-            vec4 cw2 = texture(uTerrainDetail, wallUV2);
-            d2 = mix(d2, cw2, cliffBlend * 0.80);
+            dD = mix(dD, texture(uTerrainDetail, wallUV2), cliffBlend * 0.80);
         }
     }
 
-    /* Fast 1-tap heightfield self-shadowing inside baked macro/medium crater bowls! */
+    /* Distance-gated 1-tap heightfield crater self-shadowing (ZERO repeating black dots from 25 km!) */
     float microShadow = 1.0;
     if ((surfType == 1 || surfType == 4) && rawNdl > 0.01 && rawNdl < 0.85 && invDet != 0.0) {
         vec3 Ltan = L - Ng * rawNdl;
@@ -1384,21 +1415,35 @@ void main() {
         if (sl > 0.05) {
             vec2 sDir = sunUV / sl;
             float tanEl = rawNdl / max(length(Ltan), 0.08);
-            float hSun0 = texture(uTerrainMacro, uv0 + sDir * 0.022).b;
-            float hSun1 = texture(uTerrainMacro, uv1 + (ROT_37 * sDir) * 0.026).b;
-            float occ0  = clamp((hSun0 - d0.b - tanEl * 0.14) * 7.5, 0.0, 1.0);
-            float occ1  = clamp((hSun1 - d1.b - tanEl * 0.14) * 6.5, 0.0, 1.0);
-            microShadow = 1.0 - max(occ0 * 0.88, occ1 * 0.82);
+            float occ = 0.0;
+            if (wB > 0.05) {
+                float hSunB = texture(uTerrainMacro, uvB + (ROT_37 * sDir) * 0.022).b;
+                occ = max(occ, clamp((hSunB - dB.b - tanEl * 0.14) * 6.5, 0.0, 1.0) * wB * 0.82);
+            }
+            if (wC > 0.05) {
+                float hSunC = texture(uTerrainDetail, uvC + (ROT_M23 * sDir) * 0.024).b;
+                occ = max(occ, clamp((hSunC - dC.b - tanEl * 0.14) * 5.8, 0.0, 1.0) * wC * 0.78);
+            } else if (wA > 0.15) {
+                float hSunA = texture(uTerrainMacro, uvA + sDir * 0.018).b;
+                occ = max(occ, clamp((hSunA - dA.b - tanEl * 0.16) * 5.2, 0.0, 1.0) * wA * 0.68);
+            }
+            microShadow = 1.0 - occ;
         }
     }
 
-    vec2 g0 = d0.rg * 2.0 - 1.0;
-    vec2 g1 = transpose(ROT_37)  * (d1.rg * 2.0 - 1.0);
-    vec2 g2 = transpose(ROT_M23) * (d2.rg * 2.0 - 1.0);
-    vec2 g3 = d3.rg * 2.0 - 1.0;
+    vec2 gA = (dA.rg * 2.0 - 1.0) * wA;
+    vec2 gB = (transpose(ROT_37)  * (dB.rg * 2.0 - 1.0)) * wB;
+    vec2 gC = (transpose(ROT_M23) * (dC.rg * 2.0 - 1.0)) * wC;
+    vec2 gD = (transpose(ROT_61)  * (dD.rg * 2.0 - 1.0)) * wD;
+    vec2 gE = (dE.rg * 2.0 - 1.0) * wE;
+
+    /* Normalized blend of height & albedo across currently active octaves */
+    float wSum = max(wA * 0.45 + wB * 0.55 + wC * 0.50 + wD * 0.40 + wE * 0.30, 0.01);
+    float hAvg = (dA.b * wA * 0.45 + dB.b * wB * 0.55 + dC.b * wC * 0.50 + dD.b * wD * 0.40 + dE.b * wE * 0.30) / wSum;
+    float aAvg = (dA.a * wA * 0.45 + dB.a * wB * 0.55 + dC.a * wC * 0.50 + dD.a * wD * 0.40 + dE.a * wE * 0.30) / wSum;
 
     vec2 gradUV = vec2(0.0);
-    float microAO = mix(0.76, 1.12, d0.b * 0.35 + d1.b * 0.35 + d2.b * 0.20 + d3.b * 0.10);
+    float microAO = mix(0.76, 1.12, hAvg);
     vec3 baseCol;
     vec3 emissive = vec3(0.0);
     float specAmt = 0.0;
@@ -1419,19 +1464,18 @@ void main() {
             specAmt = 0.72;
             specSharp = 2.0;
         } else {
-            vec3 col = mix(vec3(0.040, 0.118, 0.024), vec3(0.112, 0.120, 0.042), smoothstep(0.24, 0.76, d0.a));
+            vec3 col = mix(vec3(0.040, 0.118, 0.024), vec3(0.112, 0.120, 0.042), smoothstep(0.24, 0.76, aAvg));
             col = mix(col, vec3(0.360, 0.275, 0.132), smoothstep(0.22, 0.52, biome));
             col = mix(col, vec3(0.420, 0.360, 0.210),
                       smoothstep(0.54, 0.65, biome) * (1.0 - smoothstep(0.66, 0.75, biome)));
             float rockW = clamp(smoothstep(0.66, 0.84, biome) + smoothstep(0.08, 0.30, slope) * 0.82, 0.0, 1.0);
-            col = mix(col, vec3(0.145, 0.136, 0.125) * (0.74 + 0.52 * d2.a), rockW);
+            col = mix(col, vec3(0.145, 0.136, 0.125) * (0.74 + 0.52 * aAvg), rockW);
             float snowW = smoothstep(0.86, 0.96, biome);
             col = mix(col, vec3(0.760, 0.800, 0.860), snowW);
 
             float rk = mix(0.28, 0.65, rockW);
-            gradUV = (g0 * 0.22 + g1 * 0.28 + g2 * (0.38 * w128) + g3 * (0.44 * w16)) * rk;
-            float albM = 0.78 + 0.44 * (d0.a * 0.25 + d1.a * 0.25 + d2.a * 0.30 + d3.a * 0.20);
-            baseCol = col * albM;
+            gradUV = (gA * 0.20 + gB * 0.24 + gC * 0.28 + gD * 0.36 + gE * 0.42) * rk;
+            baseCol = col * (0.78 + 0.44 * aAvg);
             if (snowW > 0.5) {
                 specAmt = 0.24 * snowW;
                 specSharp = 1.0;
@@ -1443,66 +1487,64 @@ void main() {
 
         float cliffW = smoothstep(0.07, 0.28, slope);
         if (cliffW > 0.01) {
-            float strata = sin(elevM * 0.16 + d0.b * 4.5 + d1.b * 1.8) * 0.5 + 0.5;
+            float strata = sin(elevM * 0.16 + hAvg * 5.2) * 0.5 + 0.5;
             vec3 strataCol = mix(vec3(0.11, 0.045, 0.022), vec3(0.50, 0.25, 0.11), strata);
             col = mix(col, strataCol, cliffW * 0.78);
         }
         col = mix(col, vec3(0.760, 0.740, 0.720), smoothstep(0.88, 0.96, biome));
 
-        gradUV = g0 * 0.58 + g1 * 0.62 + g2 * (0.60 * w128) + g3 * (0.64 * w16);
-        float albM = 0.68 + 0.64 * (d0.a * 0.30 + d1.a * 0.30 + d2.a * 0.24 + d3.a * 0.16);
-        baseCol = col * albM;
+        gradUV = (gA * 0.45 + gB * 0.55 + gC * 0.58 + gD * 0.62 + gE * 0.64) * macroVar;
+        baseCol = col * (0.68 + 0.64 * aAvg);
     } else if (surfType == 1) {
         isVacuumDust = true;
-        vec3 mareCol = vec3(0.044, 0.044, 0.043);
-        vec3 highCol = vec3(0.195, 0.192, 0.188);
-        vec3 rayCol  = vec3(0.420, 0.415, 0.408);
+        /* Matched 1:1 with planet.frag maria/highlands albedo for seamless 0..54 km transition! */
+        vec3 mareCol = vec3(0.048, 0.048, 0.047);
+        vec3 highCol = vec3(0.225, 0.222, 0.218);
+        vec3 rayCol  = vec3(0.435, 0.430, 0.422);
         if (bodyId == 6) {
             mareCol = vec3(0.062, 0.052, 0.044);
-            highCol = vec3(0.175, 0.152, 0.132);
+            highCol = vec3(0.185, 0.162, 0.140);
         } else if (bodyId == 1) {
-            highCol = vec3(0.178, 0.170, 0.160);
+            highCol = vec3(0.195, 0.186, 0.175);
         }
 
         vec3 col = mix(mareCol, highCol, smoothstep(0.10, 0.58, biome));
         col = mix(col, rayCol, smoothstep(0.68, 0.94, biome));
 
         float talus = smoothstep(0.09, 0.34, slope);
-        col = mix(col, col * (0.76 + 0.64 * d2.a), talus * 0.85);
+        col = mix(col, col * (0.76 + 0.64 * aAvg), talus * 0.85);
 
-        gradUV = g0 * 0.72 + g1 * 0.78 + g2 * (0.74 * w128) + g3 * (0.82 * w16);
-        float albM = 0.66 + 0.68 * (d0.a * 0.28 + d1.a * 0.30 + d2.a * 0.24 + d3.a * 0.18);
-        baseCol = col * albM;
+        gradUV = (gA * 0.52 + gB * 0.64 + gC * 0.68 + gD * 0.74 + gE * 0.80) * macroVar;
+        baseCol = col * (0.68 + 0.64 * aAvg);
     } else if (surfType == 6) {
         isVacuumDust = true;
         vec3 col = mix(vec3(0.34, 0.22, 0.04), vec3(0.76, 0.58, 0.10), smoothstep(0.15, 0.68, biome));
         float lavaW = smoothstep(0.82, 0.96, biome);
         col = mix(col, vec3(0.04, 0.035, 0.03), lavaW);
-        gradUV = g0 * 0.48 + g1 * 0.52 + g2 * (0.48 * w128);
-        baseCol = col * (0.74 + 0.52 * (d0.a * 0.4 + d1.a * 0.4 + d2.a * 0.2));
+        gradUV = gA * 0.38 + gB * 0.44 + gC * 0.48 + gD * 0.48;
+        baseCol = col * (0.74 + 0.52 * aAvg);
         if (lavaW > 0.05) {
-            emissive = vec3(2.60, 0.36, 0.03) * lavaW * (0.65 + 0.35 * d1.a);
+            emissive = vec3(2.60, 0.36, 0.03) * lavaW * (0.65 + 0.35 * aAvg);
         }
     } else if (surfType == 7) {
         isVacuumDust = true;
         float crW = smoothstep(0.45, 0.85, biome);
-        baseCol = mix(vec3(0.56, 0.64, 0.72), vec3(0.24, 0.13, 0.08), crW)
-                  * (0.78 + 0.44 * (d0.a * 0.4 + d1.a * 0.4 + d2.a * 0.2));
-        gradUV = g0 * 0.38 + g1 * 0.42 + g2 * (0.42 * w128);
+        baseCol = mix(vec3(0.56, 0.64, 0.72), vec3(0.24, 0.13, 0.08), crW) * (0.78 + 0.44 * aAvg);
+        gradUV = gA * 0.30 + gB * 0.36 + gC * 0.40 + gD * 0.42;
         specAmt = mix(0.46, 0.06, crW);
         specSharp = 1.0;
     } else {
         vec3 c0 = (surfType == 2) ? vec3(0.28, 0.16, 0.06) : vec3(0.28, 0.34, 0.42);
         vec3 c1 = (surfType == 2) ? vec3(0.62, 0.42, 0.18) : vec3(0.55, 0.62, 0.72);
-        gradUV = g0 * 0.42 + g1 * 0.44;
-        baseCol = mix(c0, c1, biome) * (0.78 + 0.44 * (d0.a * 0.5 + d1.a * 0.5));
+        gradUV = gA * 0.34 + gB * 0.38 + gC * 0.40;
+        baseCol = mix(c0, c1, biome) * (0.78 + 0.44 * aAvg);
     }
 
     vec3 N = Ng;
     if (invDet != 0.0 && dot(gradUV, gradUV) > 1e-6) {
         vec3 surfGrad = gradU * gradUV.x + gradV * gradUV.y;
         float sgLen = length(surfGrad);
-        if (sgLen > 1.45) surfGrad *= (1.45 / sgLen);
+        if (sgLen > 1.40) surfGrad *= (1.40 / sgLen);
         N = normalize(Ng - surfGrad);
     }
 
@@ -1510,7 +1552,6 @@ void main() {
     float ndv    = max(dot(N, V), 0.02);
     float atmoF  = clamp(pc.upDir.w, 0.0, 1.0);
     float daySun = smoothstep(-0.14, 0.24, dot(U, L));
-
     float craftShadow = evalTerrainShadow(fragShadowCoord, max(rawNdl, 0.0));
 
     vec3 col;
