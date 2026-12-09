@@ -61,6 +61,7 @@ typedef struct {
     float plume_light_ter[4];  /* xyz = plume light pos (terrain-local m), w = radius_m */
     float plume_light_ves[4];  /* xyz = plume light pos (rocket-local m),  w = terrainShadowOn [0/1] */
     float plume_color[4];      /* rgb = engine fire color,                 w = 1/SIM_SHADOW_MAP_SIZE */
+    float eclipse_light[4];    /* rgb = eclipse-modulated Sun color,       w = eclipse sunVis [0..1] */
 } SimCraftShadowUBO;
 
 /* 128 bytes exact: main PBR craft push constant */
@@ -214,6 +215,10 @@ static inline void sim_shadow_build_matrices_ex(Vec3d sun_dir_w, Vec3d anchor_po
     }
 
     out_ubo->plume_color[3] = 1.0f / (float)SIM_SHADOW_MAP_SIZE;
+    out_ubo->eclipse_light[0] = 1.0f;
+    out_ubo->eclipse_light[1] = 1.0f;
+    out_ubo->eclipse_light[2] = 1.0f;
+    out_ubo->eclipse_light[3] = 1.0f;
     if (out_light_eye_m) *out_light_eye_m = light_eye;
     if (out_light_vp)    *out_light_vp    = lvp;
 }

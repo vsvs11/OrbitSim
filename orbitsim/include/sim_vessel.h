@@ -1583,18 +1583,18 @@ static inline void sim_vessel_step(SimVessel *v, SimSolarSystem *sys, double dt_
                                    double pitch_in, double yaw_in, double roll_in) {
     const SimCelestialBody *b = &sys->bodies[v->soi_body];
 
-    /* Enforce safe physics warp: allow up to 10000x on pad (launch windows!), 10x in atmo, 1x on burn */
+    /* Enforce safe physics warp: 10000x on pad, 10x in atmo, up to 5x (2x/5x) WITH engines burning! */
     bool in_atmo = (v->state == SIM_FLIGHT_FLYING && v->altitude_m < b->atmo_height_m);
     bool thrusting = (v->stage_ignited && !v->engine_shutdown && v->throttle > 1.0e-3 &&
                       v->stage_fuel_kg[v->current_stage] > 1.0e-3);
-    if (v->state == SIM_FLIGHT_LANDED && !thrusting && sys->warp_index > 4) {
-        sys->warp_index = 4; /* Up to 10000x on launchpad for waiting on Moon/planet launch windows */
+    if (v->state == SIM_FLIGHT_LANDED && !thrusting && sys->warp_index > SIM_WARP_IDX_10KX) {
+        sys->warp_index = SIM_WARP_IDX_10KX; /* Up to 10000x on launchpad for launch windows */
     }
-    if (in_atmo && sys->warp_index > 1) {
-        sys->warp_index = 1; /* Max 10x while flying inside atmosphere */
+    if (in_atmo && sys->warp_index > SIM_WARP_IDX_10X) {
+        sys->warp_index = SIM_WARP_IDX_10X; /* Max 10x while gliding inside atmosphere */
     }
-    if (thrusting && sys->warp_index > 0) {
-        sys->warp_index = 0; /* 1x during active burn for exact Tsiolkovsky accuracy */
+    if (thrusting && sys->warp_index > SIM_WARP_IDX_5X) {
+        sys->warp_index = SIM_WARP_IDX_5X; /* Allow 1x / 2x / 5x physics warp during active burn! */
     }
 
     if (sys->paused) {
@@ -2019,11 +2019,11 @@ static inline void sim_vessel_step(SimVessel *v, SimSolarSystem *sys, double dt_
     }
 
     double r_pre = vec3d_len(v->rel_pos_m);
-    bool near_surface_rb = (r_pre < b->radius_m + 6200.0 && warp <= 4.0);
+    bool near_surface_rb = (r_pre < b->radius_m + 6200.0 && warp <= 5.5);
 
-    /* When high in space/orbit, integrate attitude once per frame; near ground it couples inside rigid-body substeps! */
+    /* Keep steering & SAS smooth at 1x, 2x & 5x physics warp (substepped so SAS never oscillates!) */
     if (!near_surface_rb) {
-        double att_dt = (warp > 4.0) ? 0.0 : dt_real_s;
+        double att_dt = (warp > 5.5) ? 0.0 : fmin(dt_real_s * fmin(warp, 5.0), 0.12);
         v->ang_vel_rad = vec3d_add(v->ang_vel_rad, vec3d_scale(ang_acc, att_dt));
         double max_w = 2.2;
         if (v->ang_vel_rad.x >  max_w) v->ang_vel_rad.x =  max_w;
@@ -2177,7 +2177,7 @@ static inline void sim_vessel_step(SimVessel *v, SimSolarSystem *sys, double dt_
     double max_h = (near_surface_rb && (v->altitude_m < 350.0 || v->ground_contact_count > 0)) ? 0.016 : 0.04;
     int substeps = (int)ceil(dt_rk4 / max_h);
     if (substeps < 1) substeps = 1;
-    if (substeps > 64) substeps = 64;
+    if (substeps > 128) substeps = 128;
     double h = dt_rk4 / (double)substeps;
 
     SimRbHull rb_hull;

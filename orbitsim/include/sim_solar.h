@@ -101,10 +101,16 @@ typedef struct {
     bool is_hyperbolic;
 } SimOrbitInfo;
 
-#define SIM_WARP_LEVEL_COUNT 8
+#define SIM_WARP_LEVEL_COUNT 10
+#define SIM_WARP_IDX_2X      1
+#define SIM_WARP_IDX_5X      2
+#define SIM_WARP_IDX_10X     3
+#define SIM_WARP_IDX_10KX    6
 
 static const double SIM_WARP_TABLE[SIM_WARP_LEVEL_COUNT] = {
     1.0,
+    2.0,
+    5.0,
     10.0,
     100.0,
     1000.0,
@@ -863,6 +869,91 @@ static inline bool sim_mesh_build_beacon_unit(SimMesh *out_mesh) {
     out_mesh->vertex_count = 6;
     out_mesh->index_count = 24;
     return true;
+}
+
+
+/* ============================================================================
+ * Physical 3D Planetary Eclipse Evaluator (Exact Angular Umbra + Penumbra)
+ *   - Handles Earth eclipsing Moon (copper-red atmospheric "Blood Moon" glow!),
+ *     Moon eclipsing Earth, Jupiter eclipsing Io/Europa, Mars eclipsing Phobos.
+ *   - Returns direct solar visibility [0..1] and fills out_rgb[3] (direct light tint).
+ * ============================================================================ */
+static inline float sim_solar_eval_eclipse(const SimSolarSystem *sys,
+                                           int32_t self_body_idx,
+                                           Vec3d world_pos_m,
+                                           float out_rgb[3]) {
+    if (out_rgb) {
+        out_rgb[0] = 1.0f;
+        out_rgb[1] = 1.0f;
+        out_rgb[2] = 1.0f;
+    }
+    if (!sys || self_body_idx == SIM_BODY_SUN) return 1.0f;
+
+    Vec3d to_sun = vec3d_sub(sys->bodies[SIM_BODY_SUN].pos_m, world_pos_m);
+    double d_sun = vec3d_len(to_sun);
+    if (d_sun < 1.0e6) return 1.0f;
+    Vec3d l_hat = vec3d_scale(to_sun, 1.0 / d_sun);
+    double r_sun = sys->bodies[SIM_BODY_SUN].radius_m;
+    double ang_sun = asin(fmin(r_sun / d_sun, 0.999));
+
+    double min_vis = 1.0;
+    bool earth_occluder = false;
+
+    for (int i = 1; i < SIM_BODY_COUNT; ++i) {
+        if (i == self_body_idx) continue;
+        const SimCelestialBody *occ = &sys->bodies[i];
+        Vec3d to_occ = vec3d_sub(occ->pos_m, world_pos_m);
+        double proj = vec3d_dot(to_occ, l_hat);
+        /* Occluder must lie strictly between world_pos_m and the Sun */
+        if (proj <= occ->radius_m * 0.5 || proj >= d_sun) continue;
+
+        Vec3d perp = vec3d_sub(to_occ, vec3d_scale(l_hat, proj));
+        double d_perp = vec3d_len(perp);
+        double d_occ  = vec3d_len(to_occ);
+        double ang_occ = asin(fmin(occ->radius_m / fmax(d_occ, 1.0), 0.999));
+        double ang_sep = atan2(d_perp, proj);
+
+        if (ang_sep >= ang_occ + ang_sun) continue;
+
+        double vis = 1.0;
+        if (ang_sep + ang_sun <= ang_occ) {
+            /* Total umbra eclipse */
+            vis = 0.0;
+        } else if (ang_sep + ang_occ <= ang_sun) {
+            /* Annular eclipse (small occluder inside Sun disc) */
+            double ratio = ang_occ / fmax(ang_sun, 1e-9);
+            vis = fmax(0.0, 1.0 - ratio * ratio);
+        } else {
+            /* Smooth partial penumbra overlap */
+            double t = (ang_sep - fabs(ang_occ - ang_sun)) / fmax(2.0 * fmin(ang_occ, ang_sun), 1e-9);
+            if (t < 0.0) t = 0.0;
+            if (t > 1.0) t = 1.0;
+            double sm = t * t * (3.0 - 2.0 * t);
+            double min_f = (ang_occ < ang_sun) ? fmax(0.0, 1.0 - (ang_occ * ang_occ) / fmax(ang_sun * ang_sun, 1e-12)) : 0.0;
+            vis = min_f + (1.0 - min_f) * sm;
+        }
+
+        if (vis < min_vis) {
+            min_vis = vis;
+            earth_occluder = (i == SIM_BODY_EARTH);
+        }
+    }
+
+    float v = (float)min_vis;
+    if (out_rgb) {
+        if (earth_occluder && v < 0.999f) {
+            /* Realistic Rayleigh-refracted copper-red "Blood Moon" glow during Earth lunar eclipse! */
+            float umb = 1.0f - v;
+            out_rgb[0] = v + umb * 0.058f;
+            out_rgb[1] = v + umb * 0.013f;
+            out_rgb[2] = v + umb * 0.004f;
+        } else {
+            out_rgb[0] = v;
+            out_rgb[1] = v;
+            out_rgb[2] = v;
+        }
+    }
+    return v;
 }
 
 #endif /* SIM_SOLAR_H */

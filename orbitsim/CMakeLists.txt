@@ -396,11 +396,23 @@ void main() {
         cloudShadow = 1.0 - smoothstep(0.24, 0.76, cCov) * 0.34;
     }
 
-    float tBand = (rawNdl - 0.025) * 5.6;
-    float termBand = exp(-(tBand * tBand)) * clamp(pc.atmoTint.w, 0.0, 1.3);
-    /* Match airless rocky world (Moon/Mercury/Phobos) radiance 1:1 with 3D CDLOD terrain.frag! */
+    /* Realistic razor-thin sunset terminator (matches ISS Earth photos, ZERO neon-orange wash!) */
+    float tBand = (rawNdl - 0.015) * 13.5;
+    float termBand = exp(-(tBand * tBand)) * clamp(pc.atmoTint.w, 0.0, 1.2);
     float rockLum = isAirlessRock ? 0.64 : 1.00;
-    vec3 sunLight = (vec3(1.48, 1.43, 1.35) * rockLum) + vec3(0.95, 0.28, 0.05) * termBand;
+
+    /* Real 3D Planetary Eclipse (negative auxParams.x = Earth-refracted copper-red Blood Moon!) */
+    float rawEc = pc.auxParams.x;
+    vec3 ecMul = vec3(1.0);
+    if (rawEc < -0.001) {
+        float umb = clamp(-rawEc, 0.0, 1.0);
+        float vis = 1.0 - umb;
+        ecMul = vec3(vis + umb * 0.058, vis + umb * 0.013, vis + umb * 0.004);
+    } else {
+        ecMul = vec3(clamp(rawEc, 0.0, 1.0));
+    }
+
+    vec3 sunLight = ((vec3(1.48, 1.43, 1.35) * rockLum) + vec3(0.22, 0.07, 0.012) * termBand) * ecMul;
 
     float spec = 0.0;
     if (specMask > 0.01 && rawNdl > 0.0) {
@@ -452,13 +464,13 @@ void main() {
         float atmoStr = clamp(pc.atmoTint.w, 0.0, 1.45);
         float isBlue = step(pc.atmoTint.r * 1.8, pc.atmoTint.b);
 
-        vec3 baseAtmo = mix(pc.atmoTint.rgb * 0.92, vec3(0.22, 0.54, 1.00), isBlue);
-        vec3 limbCol  = mix(baseAtmo, vec3(1.18, 0.44, 0.12), clamp(termBand * 0.75, 0.0, 0.85));
+        vec3 baseAtmo = mix(pc.atmoTint.rgb * 0.92, vec3(0.20, 0.52, 1.00), isBlue);
+        vec3 limbCol  = mix(baseAtmo, vec3(0.76, 0.34, 0.14), clamp(termBand * 0.40, 0.0, 0.45)) * ecMul;
 
-        float veilAmt = clamp((0.06 + broadScatter * 0.42 + rimPow * 0.58) * dayAtmo * min(atmoStr, 1.0), 0.0, 0.78);
-        surfCol = mix(surfCol, limbCol * 0.85, veilAmt * 0.62);
-        surfCol += limbCol * (rimPow * (0.48 + 0.35 * isBlue) * dayAtmo * atmoStr);
-        surfCol += vec3(1.10, 0.34, 0.06) * (termBand * (0.14 + 0.45 * h2) * atmoStr * isBlue);
+        float veilAmt = clamp((0.05 + broadScatter * 0.38 + rimPow * 0.56) * dayAtmo * min(atmoStr, 1.0), 0.0, 0.75);
+        surfCol = mix(surfCol, limbCol * 0.82, veilAmt * 0.56);
+        surfCol += limbCol * (rimPow * (0.48 + 0.34 * isBlue) * dayAtmo * atmoStr);
+        surfCol += vec3(0.22, 0.075, 0.015) * (termBand * (0.04 + 0.32 * h2) * atmoStr * isBlue) * ecMul;
 
         if (camAltR < 0.015) {
             float lowW = 1.0 - smoothstep(0.002, 0.015, camAltR);
@@ -550,13 +562,13 @@ void main() {
 
     float rawNdl = dot(N, L);
     float diff = smoothstep(-0.14, 0.74, rawNdl);
-    float tb = (rawNdl - 0.02) * 5.2;
+    float tb = (rawNdl - 0.015) * 12.5;
     float termBand = exp(-(tb * tb));
     float fs = max(dot(-V, L), 0.0);
     float fs2 = fs * fs;
-    float forwardScatter = (fs2 * fs2) * 0.42 * smoothstep(-0.1, 0.3, rawNdl);
+    float forwardScatter = (fs2 * fs2) * 0.32 * smoothstep(-0.1, 0.3, rawNdl);
 
-    vec3 dayTint = vec3(1.20, 1.20, 1.22) + vec3(0.88, 0.30, 0.06) * termBand;
+    vec3 dayTint = vec3(1.18, 1.19, 1.22) + vec3(0.26, 0.095, 0.020) * termBand;
     vec3 cloudCol = dayTint * (pc.lightDir.w * 0.55 + diff * 0.94 + forwardScatter);
     if (camR < pc.camPos.w) {
         cloudCol *= mix(0.68, 0.95, 1.0 - alpha * 0.5);
@@ -709,7 +721,7 @@ void main() {
         float sunOptM = densM * (pc.rayleigh.w * 0.35) * airmass * 1.5;
 
         float dayW = smoothstep(0.02, 0.28, muSun);
-        float sw = (muSun - 0.02) * 5.2;
+        float sw = (muSun - 0.008) * 12.5;
         float sunsetW = exp(-(sw * sw)) * sunVis;
         dayAccum += dR * dayW * sunVis;
         sunsetAccum += dR * sunsetW;
@@ -740,9 +752,9 @@ void main() {
     if (isBlueAtmo) {
         float hazeFactor = smoothstep(1.2, 5.5, optR) * avgDay * (1.0 - avgSunset * 0.90);
         scatter += vec3(0.38, 0.68, 0.98) * hazeFactor * 0.48 * pc.mieParams.w;
-        float termMix = avgSunset * smoothstep(0.15, 1.8, optR);
-        scatter = scatter * mix(vec3(1.0), vec3(1.42, 0.54, 0.16), termMix * 0.82) +
-                  vec3(1.28, 0.36, 0.06) * termMix * 0.55 * pc.mieParams.w;
+        float termMix = avgSunset * smoothstep(0.45, 2.8, optR);
+        scatter = scatter * mix(vec3(1.0), vec3(1.14, 0.68, 0.36), termMix * 0.42) +
+                  vec3(0.26, 0.085, 0.018) * termMix * 0.30 * pc.mieParams.w;
     }
 
     float lum = dot(scatter, vec3(0.2126, 0.7152, 0.0722));
@@ -760,6 +772,7 @@ layout(set = 0, binding = 0) uniform ShadowUBO {
     vec4 plumeLightTer;
     vec4 plumeLightVes;
     vec4 plumeColor;
+    vec4 eclipseLight;
 } uShadow;
 
 layout(push_constant) uniform CraftPC {
@@ -828,6 +841,7 @@ layout(set = 0, binding = 0) uniform ShadowUBO {
     vec4 plumeLightTer;
     vec4 plumeLightVes;
     vec4 plumeColor;
+    vec4 eclipseLight;
 } uShadow;
 
 layout(set = 0, binding = 1) uniform sampler2D uAtlasAlbedo;
@@ -1143,7 +1157,7 @@ void main() {
 
     float upDot = dot(N, U) * 0.5 + 0.5;
     float atmoF = clamp(pc.upDir.w, 0.0, 1.0);
-    float daySun = smoothstep(-0.18, 0.28, dot(U, L));
+    float daySun = smoothstep(-0.18, 0.28, dot(U, L)) * uShadow.eclipseLight.w;
 
     int cStype = (pc.camPos.w > 1.5) ? int(floor(pc.camPos.w - 1.5))
                                      : ((fragTangent.w < -3.8) ? int(floor(-fragTangent.w - 4.5 + 0.5)) : 3);
@@ -1155,7 +1169,7 @@ void main() {
     vec3 skyAmb = mix(vacSky, skyDay * daySun, atmoF);
     vec3 gndAmb = mix(vacGnd, gndDay * daySun, atmoF);
     vec3 hemiAmb = mix(gndAmb, skyAmb, upDot);
-    vec3 sunRadiance = vec3(3.15, 3.02, 2.82);
+    vec3 sunRadiance = vec3(3.15, 3.02, 2.82) * uShadow.eclipseLight.rgb;
 
     vec3 col;
     if (isMatteGround) {
@@ -1226,6 +1240,7 @@ layout(set = 0, binding = 0) uniform ShadowUBO {
     vec4 plumeLightTer;
     vec4 plumeLightVes;
     vec4 plumeColor;
+    vec4 eclipseLight;
 } uShadow;
 
 layout(push_constant) uniform CraftPC {
@@ -1268,6 +1283,7 @@ layout(set = 0, binding = 0) uniform ShadowUBO {
     vec4 plumeLightTer;
     vec4 plumeLightVes;
     vec4 plumeColor;
+    vec4 eclipseLight;
 } uShadow;
 
 layout(set = 0, binding = 4) uniform sampler2DShadow uShadowMap;
@@ -1417,15 +1433,25 @@ void main() {
             float tanEl = rawNdl / max(length(Ltan), 0.08);
             float occ = 0.0;
             if (wB > 0.05) {
-                float hSunB = texture(uTerrainMacro, uvB + (ROT_37 * sDir) * 0.022).b;
-                occ = max(occ, clamp((hSunB - dB.b - tanEl * 0.14) * 6.5, 0.0, 1.0) * wB * 0.82);
+                float hSunB = texture(uTerrainMacro, uvB + (ROT_37 * sDir) * 0.024).b;
+                occ = max(occ, clamp((hSunB - dB.b - tanEl * 0.085) * 7.5, 0.0, 1.0) * wB * 0.88);
             }
             if (wC > 0.05) {
-                float hSunC = texture(uTerrainDetail, uvC + (ROT_M23 * sDir) * 0.024).b;
-                occ = max(occ, clamp((hSunC - dC.b - tanEl * 0.14) * 5.8, 0.0, 1.0) * wC * 0.78);
+                float hSunC = texture(uTerrainDetail, uvC + (ROT_M23 * sDir) * 0.026).b;
+                occ = max(occ, clamp((hSunC - dC.b - tanEl * 0.068) * 8.2, 0.0, 1.0) * wC * 0.92);
             } else if (wA > 0.15) {
-                float hSunA = texture(uTerrainMacro, uvA + sDir * 0.018).b;
-                occ = max(occ, clamp((hSunA - dA.b - tanEl * 0.16) * 5.2, 0.0, 1.0) * wA * 0.68);
+                float hSunA = texture(uTerrainMacro, uvA + sDir * 0.020).b;
+                occ = max(occ, clamp((hSunA - dA.b - tanEl * 0.095) * 6.4, 0.0, 1.0) * wA * 0.78);
+            }
+            if (wD > 0.05) {
+                vec2 uvD = (ROT_61 * pPlan) * (1.0 / 192.0);
+                float hSunD = texture(uTerrainDetail, uvD + (ROT_61 * sDir) * 0.028).b;
+                occ = max(occ, clamp((hSunD - dD.b - tanEl * 0.062) * 8.5, 0.0, 1.0) * wD * 0.92);
+            }
+            if (wE > 0.05) {
+                vec2 uvE = pPlan * (1.0 / 22.0);
+                float hSunE = texture(uTerrainDetail, uvE + sDir * 0.030).b;
+                occ = max(occ, clamp((hSunE - dE.b - tanEl * 0.058) * 8.5, 0.0, 1.0) * wE * 0.88);
             }
             microShadow = 1.0 - occ;
         }
@@ -1551,7 +1577,7 @@ void main() {
     float ndl    = max(dot(N, L), 0.0);
     float ndv    = max(dot(N, V), 0.02);
     float atmoF  = clamp(pc.upDir.w, 0.0, 1.0);
-    float daySun = smoothstep(-0.14, 0.24, dot(U, L));
+    float daySun = smoothstep(-0.14, 0.24, dot(U, L)) * uShadow.eclipseLight.w;
     float craftShadow = evalTerrainShadow(fragShadowCoord, max(rawNdl, 0.0));
 
     vec3 col;
@@ -1563,7 +1589,7 @@ void main() {
 
         float opp = (surfType == 1) ? (pow(max(dot(V, L), 0.0), 7.0) * 0.22 * totalShadow * litNdl) : 0.0;
         float vacAmb = mix(0.0008, 0.0065, daySun) * (0.35 + 0.65 * max(dot(N, U), 0.0));
-        vec3 sunCol = vec3(3.50, 3.42, 3.28);
+        vec3 sunCol = vec3(3.50, 3.42, 3.28) * uShadow.eclipseLight.rgb;
 
         col = baseCol * (sunCol * ((diff + opp) * INV_PI) * microAO + vec3(vacAmb) * microAO) + emissive;
     } else {
@@ -1580,7 +1606,7 @@ void main() {
         }
         vec3 hemiAmb = mix(gndAmb, skyAmb, dot(N, U) * 0.5 + 0.5);
         float totalShadow = smoothstep(-0.04, 0.06, rawNdl) * mix(0.24, 1.0, sunVis * microShadow) * craftShadow;
-        col = baseCol * (vec3(3.20, 3.06, 2.86) * (ndl * totalShadow * INV_PI) * microAO + hemiAmb * microAO) + emissive;
+        col = baseCol * ((vec3(3.20, 3.06, 2.86) * uShadow.eclipseLight.rgb) * (ndl * totalShadow * INV_PI) * microAO + hemiAmb * microAO) + emissive;
     }
 
     if (specAmt > 0.01 && ndl > 0.0) {

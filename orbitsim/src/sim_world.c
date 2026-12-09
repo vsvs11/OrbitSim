@@ -1938,7 +1938,7 @@ static void sw_closest_seg_pts(Vec3d p1, Vec3d q1, Vec3d p2, Vec3d q2, Vec3d *c1
 }
 
 static void sw_resolve_entity_collisions(SimWorld *w, const uint32_t *indices, uint32_t count) {
-    if (count < 2 || w->solar.warp_index > 1) return;
+    if (count < 2 || w->solar.warp_index > SIM_WARP_IDX_10X) return;
 
     for (uint32_t ia = 0; ia < count; ++ia) {
         uint32_t idx_a = indices[ia];
@@ -2075,14 +2075,14 @@ void sim_world_step(SimWorld *w, SimJobSystem *jobs, double dt_real_s,
                           v->stage_fuel_kg[v->current_stage] > 1.0e-3);
         bool rcs_firing = (act->rcs.enabled && act->rcs.monoprop_kg > 1e-4 &&
                            (fabs(in.trans_x) > 0.01 || fabs(in.trans_y) > 0.01 || fabs(in.trans_z) > 0.01));
-        if (v->state == SIM_FLIGHT_LANDED && !thrusting && !rcs_firing && w->solar.warp_index > 4) {
-            w->solar.warp_index = 4; /* Allow up to 10000x on pad for launch windows */
+        if (v->state == SIM_FLIGHT_LANDED && !thrusting && !rcs_firing && w->solar.warp_index > SIM_WARP_IDX_10KX) {
+            w->solar.warp_index = SIM_WARP_IDX_10KX; /* Allow up to 10000x on pad for launch windows */
         }
-        if (in_atmo && w->solar.warp_index > 1) {
-            w->solar.warp_index = 1; /* Max 10x while flying in atmosphere */
+        if (in_atmo && w->solar.warp_index > SIM_WARP_IDX_10X) {
+            w->solar.warp_index = SIM_WARP_IDX_10X; /* Max 10x while flying in atmosphere */
         }
-        if ((thrusting || rcs_firing) && w->solar.warp_index > 0) {
-            w->solar.warp_index = 0; /* 1x during active burn or RCS */
+        if ((thrusting || rcs_firing) && w->solar.warp_index > SIM_WARP_IDX_5X) {
+            w->solar.warp_index = SIM_WARP_IDX_5X; /* Allow 1x / 2x / 5x physics warp during active burn or RCS! */
         }
     }
 
@@ -2118,8 +2118,8 @@ void sim_world_step(SimWorld *w, SimJobSystem *jobs, double dt_real_s,
         if (act_prev_soi >= 0 && v->soi_body != act_prev_soi && w->solar.warp_index > 0) {
             w->solar.warp_index = 0; /* Drop cleanly to 1x on SOI boundary crossing */
         }
-        if (v->state == SIM_FLIGHT_FLYING && v->altitude_m < b->atmo_height_m && w->solar.warp_index > 1) {
-            w->solar.warp_index = 1;
+        if (v->state == SIM_FLIGHT_FLYING && v->altitude_m < b->atmo_height_m && w->solar.warp_index > SIM_WARP_IDX_10X) {
+            w->solar.warp_index = SIM_WARP_IDX_10X;
         }
     }
 

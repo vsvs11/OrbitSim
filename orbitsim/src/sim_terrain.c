@@ -523,35 +523,41 @@ static void st_eval_level_rows(uint32_t j0, uint32_t j1, uint32_t tid, void *ud)
             SimTerrainSample smp;
             sim_terrain_sample_dir_step(ctx->body_idx, ctx->surf_type, R, p_dir, step_f, &smp);
 
-            /* Real 3D Terrain Horizon Self-Shadowing (computed at fixed planet coordinates!) */
+            /* Full 5-Step Geometric 3D Horizon Self-Shadowing (near crater rims -> 18 km mountain massifs!)
+             * Baked per cached CDLOD vertex on 4 CPU threads -> ZERO GPU cost! */
             float sun_vis = 1.0f;
             if (ctx->cast_shadows && !smp.is_water) {
                 double sin_el = vec3d_dot(p_dir, ctx->sun_dir_local);
-                if (sin_el > 0.01 && sin_el < 0.72) {
+                if (sin_el > 0.005 && sin_el < 0.88) {
                     Vec3d sun_h = vec3d_sub(ctx->sun_dir_local, vec3d_scale(p_dir, sin_el));
                     double sh_len = vec3d_len(sun_h);
-                    if (sh_len > 0.1) {
+                    if (sh_len > 0.08) {
                         Vec3d sh_hat = vec3d_scale(sun_h, 1.0 / sh_len);
                         double tan_el = sin_el / sh_len;
-                        double d0 = fmax(220.0, fmin(step * 2.2, 2600.0));
-                        double d1 = d0 * 3.2;
-                        double steps_d[2] = { d0, d1 };
-                        float  s_step[2]  = { step_f * 2.0f, step_f * 4.0f };
-                        for (int k = 0; k < 2; ++k) {
-                            double sd = steps_d[k];
-                            Vec3d q_dir = vec3d_norm(vec3d_add(p_dir, vec3d_scale(sh_hat, sd * inv_R)));
-                            SimTerrainSample qs;
-                            sim_terrain_sample_dir_step(ctx->body_idx, ctx->surf_type, R, q_dir, s_step[k], &qs);
+                        /* 4-step geometric horizon march: catches both 40m crater rims & 18km mountain ranges! */
+                        double d0 = fmax(step * 2.0, 48.0);
+                        if (d0 > 1800.0) d0 = 1800.0;
+                        static const double mult[4] = { 1.0, 3.2, 10.5, 32.0 };
+                        for (int k = 0; k < 4; ++k) {
+                            double sd = d0 * mult[k];
+                            if (sd > R * 0.045) break;
                             double ray_h = smp.height_m + sd * tan_el + (sd * sd) * (0.5 * inv_R);
-                            double occ = (qs.height_m - ray_h) / fmax(sd * 0.055, 18.0);
+                            if (ray_h > 4850.0) break;
+
+                            Vec3d q_dir = vec3d_norm(vec3d_add(p_dir, vec3d_scale(sh_hat, sd * inv_R)));
+                            float q_grid = (k < 2) ? (step_f * 1.5f) : (float)fmax(step * 2.5, sd * 0.11);
+                            SimTerrainSample qs;
+                            sim_terrain_sample_dir_step(ctx->body_idx, ctx->surf_type, R, q_dir, q_grid, &qs);
+                            double occ = (qs.height_m - ray_h) / fmax(sd * 0.022, 6.0);
                             if (occ > 0.0) {
                                 float vis_k = 1.0f - sim_clampf((float)occ, 0.0f, 1.0f);
                                 if (vis_k < sun_vis) sun_vis = vis_k;
+                                if (sun_vis < 0.02f) { sun_vis = 0.0f; break; }
                             }
                         }
                     }
-                } else if (sin_el <= 0.01) {
-                    sun_vis = sim_smoothstepf(-0.04f, 0.01f, (float)sin_el);
+                } else if (sin_el <= 0.005) {
+                    sun_vis = sim_smoothstepf(-0.035f, 0.005f, (float)sin_el);
                 }
             }
 
