@@ -88,7 +88,8 @@ typedef enum {
     SIM_PART_SCIENCE_LAB,
     SIM_PART_HAB_MODULE,
     SIM_PART_RTG,
-    SIM_PART_RCS_BLOCK
+    SIM_PART_RCS_BLOCK,
+    SIM_PART_CHUTE_DEBRIS
 } SimPartType;
 
 typedef enum {
@@ -96,6 +97,8 @@ typedef enum {
     SIM_CHUTE_ARMED,
     SIM_CHUTE_REEFED,     /* Semi-deployed drogue / reefed canopy at high speed */
     SIM_CHUTE_DEPLOYED,   /* Full open recovery canopy */
+    SIM_CHUTE_COLLAPSING, /* Touched down: deflating & moving freely in ground wind */
+    SIM_CHUTE_RIPPED,     /* Torn off by excess speed/Q, mass overload or heat */
     SIM_CHUTE_CUT         /* Cut or ripped off by excessive dynamic pressure */
 } SimChuteState;
 
@@ -206,7 +209,24 @@ typedef struct {
     double cam_shake;         /* Buffeting / reentry / roar camera shake [0..1] */
     double last_impact_mps;   /* Recorded impact speed on ground contact */
     SimChuteState chute_state;
-    double chute_deploy;      /* Smooth canopy inflation [0..1] */
+    double chute_deploy;          /* Smooth canopy inflation [0..1] */
+    double chute_collapse;        /* Ground deflation & wind-drape progress [0..1] */
+    double chute_flutter_phase;   /* Live animated cloth wind-ripple phase (rad) */
+    double chute_area_m2;         /* Real physical total canopy area from installed chutes (m^2) */
+    double chute_max_load_n;      /* Real structural breaking load of shroud lines (N) */
+    double chute_load_n;          /* Live aerodynamic + opening-shock tension load (N) */
+    double chute_stress;          /* Structural tension ratio [0..1+] (snaps on overload!) */
+    double chute_damage;          /* Cumulative fabric/line overload fatigue [0..1] */
+    uint8_t chute_rip_reason;     /* 0=none, 1=SPEED/Q, 2=MASS OVERLOAD, 3=HEAT, 4=CUT */
+    Vec3d  chute_dir_w;           /* Live 3D canopy unit direction in world space (free pendulum!) */
+    Vec3d  chute_dir_vel_w;       /* Canopy angular swing velocity in world space (rad/s) */
+    Vec3d  chute_wind_w;          /* Sampled local planetary wind velocity vector (m/s) */
+    bool   chute_detach_pending;  /* Requests SimWorld to spawn detached flying canopy entity */
+    bool   chute_detach_torn;     /* True if snapped/shredded, false if cleanly cut */
+    Vec3d  chute_detach_dir_w;    /* Canopy direction at detachment moment */
+    double chute_detach_rad_m;    /* Canopy radius at detachment moment (m) */
+    double chute_detach_riser_m;  /* Riser + shroud line length at detachment moment (m) */
+    bool   is_chute_debris;       /* True for detached/torn flying parachute canopy entities */
     bool gear_deployed;       /* Landing legs target state */
     double gear_deploy;       /* Smooth landing leg extension animation [0..1] */
     bool solar_deployed;      /* Solar panels target state */
@@ -617,6 +637,57 @@ static inline void sim_sample_atmosphere(int32_t body_idx, double alt_m,
     *out_rho = rho0 * f * fade;
     double p0_atm = (body_idx == SIM_BODY_EARTH) ? 1.0 : ((body_idx == SIM_BODY_VENUS) ? 92.0 : 0.006);
     *out_p_atm = p0_atm * f * fade;
+}
+
+/* Procedural 3D Planetary Atmospheric Wind Field (boundary breeze + jetstream + turbulent gusts) */
+static inline Vec3d sim_sample_wind_world(const SimSolarSystem *sys,
+                                          int32_t body_idx,
+                                          Vec3d rel_pos_m,
+                                          double alt_m,
+                                          double sim_time_s) {
+    if (!sys || body_idx < 0 || body_idx >= SIM_BODY_COUNT) return vec3d_make(0.0, 0.0, 0.0);
+    const SimCelestialBody *b = &sys->bodies[body_idx];
+    if (b->atmo_height_m < 100.0 || alt_m > b->atmo_height_m * 0.65) return vec3d_make(0.0, 0.0, 0.0);
+
+    double r = vec3d_len(rel_pos_m);
+    if (r < 100.0) return vec3d_make(0.0, 0.0, 0.0);
+    Vec3d up = vec3d_scale(rel_pos_m, 1.0 / r);
+    Vec3d pole = quatd_rotate_vec3(b->rot_quat, vec3d_make(0.0, 1.0, 0.0));
+    Vec3d east = vec3d_cross(pole, up);
+    double el = vec3d_len(east);
+    east = (el > 1.0e-5) ? vec3d_scale(east, 1.0 / el) : vec3d_make(1.0, 0.0, 0.0);
+    Vec3d north = vec3d_norm(vec3d_cross(up, east));
+
+    double t = sim_time_s;
+    double g1 = sin(t * 0.23 + rel_pos_m.x * 0.0007 + rel_pos_m.z * 0.0005);
+    double g2 = cos(t * 0.57 - rel_pos_m.z * 0.0011 + alt_m * 0.0018);
+    double g3 = sin(t * 1.15 + alt_m * 0.0045);
+
+    double base_e = 0.0, base_n = 0.0, gust_amp = 0.0;
+    if (body_idx == SIM_BODY_EARTH) {
+        double jet = exp(-pow((alt_m - 10500.0) / 4800.0, 2.0));
+        double hi_fade = 1.0 - (double)sim_smoothstepf(24000.0f, 48000.0f, (float)alt_m);
+        base_e   = (5.8 + 15.5 * jet) * hi_fade;
+        base_n   = (2.4 - 4.2 * jet) * hi_fade;
+        gust_amp = (2.8 + 4.5 * jet) * hi_fade;
+    } else if (body_idx == SIM_BODY_MARS) {
+        double hi_fade = 1.0 - (double)sim_smoothstepf(18000.0f, 42000.0f, (float)alt_m);
+        base_e   = 11.5 * hi_fade;
+        base_n   = -3.8 * hi_fade;
+        gust_amp = 5.5 * hi_fade;
+    } else if (body_idx == SIM_BODY_VENUS) {
+        double hi_fade = 1.0 - (double)sim_smoothstepf(75000.0f, 140000.0f, (float)alt_m);
+        base_e   = (14.0 + 0.0008 * fmin(alt_m, 60000.0)) * hi_fade;
+        base_n   = 2.2 * hi_fade;
+        gust_amp = 4.0 * hi_fade;
+    } else {
+        base_e   = 18.0;
+        gust_amp = 6.0;
+    }
+
+    double we = base_e + gust_amp * (0.62 * g1 + 0.28 * g2 + 0.10 * g3);
+    double wn = base_n + gust_amp * (0.52 * g2 - 0.34 * g1 + 0.14 * g3);
+    return vec3d_add(vec3d_scale(east, we), vec3d_scale(north, wn));
 }
 
 static inline void sim_orbit_compute_full(Vec3d r_vec, Vec3d v_vec, double mu, SimOrbitFull *out) {
@@ -1033,27 +1104,74 @@ static inline bool sim_vessel_toggle_solar(SimVessel *v) {
     return true;
 }
 
+/* Computes REAL physical parachute canopy area (m^2), structural breaking load (N),
+ * representative canopy radius (m) & attachment height from installed SIM_PART_PARACHUTE parts.
+ * ZERO mass-cheating: heavy vessels fall faster & snap lines when overloaded! */
+static inline void sim_vessel_chute_specs(const SimVessel *v,
+                                          double *out_area_m2,
+                                          double *out_max_load_n,
+                                          double *out_canopy_r_m,
+                                          double *out_attach_y_m) {
+    double area = 0.0;
+    double max_load = 0.0;
+    double top_y = 0.0;
+    int    chute_cnt = 0;
+    double y_sh = sim_vessel_active_bottom_y(v);
+
+    for (int i = 0; i < v->bp.part_count; ++i) {
+        const SimPartSpec *p = &v->bp.parts[i];
+        if (p->stage_idx < v->current_stage || p->type != SIM_PART_PARACHUTE) continue;
+        int sym = (p->symmetry > 0) ? p->symmetry : 1;
+        /* Mk25 Drogue (r<=0.38m) vs Mk16 Full Main (r>=0.40m -> ~24.3 m diameter, 465 m^2, 148 kN) */
+        bool is_drogue = (p->radius_m <= 0.38f);
+        double scale_r = sim_clampf(p->radius_m / (is_drogue ? 0.36f : 0.44f), 0.72f, 1.85f);
+        double each_area = (is_drogue ? 68.0 : 860.0) * scale_r * scale_r;
+        double each_load = (is_drogue ? 135000.0 : 265000.0) * scale_r * scale_r;
+        area     += each_area * (double)sym;
+        max_load += each_load * (double)sym;
+        chute_cnt += sym;
+        double ay = ((double)p->y_bottom_m - y_sh) + (double)p->height_m * 0.96;
+        if (ay > top_y) top_y = ay;
+    }
+
+    double eq_r = (chute_cnt > 0) ? sqrt((area / (double)chute_cnt) / SIM_PI) : 0.0;
+    if (out_area_m2)    *out_area_m2    = area;
+    if (out_max_load_n) *out_max_load_n = max_load;
+    if (out_canopy_r_m) *out_canopy_r_m = eq_r;
+    if (out_attach_y_m) *out_attach_y_m = top_y;
+}
+
 static inline bool sim_vessel_deploy_chute(SimVessel *v) {
     if (!v || v->state != SIM_FLIGHT_FLYING || !sim_vessel_has_chute(v)) return false;
-    if (v->chute_state == SIM_CHUTE_CUT || v->chute_state == SIM_CHUTE_DEPLOYED) return false;
+    if (v->chute_state == SIM_CHUTE_CUT || v->chute_state == SIM_CHUTE_RIPPED ||
+        v->chute_state == SIM_CHUTE_DEPLOYED || v->chute_state == SIM_CHUTE_COLLAPSING) return false;
     if (v->chute_state == SIM_CHUTE_STOWED) {
-        if (v->atmo_pressure_atm > 0.012 && v->altitude_m < 18000.0) {
-            v->chute_state = (v->altitude_m < 2200.0 && v->surf_speed_mps < 240.0)
+        v->chute_collapse   = 0.0;
+        v->chute_damage     = 0.0;
+        v->chute_rip_reason = 0U;
+        if (v->atmo_pressure_atm > 0.008 && v->altitude_m < 22000.0) {
+            v->chute_state = (v->altitude_m < 2400.0 && v->surf_speed_mps < 210.0)
                                  ? SIM_CHUTE_DEPLOYED : SIM_CHUTE_REEFED;
         } else {
             v->chute_state = SIM_CHUTE_ARMED;
         }
+        Vec3d v_air = vec3d_sub(v->surf_vel_mps, v->chute_wind_w);
+        double vs = vec3d_len(v_air);
+        v->chute_dir_w = (vs > 2.0) ? vec3d_scale(v_air, -1.0 / vs)
+                                    : quatd_rotate_vec3(v->att, vec3d_make(0.0, 1.0, 0.0));
+        v->chute_dir_vel_w = vec3d_make(0.0, 0.0, 0.0);
         v->mesh_dirty = true;
-        fprintf(stdout, "[CHUTE] Parachute %s (alt=%.0f m, v=%.0f m/s)\n",
+        fprintf(stdout, "[CHUTE] Parachute %s (alt=%.0f m, v=%.0f m/s, mass=%.1f t)\n",
                 v->chute_state == SIM_CHUTE_ARMED ? "ARMED"
                 : (v->chute_state == SIM_CHUTE_REEFED ? "REEFED (DROGUE)" : "DEPLOYED"),
-                v->altitude_m, v->surf_speed_mps);
+                v->altitude_m, v->surf_speed_mps, v->current_mass_kg * 1e-3);
         return true;
     }
-    if (v->chute_state == SIM_CHUTE_REEFED && v->altitude_m < 4500.0 && v->surf_speed_mps < 280.0) {
+    if (v->chute_state == SIM_CHUTE_REEFED && v->altitude_m < 5500.0) {
         v->chute_state = SIM_CHUTE_DEPLOYED;
         v->mesh_dirty = true;
-        fprintf(stdout, "[CHUTE] Main canopy FULL DEPLOY!\n");
+        fprintf(stdout, "[CHUTE] Main canopy FULL DEPLOY (v=%.0f m/s, Q=%.1f kPa)!\n",
+                v->surf_speed_mps, v->dyn_pressure_pa * 1e-3);
         return true;
     }
     return false;
@@ -1061,11 +1179,31 @@ static inline bool sim_vessel_deploy_chute(SimVessel *v) {
 
 static inline bool sim_vessel_cut_chute(SimVessel *v) {
     if (!v) return false;
-    if (v->chute_state == SIM_CHUTE_STOWED || v->chute_state == SIM_CHUTE_CUT) return false;
+    if (v->chute_state == SIM_CHUTE_STOWED || v->chute_state == SIM_CHUTE_CUT ||
+        v->chute_state == SIM_CHUTE_RIPPED) return false;
+    bool had_canopy = (v->chute_state == SIM_CHUTE_REEFED ||
+                       v->chute_state == SIM_CHUTE_DEPLOYED ||
+                       v->chute_state == SIM_CHUTE_COLLAPSING) && (v->chute_deploy > 0.05);
+    if (had_canopy) {
+        double eq_r = 12.1;
+        sim_vessel_chute_specs(v, NULL, NULL, &eq_r, NULL);
+        bool was_reef = (v->chute_state == SIM_CHUTE_REEFED);
+        v->chute_detach_pending = true;
+        v->chute_detach_torn    = false;
+        v->chute_detach_dir_w   = (vec3d_len(v->chute_dir_w) > 0.5)
+                                      ? vec3d_norm(v->chute_dir_w)
+                                      : quatd_rotate_vec3(v->att, vec3d_make(0.0, 1.0, 0.0));
+        v->chute_detach_rad_m   = (was_reef ? (eq_r * 0.34) : eq_r) * fmax(v->chute_deploy, 0.25);
+        v->chute_detach_riser_m = (was_reef ? 14.5 : 24.5) * sqrt(fmax(v->chute_deploy, 0.2));
+    }
     v->chute_state = SIM_CHUTE_CUT;
     v->chute_deploy = 0.0;
+    v->chute_collapse = 0.0;
+    v->chute_load_n = 0.0;
+    v->chute_stress = 0.0;
+    v->chute_rip_reason = 4U;
     v->mesh_dirty = true;
-    fprintf(stdout, "[CHUTE] Parachute cut/jettisoned.\n");
+    fprintf(stdout, "[CHUTE] Parachute cut/released into wind.\n");
     return true;
 }
 
@@ -1089,6 +1227,16 @@ static inline void sim_vessel_reset_fuels(SimVessel *v) {
     v->rest_timer_s = 0.0;
     v->chute_state = SIM_CHUTE_STOWED;
     v->chute_deploy = 0.0;
+    v->chute_collapse = 0.0;
+    v->chute_flutter_phase = 0.0;
+    v->chute_load_n = 0.0;
+    v->chute_stress = 0.0;
+    v->chute_damage = 0.0;
+    v->chute_rip_reason = 0U;
+    v->chute_dir_w = vec3d_make(0.0, 1.0, 0.0);
+    v->chute_dir_vel_w = vec3d_make(0.0, 0.0, 0.0);
+    v->chute_detach_pending = false;
+    v->chute_detach_torn = false;
     v->engine_shutdown = false;
     v->tvc_disabled = false;
     if (v->heat_mult < 0.1) v->heat_mult = 1.0;
@@ -1376,24 +1524,31 @@ static inline Vec3d sim_vessel_eval_accel(const SimVessel *v, const SimCelestial
     if (rho > 1.0e-9) {
         Vec3d omega = sim_vessel_body_omega(b);
         Vec3d v_surf = vec3d_sub(v_rel, vec3d_cross(omega, r_rel));
-        double spd = vec3d_len(v_surf);
+        Vec3d v_air  = vec3d_sub(v_surf, v->chute_wind_w);
+        double spd   = vec3d_len(v_air);
         if (spd > 1.0e-4) {
             double cd_area = v->bp.drag_cd * v->bp.drag_area_m2;
-            if ((v->chute_state == SIM_CHUTE_REEFED || v->chute_state == SIM_CHUTE_DEPLOYED) &&
-                v->chute_deploy > 0.01) {
-                /* Scale recovery canopy drag area with capsule class (~7 m/s sea-level touchdown) */
-                double full_cd_a = fmax(260.0, v->current_mass_kg * 0.34);
-                double reef_cd_a = full_cd_a * 0.14;
-                double c_drag = (v->chute_state == SIM_CHUTE_DEPLOYED)
-                                    ? (reef_cd_a + (full_cd_a - reef_cd_a) * v->chute_deploy)
-                                    : (reef_cd_a * (v->chute_deploy / 0.32));
+            if (v->is_chute_debris) {
+                double r_ch = fmax((double)v->bp.parts[0].radius_m, 1.8);
+                cd_area = (SIM_PI * r_ch * r_ch) * (v->chute_detach_torn ? 0.55 : 1.05);
+            } else if ((v->chute_state == SIM_CHUTE_REEFED || v->chute_state == SIM_CHUTE_DEPLOYED ||
+                        v->chute_state == SIM_CHUTE_COLLAPSING) && v->chute_deploy > 0.01) {
+                /* REAL physical canopy area (NO mass cheating!): heavy vessels sink faster & overload lines! */
+                double raw_area  = (v->chute_area_m2 > 1.0) ? v->chute_area_m2 : 860.0;
+                double cd_canopy = 1.40 * (1.0 - 0.45 * v->chute_damage);
+                double full_cd_a = raw_area * cd_canopy;
+                double reef_cd_a = full_cd_a * 0.10;
+                double eff_d = v->chute_deploy * (1.0 - 0.82 * v->chute_collapse);
+                double eff_a = eff_d * eff_d; /* Physical area pi*R^2 grows quadratically! */
+                double c_drag = (v->chute_state == SIM_CHUTE_DEPLOYED || v->chute_state == SIM_CHUTE_COLLAPSING)
+                                    ? (reef_cd_a + (full_cd_a - reef_cd_a) * eff_a)
+                                    : (reef_cd_a * fmin(eff_d / 0.32, 1.0));
                 cd_area += c_drag;
             }
             double fd = 0.5 * rho * spd * spd * cd_area;
-            /* Clamp deceleration so large RK4 substeps stay numerically stable under full chute */
-            double a_mag = fd / fmax(v->current_mass_kg, 50.0);
+            double a_mag = fd / fmax(v->current_mass_kg, 25.0);
             if (a_mag > 140.0) a_mag = 140.0;
-            a_drag = vec3d_scale(v_surf, -a_mag / spd);
+            a_drag = vec3d_scale(v_air, -a_mag / spd);
         }
     }
 
@@ -1486,7 +1641,7 @@ static inline void sim_rb_build_hull(const SimVessel *v, SimRbHull *h) {
     memset(h, 0, sizeof(*h));
     /* Fast compact 6-point octahedral rigid-body collider for tumbling wreckage & rock boulders */
     if (v->bp.part_count == 1 &&
-        (v->bp.parts[0].type == SIM_PART_WRECK_CHUNK || v->bp.parts[0].type == SIM_PART_ROCK_BOULDER)) {
+        (v->bp.parts[0].type == SIM_PART_WRECK_CHUNK || v->bp.parts[0].type == SIM_PART_ROCK_BOULDER || v->is_chute_debris)) {
         const SimPartSpec *p = &v->bp.parts[0];
         double r = fmax((double)p->radius_m, 0.35);
         double ht = fmax((double)p->height_m, r * 1.4);
@@ -2040,6 +2195,24 @@ static inline void sim_vessel_step(SimVessel *v, SimSolarSystem *sys, double dt_
             v->rel_vel_mps = vec3d_cross(omega, v->rel_pos_m);
             v->ang_vel_rad = vec3d_make(0.0, 0.0, 0.0);
             v->engine_heat = fmax(0.0, v->engine_heat - 0.25 * dt_real_s);
+            if (v->chute_state == SIM_CHUTE_COLLAPSING && v->chute_deploy > 0.01) {
+                /* Live ground-wind deflation & free downwind draping on landed craft! */
+                v->chute_wind_w = sim_sample_wind_world(sys, v->soi_body, v->rel_pos_m, 0.0, sys->sim_time_s);
+                double w_spd = vec3d_len(v->chute_wind_w);
+                Vec3d up_w = vec3d_norm(v->rel_pos_m);
+                Vec3d w_dir = (w_spd > 0.25) ? vec3d_scale(v->chute_wind_w, 1.0 / w_spd)
+                                             : vec3d_norm(vec3d_cross(vec3d_make(0.0, 1.0, 0.0), up_w));
+                v->chute_collapse = fmin(1.0, v->chute_collapse + 0.22 * dt_real_s);
+                double gust_lift = 0.06 + 0.16 * (1.0 - v->chute_collapse) + 0.06 * sin(sys->sim_time_s * 1.9);
+                Vec3d tgt_dir = vec3d_norm(vec3d_add(vec3d_scale(w_dir, 1.0), vec3d_scale(up_w, gust_lift)));
+                if (vec3d_len(v->chute_dir_w) < 0.5) v->chute_dir_w = up_w;
+                double slew = fmin(1.0, 1.85 * dt_real_s);
+                v->chute_dir_w = vec3d_norm(vec3d_add(vec3d_scale(v->chute_dir_w, 1.0 - slew), vec3d_scale(tgt_dir, slew)));
+                v->chute_flutter_phase += (1.8 + 0.35 * w_spd) * dt_real_s;
+                v->chute_load_n = 0.0;
+                v->chute_stress = 0.0;
+                v->mesh_dirty = true;
+            }
             sim_vessel_refresh_telemetry(v, sys);
             return;
         }
@@ -2127,34 +2300,135 @@ static inline void sim_vessel_step(SimVessel *v, SimSolarSystem *sys, double dt_
         v->cam_shake = fmin(1.0, fmax(v->reentry_heat * 0.85, q_shake + eng_shake));
     }
 
-    /* Parachute state machine: ARMED -> REEFED -> DEPLOYED (or RIP under extreme Q!) */
-    if (sim_vessel_has_chute(v)) {
-        if (v->chute_state == SIM_CHUTE_ARMED && v->atmo_pressure_atm > 0.012 &&
-            v->altitude_m < 18000.0 && v->vert_speed_mps < 5.0) {
+    /* Sample live planetary wind for drag, pendulum swing & cloth simulation */
+    v->chute_wind_w = sim_sample_wind_world(sys, v->soi_body, v->rel_pos_m, v->altitude_m, sys->sim_time_s);
+    if (v->is_chute_debris) {
+        double w_spd = vec3d_len(v->chute_wind_w);
+        v->chute_flutter_phase += (4.2 + 0.45 * w_spd) * fmin(dt_real_s, 0.05);
+    }
+
+    /* Real-Physics Parachute System: Wind Drift, Pendulum Swing, Mass/Speed Load Tearing & Ground Collapse! */
+    if (!v->is_chute_debris && sim_vessel_has_chute(v)) {
+        double area_m2 = 0.0, max_load_n = 0.0, eq_r_m = 12.1;
+        sim_vessel_chute_specs(v, &area_m2, &max_load_n, &eq_r_m, NULL);
+        v->chute_area_m2    = area_m2;
+        v->chute_max_load_n = fmax(max_load_n, 45000.0);
+
+        if (v->chute_state == SIM_CHUTE_ARMED && v->atmo_pressure_atm > 0.008 &&
+            v->altitude_m < 20000.0 && v->vert_speed_mps < 8.0) {
             v->chute_state = SIM_CHUTE_REEFED;
+            v->chute_collapse = 0.0;
+            Vec3d v_air = vec3d_sub(v->surf_vel_mps, v->chute_wind_w);
+            double va = vec3d_len(v_air);
+            v->chute_dir_w = (va > 1.0) ? vec3d_scale(v_air, -1.0 / va) : vec3d_norm(v->rel_pos_m);
+            v->chute_dir_vel_w = vec3d_make(0.0, 0.0, 0.0);
             v->mesh_dirty = true;
-            fprintf(stdout, "[CHUTE] Drogue reefed deployment at %.0f m!\n", v->altitude_m);
+            fprintf(stdout, "[CHUTE] Drogue reefed deployment at %.0f m (area=%.0f m^2, max=%.0f kN)!\n",
+                    v->altitude_m, area_m2, v->chute_max_load_n * 1e-3);
         }
-        if (v->chute_state == SIM_CHUTE_REEFED && v->altitude_m < 2200.0 && v->surf_speed_mps < 250.0) {
+        if (v->chute_state == SIM_CHUTE_REEFED && v->altitude_m < 2400.0 && v->surf_speed_mps < 210.0) {
             v->chute_state = SIM_CHUTE_DEPLOYED;
             v->mesh_dirty = true;
             fprintf(stdout, "[CHUTE] Main canopy full inflation at %.0f m!\n", v->altitude_m);
         }
+
         if (v->chute_state == SIM_CHUTE_REEFED || v->chute_state == SIM_CHUTE_DEPLOYED) {
-            double rip_q = (v->chute_state == SIM_CHUTE_DEPLOYED) ? 38000.0 : 68000.0;
-            if (v->dyn_pressure_pa > rip_q || v->reentry_heat > 0.45) {
-                v->chute_state = SIM_CHUTE_CUT;
-                v->chute_deploy = 0.0;
-                v->mesh_dirty = true;
-                fprintf(stdout, "[CHUTE] Parachute ripped/burned (Q=%.1f kPa)!\n", v->dyn_pressure_pa * 1e-3);
-            } else {
-                double tgt_d = (v->chute_state == SIM_CHUTE_DEPLOYED) ? 1.0 : 0.32;
-                double prev_d = v->chute_deploy;
-                v->chute_deploy += (tgt_d - v->chute_deploy) * fmin(1.0, 2.4 * dt_real_s);
-                if (fabs(v->chute_deploy - prev_d) > 0.015) {
-                    v->mesh_dirty = true;
+            bool is_full = (v->chute_state == SIM_CHUTE_DEPLOYED);
+            double tgt_d = is_full ? 1.0 : 0.32;
+            double infl_rate = (v->chute_deploy < tgt_d) ? (is_full ? 0.95 : 2.20) : 2.0;
+            double prev_d = v->chute_deploy;
+            v->chute_deploy += (tgt_d - v->chute_deploy) * fmin(1.0, infl_rate * dt_real_s);
+
+            Vec3d v_air = vec3d_sub(v->surf_vel_mps, v->chute_wind_w);
+            double v_air_spd = vec3d_len(v_air);
+            double q_air = 0.5 * v->atmo_density * v_air_spd * v_air_spd;
+
+            double d2 = v->chute_deploy * v->chute_deploy;
+            double eff_cd_a = area_m2 * 1.40 * (is_full ? (0.10 + 0.90 * d2) : (0.10 * fmin(v->chute_deploy / 0.32, 1.0)));
+            double opening_shock = 1.0 + 0.45 * fmax(0.0, (tgt_d - prev_d));
+            double aero_load_n = q_air * eff_cd_a * opening_shock;
+            /* Static suspended weight loads the risers (snaps if heavy rocket > chute rated mass!) */
+            double weight_n = v->current_mass_kg * fmax(v->surface_g_mps2, 0.1) * fmin(1.0, v->chute_deploy * 1.4);
+            double total_load_n = fmax(aero_load_n, weight_n);
+            v->chute_load_n = total_load_n;
+
+            double rated_n = is_full ? v->chute_max_load_n : (v->chute_max_load_n * 0.72);
+            double stress_load = total_load_n / fmax(rated_n, 20000.0);
+            double rip_q_pa    = is_full ? 22000.0 : 52000.0;
+            double stress_q    = q_air / rip_q_pa;
+            v->chute_stress = fmax(stress_load, stress_q);
+
+            uint8_t rip_reason = 0U;
+            if (v->reentry_heat > 0.34) {
+                rip_reason = 3U; /* Thermal burn */
+            } else if (stress_q > 1.12 || stress_load > 1.45) {
+                /* High dynamic pressure -> SPEED/Q rip; low Q + huge weight -> MASS OVERLOAD rip! */
+                rip_reason = (stress_q > 1.05) ? 1U : 2U;
+            } else if (v->chute_stress > 0.92) {
+                /* Progressive shredding/fatigue when overloaded by heavy mass or borderline speed! */
+                v->chute_damage += (v->chute_stress - 0.86) * 0.85 * dt_real_s;
+                v->cam_shake = fmax(v->cam_shake, fmin(0.65, (v->chute_stress - 0.80) * 1.4));
+                if (v->chute_damage >= 1.0) {
+                    rip_reason = (weight_n > rated_n * 0.85) ? 2U : 1U;
                 }
+            } else {
+                v->chute_damage = fmax(0.0, v->chute_damage - 0.03 * dt_real_s);
             }
+
+            if (rip_reason != 0U) {
+                v->chute_detach_pending = true;
+                v->chute_detach_torn    = true;
+                v->chute_detach_dir_w   = (vec3d_len(v->chute_dir_w) > 0.5)
+                                              ? vec3d_norm(v->chute_dir_w)
+                                              : quatd_rotate_vec3(v->att, vec3d_make(0.0, 1.0, 0.0));
+                v->chute_detach_rad_m   = (is_full ? eq_r_m : (eq_r_m * 0.34)) * fmax(v->chute_deploy, 0.30);
+                v->chute_detach_riser_m = (is_full ? 24.5 : 14.5) * sqrt(fmax(v->chute_deploy, 0.25));
+                v->chute_state          = SIM_CHUTE_RIPPED;
+                v->chute_rip_reason     = rip_reason;
+                v->chute_deploy         = 0.0;
+                v->chute_load_n         = 0.0;
+                v->cam_shake            = fmax(v->cam_shake, 0.55);
+                v->mesh_dirty           = true;
+                fprintf(stdout, "[CHUTE] RIPPED OFF (%s)! Q=%.1f kPa, Load=%.0f/%.0f kN, Mass=%.1f t\n",
+                        rip_reason == 3U ? "THERMAL BURN" : (rip_reason == 2U ? "MASS OVERLOAD" : "EXCESS SPEED/Q"),
+                        q_air * 1e-3, total_load_n * 1e-3, rated_n * 1e-3, v->current_mass_kg * 1e-3);
+            } else {
+                /* Live 2-DOF Dynamic Canopy Pendulum & Wind Trail! */
+                Vec3d up_w = vec3d_norm(v->rel_pos_m);
+                Vec3d tgt_dir = (v_air_spd > 0.8) ? vec3d_scale(v_air, -1.0 / v_air_spd) : up_w;
+                if (vec3d_len(v->chute_dir_w) < 0.5) v->chute_dir_w = tgt_dir;
+
+                Vec3d err = vec3d_sub(tgt_dir, v->chute_dir_w);
+                double k_sp = 6.5 + 4.5 * fmin(v_air_spd / 25.0, 2.5);
+                double k_dp = 3.2;
+                double dt_c = fmin(dt_real_s, 0.05);
+                Vec3d sw_ax = vec3d_norm(vec3d_cross(up_w, vec3d_make(0.37, 0.91, 0.18)));
+                double sway_amp = (0.14 + 0.22 * v->chute_damage) * sin(v->chute_flutter_phase * 0.42);
+                Vec3d acc_c = vec3d_add(vec3d_scale(err, k_sp),
+                              vec3d_sub(vec3d_scale(sw_ax, sway_amp), vec3d_scale(v->chute_dir_vel_w, k_dp)));
+                v->chute_dir_vel_w = vec3d_add(v->chute_dir_vel_w, vec3d_scale(acc_c, dt_c));
+                v->chute_dir_vel_w = vec3d_sub(v->chute_dir_vel_w,
+                                               vec3d_scale(v->chute_dir_w, vec3d_dot(v->chute_dir_vel_w, v->chute_dir_w)));
+                v->chute_dir_w = vec3d_norm(vec3d_add(v->chute_dir_w, vec3d_scale(v->chute_dir_vel_w, dt_c)));
+
+                v->chute_flutter_phase += (3.2 + 0.42 * fmin(v_air_spd, 60.0) + 6.0 * v->chute_stress) * dt_c;
+                v->mesh_dirty = true;
+            }
+        } else if (v->chute_state == SIM_CHUTE_COLLAPSING) {
+            double w_spd = vec3d_len(v->chute_wind_w);
+            Vec3d up_w = vec3d_norm(v->rel_pos_m);
+            Vec3d w_dir = (w_spd > 0.25) ? vec3d_scale(v->chute_wind_w, 1.0 / w_spd)
+                                         : vec3d_norm(vec3d_cross(vec3d_make(0.0, 1.0, 0.0), up_w));
+            v->chute_collapse = fmin(1.0, v->chute_collapse + 0.22 * dt_real_s);
+            double gust_lift = 0.06 + 0.16 * (1.0 - v->chute_collapse) + 0.06 * sin(sys->sim_time_s * 1.9);
+            Vec3d tgt_dir = vec3d_norm(vec3d_add(vec3d_scale(w_dir, 1.0), vec3d_scale(up_w, gust_lift)));
+            if (vec3d_len(v->chute_dir_w) < 0.5) v->chute_dir_w = up_w;
+            double slew = fmin(1.0, 2.2 * dt_real_s);
+            v->chute_dir_w = vec3d_norm(vec3d_add(vec3d_scale(v->chute_dir_w, 1.0 - slew), vec3d_scale(tgt_dir, slew)));
+            v->chute_flutter_phase += (1.8 + 0.35 * w_spd) * dt_real_s;
+            v->chute_load_n = 0.0;
+            v->chute_stress = 0.0;
+            v->mesh_dirty = true;
         }
     }
 
@@ -2162,12 +2436,11 @@ static inline void sim_vessel_step(SimVessel *v, SimSolarSystem *sys, double dt_
     double ctrl_rate = (v->current_thrust_n > 1.0) ? 0.95 : 0.55;
     Vec3d ang_acc = vec3d_make(pitch_in * ctrl_rate, roll_in * 1.25, yaw_in * ctrl_rate);
     if ((v->chute_state == SIM_CHUTE_REEFED || v->chute_state == SIM_CHUTE_DEPLOYED) &&
-        v->chute_deploy > 0.05 && v->surf_speed_mps > 2.0) {
-        /* Aerodynamic pendulum torque aligns nose (+Y) opposite surface velocity under canopy */
-        Vec3d opp_v = vec3d_scale(v->surf_vel_mps, -1.0 / v->surf_speed_mps);
-        Vec3d d_loc = quatd_rotate_vec3(sim_quatd_conj(v->att), opp_v);
-        ang_acc.x += d_loc.z * 2.2 * v->chute_deploy - v->ang_vel_rad.x * 1.8;
-        ang_acc.z += -d_loc.x * 2.2 * v->chute_deploy - v->ang_vel_rad.z * 1.8;
+        v->chute_deploy > 0.05 && vec3d_len(v->chute_dir_w) > 0.5) {
+        Vec3d d_loc = quatd_rotate_vec3(sim_quatd_conj(v->att), v->chute_dir_w);
+        double load_k = sim_clampf((float)(v->chute_load_n / fmax(v->current_mass_kg * 9.81, 1000.0)), 0.35f, 2.5f);
+        ang_acc.x +=  d_loc.z * 2.6 * v->chute_deploy * load_k - v->ang_vel_rad.x * 1.6;
+        ang_acc.z += -d_loc.x * 2.6 * v->chute_deploy * load_k - v->ang_vel_rad.z * 1.6;
     }
     if (v->sas_damp) {
         if (fabs(pitch_in) < 0.05) ang_acc.x -= v->ang_vel_rad.x * 3.8;
@@ -2584,9 +2857,10 @@ static inline void sim_vessel_step(SimVessel *v, SimSolarSystem *sys, double dt_
                 v->in_water = true;
                 w_world = vec3d_scale(w_world, exp(-1.8 * h));
                 if (v->chute_state == SIM_CHUTE_REEFED || v->chute_state == SIM_CHUTE_DEPLOYED) {
-                    v->chute_state = SIM_CHUTE_CUT;
-                    v->chute_deploy = 0.0;
+                    v->chute_state = SIM_CHUTE_COLLAPSING;
+                    v->chute_collapse = 0.08;
                     v->mesh_dirty = true;
+                    fprintf(stdout, "[CHUTE] Touchdown! Canopy deflating and billowing freely in wind.\n");
                 }
             }
 
@@ -2612,9 +2886,10 @@ static inline void sim_vessel_step(SimVessel *v, SimSolarSystem *sys, double dt_
                     v->cam_shake = fmax(v->cam_shake, fmin(0.65, max_impact_eff * 0.045));
                 }
                 if (v->chute_state == SIM_CHUTE_REEFED || v->chute_state == SIM_CHUTE_DEPLOYED) {
-                    v->chute_state = SIM_CHUTE_CUT;
-                    v->chute_deploy = 0.0;
+                    v->chute_state = SIM_CHUTE_COLLAPSING;
+                    v->chute_collapse = 0.08;
                     v->mesh_dirty = true;
+                    fprintf(stdout, "[CHUTE] Touchdown! Canopy deflating and billowing freely in wind.\n");
                 }
 
                 /* 4-Pass Split-Impulse PGS Solver (pure restitution + Coulomb friction -> zero micro-g catapult!) */
@@ -2697,7 +2972,7 @@ static inline void sim_vessel_step(SimVessel *v, SimSolarSystem *sys, double dt_
                 }
                 /* Extra rotational rolling damping for small tumbling wreckage/rocks so they settle cleanly */
                 if (v->bp.part_count == 1 &&
-                    (v->bp.parts[0].type == SIM_PART_WRECK_CHUNK || v->bp.parts[0].type == SIM_PART_ROCK_BOULDER)) {
+                    (v->bp.parts[0].type == SIM_PART_WRECK_CHUNK || v->bp.parts[0].type == SIM_PART_ROCK_BOULDER || v->is_chute_debris)) {
                     w_world = vec3d_scale(w_world, exp(-3.5 * h));
                 }
 
@@ -2707,7 +2982,7 @@ static inline void sim_vessel_step(SimVessel *v, SimSolarSystem *sys, double dt_
                 bool no_ctrl   = (!thrusting && fabs(pitch_in) < 0.04 && fabs(yaw_in) < 0.04 && fabs(roll_in) < 0.04);
                 bool legs_idle = (fabs(v->gear_deploy - (v->gear_deployed ? 1.0 : 0.0)) < 1e-3);
                 bool is_small_debris = (v->bp.part_count == 1 &&
-                    (v->bp.parts[0].type == SIM_PART_WRECK_CHUNK || v->bp.parts[0].type == SIM_PART_ROCK_BOULDER));
+                    (v->bp.parts[0].type == SIM_PART_WRECK_CHUNK || v->bp.parts[0].type == SIM_PART_ROCK_BOULDER || v->is_chute_debris));
                 uint32_t min_pts = (g_loc < 0.1 || is_small_debris) ? 1U : 2U;
 
                 Vec3d up_c = vec3d_norm(r_com);

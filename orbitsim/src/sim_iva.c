@@ -1640,7 +1640,7 @@ void sim_iva_step(SimIvaState *iva, const SimWorld *w, const SimControlInput *ct
         bool max_q   = (v->dyn_pressure_pa > 18000.0);
         bool tps_hot = (v->reentry_heat > 0.12 || v->thermal_load > 0.15);
         bool low_fl  = (v->stage_ignited && ffrac < 0.15);
-        bool chute_w = (v->chute_state == SIM_CHUTE_CUT ||
+        bool chute_w = (v->chute_state == SIM_CHUTE_CUT || v->chute_state == SIM_CHUTE_RIPPED ||
                         (v->state == SIM_FLIGHT_FLYING && v->altitude_m < 3500.0 &&
                          v->vert_speed_mps < -45.0 && v->chute_state == SIM_CHUTE_STOWED));
         bool chute_a = (v->chute_state == SIM_CHUTE_ARMED || v->chute_state == SIM_CHUTE_REEFED ||

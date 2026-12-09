@@ -36,8 +36,10 @@ static const char *si_chute_state_name(SimChuteState cs) {
     case SIM_CHUTE_STOWED:   return "STOWED";
     case SIM_CHUTE_ARMED:    return "ARMED";
     case SIM_CHUTE_REEFED:   return "REEFED";
-    case SIM_CHUTE_DEPLOYED: return "OPEN";
-    case SIM_CHUTE_CUT:      return "CUT";
+    case SIM_CHUTE_DEPLOYED:   return "OPEN";
+    case SIM_CHUTE_COLLAPSING: return "DEFLATING";
+    case SIM_CHUTE_RIPPED:     return "RIPPED!";
+    case SIM_CHUTE_CUT:        return "CUT";
     default:                 return "---";
     }
 }
@@ -851,8 +853,22 @@ static bool si_pick_fly_3d(SimInteractState *st, const SimWorld *w,
                 si_menu_add_item(&st->menu, SIM_ACT_PART_DECOUPLE,  "[ JETTISON BOOSTERS ]");
                 si_menu_add_item(&st->menu, SIM_ACT_PART_DUMP_FUEL, "[ DUMP FUEL (-25%) ]");
             } else if (p->type == SIM_PART_PARACHUTE) {
-                snprintf(sub, sizeof(sub), "CHUTE: %s  (%.0f%%)",
-                         si_chute_state_name(v->chute_state), v->chute_deploy * 100.0);
+                double w_spd = vec3d_len(v->chute_wind_w);
+                if (v->chute_state == SIM_CHUTE_RIPPED) {
+                    const char *rr = (v->chute_rip_reason == 3U) ? "HEAT BURN"
+                                   : ((v->chute_rip_reason == 2U) ? "MASS OVERLOAD" : "EXCESS SPEED");
+                    snprintf(sub, sizeof(sub), "RIPPED (%s) | W:%.1f M/S", rr, w_spd);
+                } else if (v->chute_state == SIM_CHUTE_REEFED || v->chute_state == SIM_CHUTE_DEPLOYED) {
+                    snprintf(sub, sizeof(sub), "%.0f/%.0fKN (%.0f%%) | W:%.1fM/S",
+                             v->chute_load_n * 1e-3, v->chute_max_load_n * 1e-3,
+                             v->chute_stress * 100.0, w_spd);
+                } else if (v->chute_state == SIM_CHUTE_COLLAPSING) {
+                    snprintf(sub, sizeof(sub), "DEFLATING %.0f%% | W:%.1fM/S",
+                             v->chute_collapse * 100.0, w_spd);
+                } else {
+                    snprintf(sub, sizeof(sub), "CHUTE: %s | W:%.1fM/S",
+                             si_chute_state_name(v->chute_state), w_spd);
+                }
                 si_menu_reset(&st->menu, SIM_PICK_VESSEL_PART, mx, my, win_w, win_h, title, sub);
                 st->menu.entity_idx = w->active_idx;
                 st->menu.part_idx = best_part;
@@ -860,7 +876,7 @@ static bool si_pick_fly_3d(SimInteractState *st, const SimWorld *w,
                     si_menu_add_item(&st->menu, SIM_ACT_PART_CHUTE_DEPLOY, "[ DEPLOY PARACHUTE ]");
                 }
                 if (v->chute_state == SIM_CHUTE_ARMED || v->chute_state == SIM_CHUTE_REEFED ||
-                    v->chute_state == SIM_CHUTE_DEPLOYED) {
+                    v->chute_state == SIM_CHUTE_DEPLOYED || v->chute_state == SIM_CHUTE_COLLAPSING) {
                     si_menu_add_item(&st->menu, SIM_ACT_PART_CHUTE_CUT, "[ CUT CANOPY ]");
                 }
             } else if (p->type == SIM_PART_ENGINE) {
@@ -1000,16 +1016,50 @@ void sim_interact_append_hud(const SimInteractState *st,
     /* 1. Camera Mode + World Name + RCS / MonoProp compact badge (hidden in IVA for clean cockpit) */
     const SimWorldEntity *act = sim_world_active_const(w);
     if (st->cam.mode != SIM_CAM_IVA) {
-        char badge[128];
+        char badge[144];
+        char ch_info[40];
+        if (!act) {
+            snprintf(ch_info, sizeof(ch_info), "---");
+        } else if (act->vessel.chute_state == SIM_CHUTE_REEFED || act->vessel.chute_state == SIM_CHUTE_DEPLOYED) {
+            snprintf(ch_info, sizeof(ch_info), "%s %.0fKN W:%.0f",
+                     si_chute_state_name(act->vessel.chute_state),
+                     act->vessel.chute_load_n * 1e-3,
+                     vec3d_len(act->vessel.chute_wind_w));
+        } else if (act->vessel.chute_state == SIM_CHUTE_RIPPED) {
+            snprintf(ch_info, sizeof(ch_info), "RIP:%s",
+                     act->vessel.chute_rip_reason == 3U ? "HEAT"
+                     : (act->vessel.chute_rip_reason == 2U ? "MASS" : "SPD"));
+        } else {
+            snprintf(ch_info, sizeof(ch_info), "%s", si_chute_state_name(act->vessel.chute_state));
+        }
         snprintf(badge, sizeof(badge), "CAM:%s | %s (%u) | RCS:%s %.0fKG | CHUTE:%s",
                  sim_cam_mode_name(st->cam.mode),
                  w->name,
                  sim_world_count_active(w),
                  (act && act->rcs.enabled) ? "ON" : "OFF",
                  act ? act->rcs.monoprop_kg : 0.0,
-                 act ? si_chute_state_name(act->vessel.chute_state) : "---");
-        sim_hud_gpu_panel(batch, 14.0f, 68.0f, 512.0f, 24.0f, 0.30f, 0.82f, 0.68f);
+                 ch_info);
+        sim_hud_gpu_panel(batch, 14.0f, 68.0f, 548.0f, 24.0f, 0.30f, 0.82f, 0.68f);
         sim_hud_gpu_text(batch, 24.0f, 74.0f, 11.8f, 0.86f, 0.96f, 0.94f, 1.0f, badge);
+    }
+
+    /* Live Parachute Structural Overload / Ripped Warning Pill */
+    if (act && act->vessel.state == SIM_FLIGHT_FLYING &&
+        ((act->vessel.chute_state == SIM_CHUTE_REEFED || act->vessel.chute_state == SIM_CHUTE_DEPLOYED) &&
+         act->vessel.chute_stress > 0.72)) {
+        char cbuf[72];
+        snprintf(cbuf, sizeof(cbuf), "CHUTE LOAD %.0f/%.0f KN (%.0f%%) | DMG %.0f%%",
+                 act->vessel.chute_load_n * 1e-3, act->vessel.chute_max_load_n * 1e-3,
+                 act->vessel.chute_stress * 100.0, act->vessel.chute_damage * 100.0);
+        sim_hud_gpu_panel(batch, win_w * 0.5f - 178.0f, 126.0f, 356.0f, 24.0f, 0.98f, 0.44f, 0.12f);
+        sim_hud_gpu_text(batch, win_w * 0.5f - 166.0f, 132.0f, 11.6f, 1.00f, 0.88f, 0.42f, 1.0f, cbuf);
+    } else if (act && act->vessel.state == SIM_FLIGHT_FLYING && act->vessel.chute_state == SIM_CHUTE_RIPPED) {
+        const char *rr = (act->vessel.chute_rip_reason == 3U) ? "THERMAL BURN"
+                       : ((act->vessel.chute_rip_reason == 2U) ? "MASS OVERLOAD" : "EXCESS SPEED");
+        char cbuf[64];
+        snprintf(cbuf, sizeof(cbuf), "CHUTE RIPPED OFF: %s!", rr);
+        sim_hud_gpu_panel(batch, win_w * 0.5f - 154.0f, 126.0f, 308.0f, 24.0f, 0.96f, 0.18f, 0.14f);
+        sim_hud_gpu_text(batch, win_w * 0.5f - 140.0f, 132.0f, 11.8f, 1.00f, 0.82f, 0.80f, 1.0f, cbuf);
     }
 
     /* Live Atmospheric Reentry Heating Warning Pill */

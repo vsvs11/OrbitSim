@@ -1083,6 +1083,93 @@ int32_t sim_world_decouple_part(SimWorld *w, int32_t part_idx) {
     return spawned;
 }
 
+/* Spawns a real physical 3D detached/torn parachute canopy flying freely away in the wind! */
+static int32_t sw_spawn_detached_chute(SimWorld *w, SimWorldEntity *parent) {
+    if (!w || !parent) return -1;
+    SimVessel *pv = &parent->vessel;
+    int32_t slot = sw_alloc_slot(w);
+    if (slot < 0) return -1;
+
+    SimWorldEntity *d = &w->entities[slot];
+    memset(d, 0, sizeof(*d));
+    SimVessel *dv = &d->vessel;
+
+    double eq_r = (pv->chute_detach_rad_m > 1.0) ? pv->chute_detach_rad_m : 12.1;
+    double riser_m = (pv->chute_detach_riser_m > 2.0) ? pv->chute_detach_riser_m : 24.5;
+    double attach_y = 0.0;
+    sim_vessel_chute_specs(pv, NULL, NULL, NULL, &attach_y);
+
+    Vec3d c_dir = (vec3d_len(pv->chute_detach_dir_w) > 0.5)
+                      ? vec3d_norm(pv->chute_detach_dir_w)
+                      : quatd_rotate_vec3(pv->att, vec3d_make(0.0, 1.0, 0.0));
+    Vec3d att_pt_rel = vec3d_add(pv->rel_pos_m, quatd_rotate_vec3(pv->att, vec3d_make(0.0, attach_y, 0.0)));
+    Vec3d canopy_rel = vec3d_add(att_pt_rel, vec3d_scale(c_dir, riser_m * 0.85));
+
+    SimPartSpec cp;
+    memset(&cp, 0, sizeof(cp));
+    cp.type = SIM_PART_CHUTE_DEBRIS;
+    cp.stage_idx = 0;
+    cp.radius_m = (float)eq_r;
+    cp.top_radius_m = pv->chute_detach_torn ? 1.0f : 0.0f;
+    cp.height_m = (float)(eq_r * 0.55);
+    cp.symmetry = 1;
+    cp.dry_mass_kg = 55.0;
+    cp.color[0] = 0.92f; cp.color[1] = 0.36f; cp.color[2] = 0.14f;
+
+    dv->bp.name = d->bp_name_storage;
+    dv->bp.parts[0] = cp;
+    dv->bp.part_count = 1;
+    sim_bp_finalize(&dv->bp);
+
+    dv->is_chute_debris   = true;
+    dv->chute_detach_torn = pv->chute_detach_torn;
+    dv->soi_body          = pv->soi_body;
+    dv->state             = SIM_FLIGHT_FLYING;
+    dv->rel_pos_m         = canopy_rel;
+
+    Vec3d v_air = vec3d_sub(pv->surf_vel_mps, pv->chute_wind_w);
+    Vec3d whip = vec3d_add(vec3d_scale(c_dir, pv->chute_detach_torn ? 14.0 : 5.5),
+                           vec3d_sub(vec3d_scale(pv->chute_wind_w, 0.65), vec3d_scale(v_air, 0.35)));
+    dv->rel_vel_mps = vec3d_add(pv->rel_vel_mps, whip);
+
+    Vec3d ref_x = (fabs(c_dir.y) < 0.9) ? vec3d_make(0.0, 1.0, 0.0) : vec3d_make(1.0, 0.0, 0.0);
+    Vec3d rx = vec3d_norm(vec3d_cross(ref_x, c_dir));
+    Vec3d rz = vec3d_norm(vec3d_cross(c_dir, rx));
+    dv->att = sim_quatd_from_basis(rx, c_dir, rz);
+    dv->ang_vel_rad = vec3d_make(
+        (double)sw_rand_range(w, pv->chute_detach_torn ? -1.8f : -0.45f, pv->chute_detach_torn ? 1.8f : 0.45f),
+        (double)sw_rand_range(w, -0.8f, 0.8f),
+        (double)sw_rand_range(w, pv->chute_detach_torn ? -1.8f : -0.45f, pv->chute_detach_torn ? 1.8f : 0.45f));
+    dv->chute_wind_w = pv->chute_wind_w;
+    dv->chute_flutter_phase = pv->chute_flutter_phase;
+    dv->mesh_dirty = true;
+    sim_vessel_refresh_telemetry(dv, &w->solar);
+
+    uint32_t id = w->next_entity_id++;
+    char label[SIM_WORLD_NAME_MAX];
+    snprintf(label, sizeof(label), "%s", pv->chute_detach_torn ? "Torn Chute" : "Released Chute");
+    sw_init_entity_defaults(d, label, SIM_ENTITY_CHUTE_DEBRIS, id);
+
+    /* Burst of orange/white nylon rip shreds at tear point */
+    int n_shred = pv->chute_detach_torn ? 18 : 8;
+    for (int i = 0; i < n_shred; ++i) {
+        Vec3d jv = vec3d_make((double)sw_rand_range(w, -7.5f, 7.5f),
+                              (double)sw_rand_range(w, -5.0f, 8.5f),
+                              (double)sw_rand_range(w, -7.5f, 7.5f));
+        bool org = ((i & 1) == 0);
+        sim_world_emit_particle(w, SIM_PARTICLE_PYRO_SMOKE, pv->soi_body,
+                                vec3d_add(att_pt_rel, vec3d_scale(c_dir, sw_rand_range(w, 2.0f, (float)riser_m * 0.7f))),
+                                vec3d_add(dv->rel_vel_mps, jv),
+                                pv->chute_detach_torn ? 0.95f : 0.65f, 2.2f,
+                                sw_rand_range(w, 1.2f, 2.8f),
+                                0.94f, org ? 0.42f : 0.95f, org ? 0.16f : 0.96f, 0.75f);
+    }
+    w->chute_event_count++;
+    fprintf(stdout, "[CHUTE] Spawned detached %s canopy (R=%.1fm) drifting downwind!\n",
+            pv->chute_detach_torn ? "TORN" : "RELEASED", eq_r);
+    return slot;
+}
+
 bool sim_world_deploy_chute_active(SimWorld *w) {
     SimWorldEntity *ent = sim_world_active(w);
     if (!ent) return false;
@@ -1094,7 +1181,12 @@ bool sim_world_deploy_chute_active(SimWorld *w) {
 bool sim_world_cut_chute_active(SimWorld *w) {
     SimWorldEntity *ent = sim_world_active(w);
     if (!ent) return false;
-    return sim_vessel_cut_chute(&ent->vessel);
+    bool ok = sim_vessel_cut_chute(&ent->vessel);
+    if (ok && ent->vessel.chute_detach_pending) {
+        ent->vessel.chute_detach_pending = false;
+        sw_spawn_detached_chute(w, ent);
+    }
+    return ok;
 }
 
 void sim_world_toggle_engine_active(SimWorld *w) {
@@ -2183,6 +2275,14 @@ void sim_world_step(SimWorld *w, SimJobSystem *jobs, double dt_real_s,
         Vec3d up = vec3d_norm(e->vessel.rel_pos_m);
         double imp_spd = (e->vessel.last_impact_mps > 1.0) ? e->vessel.last_impact_mps : 35.0;
         sw_apply_partial_breakup(w, eidx, imp_spd, up, ground_hit);
+    }
+
+    /* Spawn physical detached/ripped flying parachute canopies whenever any craft snaps/rips its chute! */
+    for (uint32_t k = 0; k < count; ++k) {
+        SimWorldEntity *e = &w->entities[ctx.entity_indices[k]];
+        if (!e->active || !e->vessel.chute_detach_pending) continue;
+        e->vessel.chute_detach_pending = false;
+        sw_spawn_detached_chute(w, e);
     }
 
     /* Vessel-to-vessel & stage-to-stage 3D capsule collision resolution */

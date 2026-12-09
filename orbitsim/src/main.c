@@ -1805,7 +1805,7 @@ static bool vk_app_init(VkApp *app, const SimSolarSystem *sys, SimVessel *vessel
     uint32_t wflags = SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_SHOWN |
                       (init_fs ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0U);
     app->window = SDL_CreateWindow(
-        "OrbitSim [7.0.2-UltraEngines] | 3D VAB/SPH Hangar, Mods, Texturepacks & Orbital Docking",
+        "OrbitSim [7.1-RealChute] | 3D VAB/SPH Hangar, Mods, Texturepacks & Orbital Docking",
         SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
         (init_w >= 640) ? init_w : 1280, (init_h >= 400) ? init_h : 720,
         wflags
@@ -2350,12 +2350,17 @@ static bool draw_frame(VkApp *app, const SimCamera *map_cam, SimWorld *world,
         Quatd sh_att = vessel ? vessel->att   : pad_q;
         Vec3d sun_dir_s = vec3d_norm(vec3d_sub(sys->bodies[SIM_BODY_SUN].pos_m, sh_pos));
         Vec3d anchor_m = sh_pos;
+        bool chute_out = (vessel && (vessel->chute_state == SIM_CHUTE_REEFED ||
+                                     vessel->chute_state == SIM_CHUTE_DEPLOYED ||
+                                     vessel->chute_state == SIM_CHUTE_COLLAPSING));
         if (vessel) {
             double active_h = vessel->bp.stage_top_y_m[vessel->bp.stage_count - 1] - sim_vessel_active_bottom_y(vessel);
             Vec3d nose_s = quatd_rotate_vec3(vessel->att, vec3d_make(0.0, 1.0, 0.0));
             anchor_m = vec3d_add(vessel->pos_m, vec3d_scale(nose_s, active_h * 0.35));
-            /* When hovering/landing within 140m of Moon/Mars/Earth, shift shadow anchor halfway to ground
-             * so the rocket's shadow on craters & hills stays centered inside the shadow map! */
+            if (chute_out && vec3d_len(vessel->chute_dir_w) > 0.5) {
+                /* Center shadow frustum between capsule & giant 27 m canopy so canopy casts crisp shadows! */
+                anchor_m = vec3d_add(anchor_m, vec3d_scale(vec3d_norm(vessel->chute_dir_w), 12.0 * vessel->chute_deploy));
+            }
             if (vessel->altitude_m < 140.0) {
                 Vec3d up_s = vec3d_norm(vessel->rel_pos_m);
                 anchor_m = vec3d_sub(anchor_m, vec3d_scale(up_s, vessel->altitude_m * 0.45));
@@ -2372,10 +2377,12 @@ static bool draw_frame(VkApp *app, const SimCamera *map_cam, SimWorld *world,
             sim_terrain_patch_basis(tb, app->craft.terrain_patch.anchor_dir_local, &ter_pos_m, &ter_q, NULL);
         }
 
-        double low_ext = (vessel && vessel->altitude_m < 140.0) ? fmax(64.0, vessel->altitude_m * 1.15) : 52.0;
-        if (low_ext > 145.0) low_ext = 145.0;
+        double low_ext = (vessel && vessel->altitude_m < 160.0)
+                             ? fmax(chute_out ? 86.0 : 64.0, vessel->altitude_m * 1.15)
+                             : (chute_out ? 76.0 : 52.0);
+        if (low_ext > 155.0) low_ext = 155.0;
         double sh_ext  = pad_ground_active ? fmax(115.0, low_ext) : low_ext;
-        double sh_span = (pad_ground_active || (vessel && vessel->altitude_m < 140.0)) ? 540.0 : 240.0;
+        double sh_span = (pad_ground_active || chute_out || (vessel && vessel->altitude_m < 160.0)) ? 540.0 : 240.0;
 
         sim_shadow_build_matrices_ex(sun_dir_s, anchor_m, sh_pos, sh_att,
                                      pad_pos_m, pad_q, has_ter, ter_pos_m, ter_q,
@@ -4243,7 +4250,7 @@ int main(int argc, char **argv) {
             act = sim_world_active(world);
             char title[256];
             snprintf(title, sizeof(title),
-                     "OrbitSim [7.0.2-UltraEngines] | %.0f FPS | %s (%u) | %s | %s | Shd:%s | Blm:%s",
+                     "OrbitSim [7.1-RealChute] | %.0f FPS | %s (%u) | %s | %s | Shd:%s | Blm:%s",
                      vstate.fps, world->name, sim_world_count_active(world),
                      in_menu ? "MENU" : (in_vab ? "VAB/SPH" : (act ? act->name : "CRATER")),
                      sim_cam_mode_name(interact.cam.mode),
