@@ -1334,53 +1334,363 @@ static inline void sim_craft_add_wreck_chunk(SimCraftMesh *m, const SimPartSpec 
 }
 
 
-/* Detailed 6-Wheel Planetary Rover (0=Lunokhod-X1 Moon, 1=Perseverance-X Mars, 2=Europa Cryo) */
+/* ============================================================================
+ * Authentic Round 3D Planetary Rover Wheels & Articulated Rocker-Bogie Builder
+ *   - True 20-segment hollow titanium/aluminum wheel rims (outer wall + inner barrel + side flanges)
+ *   - 3 Space-Agency Wheel Designs:
+ *       0 = Lunokhod-X1 (titanium mesh rim, 12 chevron grousers, 8 radial wire spokes, gold hub)
+ *       1 = Perseverance-X (wide JPL aluminum barrel, 14 angled grousers, 6 S-curved titanium spokes)
+ *       2 = Europa Cryo-Rover (reinforced steel rim, 12 spiked ice cleats, 6 heavy Y-spokes)
+ *   - Independent 6-wheel rocker-bogie linkage + differential equalizer bar!
+ * ============================================================================ */
+
+static inline void sim_craft_add_hollow_wheel_rim(SimCraftMesh *m,
+                                                  Vec3f center, Vec3f ax, Vec3f u_dir, Vec3f v_dir,
+                                                  float r_outer, float r_inner, float width,
+                                                  uint32_t segs, float spin_rad,
+                                                  SimCraftTileId tread_tile, SimCraftTileId side_tile) {
+    uint32_t need_v = (segs + 1U) * 8U;
+    uint32_t need_i = segs * 24U;
+    if (!sim_craft_mesh_reserve(m, need_v, need_i)) return;
+
+    float hw = width * 0.5f;
+
+    /* 1. Outer cylindrical tire barrel (outward radial normals) */
+    uint32_t b_out = m->vertex_count;
+    for (uint32_t i = 0; i <= segs; ++i) {
+        float u_t = (float)i / (float)segs;
+        float a = spin_rad + u_t * (float)(2.0 * SIM_PI);
+        float ca = cosf(a), sa = sinf(a);
+        Vec3f r_hat = { u_dir.x * ca + v_dir.x * sa, u_dir.y * ca + v_dir.y * sa, u_dir.z * ca + v_dir.z * sa };
+        Vec3f t_hat = { -u_dir.x * sa + v_dir.x * ca, -u_dir.y * sa + v_dir.y * ca, -u_dir.z * sa + v_dir.z * ca };
+
+        float u0, v0, u1, v1;
+        sim_craft_tile_uv(tread_tile, u_t, 0.0f, &u0, &v0);
+        sim_craft_tile_uv(tread_tile, u_t, 1.0f, &u1, &v1);
+
+        SimCraftVertex *vl = &m->vertices[m->vertex_count++];
+        vl->pos[0] = center.x - ax.x * hw + r_hat.x * r_outer;
+        vl->pos[1] = center.y - ax.y * hw + r_hat.y * r_outer;
+        vl->pos[2] = center.z - ax.z * hw + r_hat.z * r_outer;
+        vl->normal[0] = r_hat.x; vl->normal[1] = r_hat.y; vl->normal[2] = r_hat.z;
+        vl->tangent[0] = t_hat.x; vl->tangent[1] = t_hat.y; vl->tangent[2] = t_hat.z; vl->tangent[3] = 1.0f;
+        vl->uv[0] = u0; vl->uv[1] = v0;
+
+        SimCraftVertex *vr = &m->vertices[m->vertex_count++];
+        vr->pos[0] = center.x + ax.x * hw + r_hat.x * r_outer;
+        vr->pos[1] = center.y + ax.y * hw + r_hat.y * r_outer;
+        vr->pos[2] = center.z + ax.z * hw + r_hat.z * r_outer;
+        vr->normal[0] = r_hat.x; vr->normal[1] = r_hat.y; vr->normal[2] = r_hat.z;
+        vr->tangent[0] = t_hat.x; vr->tangent[1] = t_hat.y; vr->tangent[2] = t_hat.z; vr->tangent[3] = 1.0f;
+        vr->uv[0] = u1; vr->uv[1] = v1;
+    }
+    for (uint32_t i = 0; i < segs; ++i) {
+        uint32_t p0 = b_out + i * 2U;
+        m->indices[m->index_count++] = p0;      m->indices[m->index_count++] = p0 + 1U; m->indices[m->index_count++] = p0 + 3U;
+        m->indices[m->index_count++] = p0;      m->indices[m->index_count++] = p0 + 3U; m->indices[m->index_count++] = p0 + 2U;
+    }
+
+    /* 2. Inner cylindrical rim barrel (inward radial normals -> hollow wheel!) */
+    uint32_t b_in = m->vertex_count;
+    for (uint32_t i = 0; i <= segs; ++i) {
+        float u_t = (float)i / (float)segs;
+        float a = spin_rad + u_t * (float)(2.0 * SIM_PI);
+        float ca = cosf(a), sa = sinf(a);
+        Vec3f r_hat = { u_dir.x * ca + v_dir.x * sa, u_dir.y * ca + v_dir.y * sa, u_dir.z * ca + v_dir.z * sa };
+        Vec3f t_hat = { -u_dir.x * sa + v_dir.x * ca, -u_dir.y * sa + v_dir.y * ca, -u_dir.z * sa + v_dir.z * ca };
+
+        float u0, v0, u1, v1;
+        sim_craft_tile_uv(side_tile, u_t, 0.0f, &u0, &v0);
+        sim_craft_tile_uv(side_tile, u_t, 1.0f, &u1, &v1);
+
+        SimCraftVertex *vl = &m->vertices[m->vertex_count++];
+        vl->pos[0] = center.x - ax.x * hw + r_hat.x * r_inner;
+        vl->pos[1] = center.y - ax.y * hw + r_hat.y * r_inner;
+        vl->pos[2] = center.z - ax.z * hw + r_hat.z * r_inner;
+        vl->normal[0] = -r_hat.x; vl->normal[1] = -r_hat.y; vl->normal[2] = -r_hat.z;
+        vl->tangent[0] = t_hat.x; vl->tangent[1] = t_hat.y; vl->tangent[2] = t_hat.z; vl->tangent[3] = 1.0f;
+        vl->uv[0] = u0; vl->uv[1] = v0;
+
+        SimCraftVertex *vr = &m->vertices[m->vertex_count++];
+        vr->pos[0] = center.x + ax.x * hw + r_hat.x * r_inner;
+        vr->pos[1] = center.y + ax.y * hw + r_hat.y * r_inner;
+        vr->pos[2] = center.z + ax.z * hw + r_hat.z * r_inner;
+        vr->normal[0] = -r_hat.x; vr->normal[1] = -r_hat.y; vr->normal[2] = -r_hat.z;
+        vr->tangent[0] = t_hat.x; vr->tangent[1] = t_hat.y; vr->tangent[2] = t_hat.z; vr->tangent[3] = 1.0f;
+        vr->uv[0] = u1; vr->uv[1] = v1;
+    }
+    for (uint32_t i = 0; i < segs; ++i) {
+        uint32_t p0 = b_in + i * 2U;
+        m->indices[m->index_count++] = p0;      m->indices[m->index_count++] = p0 + 3U; m->indices[m->index_count++] = p0 + 1U;
+        m->indices[m->index_count++] = p0;      m->indices[m->index_count++] = p0 + 2U; m->indices[m->index_count++] = p0 + 3U;
+    }
+
+    /* 3. Left & Right Annular Rim Flanges (closes rim wall cleanly on both sides) */
+    for (int side = -1; side <= 1; side += 2) {
+        float sgn = (float)side;
+        Vec3f n_s = { ax.x * sgn, ax.y * sgn, ax.z * sgn };
+        uint32_t b_fl = m->vertex_count;
+        for (uint32_t i = 0; i <= segs; ++i) {
+            float u_t = (float)i / (float)segs;
+            float a = spin_rad + u_t * (float)(2.0 * SIM_PI);
+            float ca = cosf(a), sa = sinf(a);
+            Vec3f r_hat = { u_dir.x * ca + v_dir.x * sa, u_dir.y * ca + v_dir.y * sa, u_dir.z * ca + v_dir.z * sa };
+            float u0, v0, u1, v1;
+            sim_craft_tile_uv(side_tile, 0.5f + 0.45f * ca, 0.5f + 0.45f * sa, &u0, &v0);
+            sim_craft_tile_uv(side_tile, 0.5f + 0.35f * ca, 0.5f + 0.35f * sa, &u1, &v1);
+
+            SimCraftVertex *vo = &m->vertices[m->vertex_count++];
+            vo->pos[0] = center.x + n_s.x * hw + r_hat.x * r_outer;
+            vo->pos[1] = center.y + n_s.y * hw + r_hat.y * r_outer;
+            vo->pos[2] = center.z + n_s.z * hw + r_hat.z * r_outer;
+            vo->normal[0] = n_s.x; vo->normal[1] = n_s.y; vo->normal[2] = n_s.z;
+            vo->tangent[0] = u_dir.x; vo->tangent[1] = u_dir.y; vo->tangent[2] = u_dir.z; vo->tangent[3] = 1.0f;
+            vo->uv[0] = u0; vo->uv[1] = v0;
+
+            SimCraftVertex *vi = &m->vertices[m->vertex_count++];
+            vi->pos[0] = center.x + n_s.x * hw + r_hat.x * r_inner;
+            vi->pos[1] = center.y + n_s.y * hw + r_hat.y * r_inner;
+            vi->pos[2] = center.z + n_s.z * hw + r_hat.z * r_inner;
+            vi->normal[0] = n_s.x; vi->normal[1] = n_s.y; vi->normal[2] = n_s.z;
+            vi->tangent[0] = u_dir.x; vi->tangent[1] = u_dir.y; vi->tangent[2] = u_dir.z; vi->tangent[3] = 1.0f;
+            vi->uv[0] = u1; vi->uv[1] = v1;
+        }
+        for (uint32_t i = 0; i < segs; ++i) {
+            uint32_t p0 = b_fl + i * 2U;
+            if (side > 0) {
+                m->indices[m->index_count++] = p0;      m->indices[m->index_count++] = p0 + 1U; m->indices[m->index_count++] = p0 + 3U;
+                m->indices[m->index_count++] = p0;      m->indices[m->index_count++] = p0 + 3U; m->indices[m->index_count++] = p0 + 2U;
+            } else {
+                m->indices[m->index_count++] = p0;      m->indices[m->index_count++] = p0 + 3U; m->indices[m->index_count++] = p0 + 1U;
+                m->indices[m->index_count++] = p0;      m->indices[m->index_count++] = p0 + 2U; m->indices[m->index_count++] = p0 + 3U;
+            }
+        }
+    }
+}
+
+static inline void sim_craft_add_wheel_hub_drum(SimCraftMesh *m,
+                                                Vec3f center, Vec3f ax, Vec3f u_dir, Vec3f v_dir,
+                                                float rad, float width, uint32_t segs, float spin_rad,
+                                                SimCraftTileId barrel_tile, SimCraftTileId cap_tile) {
+    uint32_t need_v = (segs + 1U) * 4U + 2U;
+    uint32_t need_i = segs * 12U;
+    if (!sim_craft_mesh_reserve(m, need_v, need_i)) return;
+    float hw = width * 0.5f;
+
+    uint32_t b_bar = m->vertex_count;
+    for (uint32_t i = 0; i <= segs; ++i) {
+        float u_t = (float)i / (float)segs;
+        float a = spin_rad + u_t * (float)(2.0 * SIM_PI);
+        float ca = cosf(a), sa = sinf(a);
+        Vec3f r_hat = { u_dir.x * ca + v_dir.x * sa, u_dir.y * ca + v_dir.y * sa, u_dir.z * ca + v_dir.z * sa };
+        float u0, v0, u1, v1;
+        sim_craft_tile_uv(barrel_tile, u_t, 0.0f, &u0, &v0);
+        sim_craft_tile_uv(barrel_tile, u_t, 1.0f, &u1, &v1);
+
+        SimCraftVertex *vl = &m->vertices[m->vertex_count++];
+        vl->pos[0] = center.x - ax.x * hw + r_hat.x * rad;
+        vl->pos[1] = center.y - ax.y * hw + r_hat.y * rad;
+        vl->pos[2] = center.z - ax.z * hw + r_hat.z * rad;
+        vl->normal[0] = r_hat.x; vl->normal[1] = r_hat.y; vl->normal[2] = r_hat.z;
+        vl->tangent[0] = u_dir.x; vl->tangent[1] = u_dir.y; vl->tangent[2] = u_dir.z; vl->tangent[3] = 1.0f;
+        vl->uv[0] = u0; vl->uv[1] = v0;
+
+        SimCraftVertex *vr = &m->vertices[m->vertex_count++];
+        vr->pos[0] = center.x + ax.x * hw + r_hat.x * rad;
+        vr->pos[1] = center.y + ax.y * hw + r_hat.y * rad;
+        vr->pos[2] = center.z + ax.z * hw + r_hat.z * rad;
+        vr->normal[0] = r_hat.x; vr->normal[1] = r_hat.y; vr->normal[2] = r_hat.z;
+        vr->tangent[0] = u_dir.x; vr->tangent[1] = u_dir.y; vr->tangent[2] = u_dir.z; vr->tangent[3] = 1.0f;
+        vr->uv[0] = u1; vr->uv[1] = v1;
+    }
+    for (uint32_t i = 0; i < segs; ++i) {
+        uint32_t p0 = b_bar + i * 2U;
+        m->indices[m->index_count++] = p0; m->indices[m->index_count++] = p0 + 1U; m->indices[m->index_count++] = p0 + 3U;
+        m->indices[m->index_count++] = p0; m->indices[m->index_count++] = p0 + 3U; m->indices[m->index_count++] = p0 + 2U;
+    }
+
+    for (int side = -1; side <= 1; side += 2) {
+        float sgn = (float)side;
+        Vec3f n_s = { ax.x * sgn, ax.y * sgn, ax.z * sgn };
+        uint32_t c_idx = m->vertex_count;
+        float cu, cv;
+        sim_craft_tile_uv(cap_tile, 0.5f, 0.5f, &cu, &cv);
+        SimCraftVertex *vc = &m->vertices[m->vertex_count++];
+        vc->pos[0] = center.x + n_s.x * hw; vc->pos[1] = center.y + n_s.y * hw; vc->pos[2] = center.z + n_s.z * hw;
+        vc->normal[0] = n_s.x; vc->normal[1] = n_s.y; vc->normal[2] = n_s.z;
+        vc->tangent[0] = u_dir.x; vc->tangent[1] = u_dir.y; vc->tangent[2] = u_dir.z; vc->tangent[3] = 1.0f;
+        vc->uv[0] = cu; vc->uv[1] = cv;
+
+        uint32_t rim_b = m->vertex_count;
+        for (uint32_t i = 0; i <= segs; ++i) {
+            float a = spin_rad + ((float)i / (float)segs) * (float)(2.0 * SIM_PI);
+            float ca = cosf(a), sa = sinf(a);
+            Vec3f r_hat = { u_dir.x * ca + v_dir.x * sa, u_dir.y * ca + v_dir.y * sa, u_dir.z * ca + v_dir.z * sa };
+            float ru, rv;
+            sim_craft_tile_uv(cap_tile, 0.5f + 0.42f * ca, 0.5f + 0.42f * sa, &ru, &rv);
+            SimCraftVertex *vr = &m->vertices[m->vertex_count++];
+            vr->pos[0] = vc->pos[0] + r_hat.x * rad;
+            vr->pos[1] = vc->pos[1] + r_hat.y * rad;
+            vr->pos[2] = vc->pos[2] + r_hat.z * rad;
+            vr->normal[0] = n_s.x; vr->normal[1] = n_s.y; vr->normal[2] = n_s.z;
+            vr->tangent[0] = u_dir.x; vr->tangent[1] = u_dir.y; vr->tangent[2] = u_dir.z; vr->tangent[3] = 1.0f;
+            vr->uv[0] = ru; vr->uv[1] = rv;
+        }
+        for (uint32_t i = 0; i < segs; ++i) {
+            if (side > 0) {
+                m->indices[m->index_count++] = c_idx; m->indices[m->index_count++] = rim_b + i; m->indices[m->index_count++] = rim_b + i + 1U;
+            } else {
+                m->indices[m->index_count++] = c_idx; m->indices[m->index_count++] = rim_b + i + 1U; m->indices[m->index_count++] = rim_b + i;
+            }
+        }
+    }
+}
+
+/* Builds one complete high-detail round 3D planetary rover wheel (variant 0=Lunokhod, 1=Perseverance, 2=Europa) */
+static inline void sim_craft_add_rover_wheel(SimCraftMesh *m,
+                                             Vec3f wc, Vec3f ax, Vec3f uy, Vec3f fz,
+                                             float w_rad, float w_width, float spin,
+                                             float side_sign, uint8_t var) {
+    /* Orient wheel tangent plane so cross(uy, fz) aligns with ax */
+    Vec3f u_dir = fz;
+    Vec3f v_dir = uy;
+    float r_in  = (var == 1U) ? (w_rad * 0.84f) : (w_rad * 0.81f);
+    float r_hub = (var == 1U) ? (w_rad * 0.34f) : (w_rad * 0.31f);
+
+    SimCraftTileId tread_tile = (var == 1U) ? SIM_TILE_NOZZLE
+                              : ((var == 2U) ? SIM_TILE_INTERSTAGE : SIM_TILE_NOZZLE);
+    SimCraftTileId flange_tile = (var == 0U) ? SIM_TILE_STEEL
+                               : ((var == 1U) ? SIM_TILE_HULL_WHITE : SIM_TILE_STEEL);
+    SimCraftTileId hub_tile = (var == 0U) ? SIM_TILE_ORANGE
+                            : ((var == 1U) ? SIM_TILE_STEEL : SIM_TILE_HULL_WHITE);
+    SimCraftTileId spoke_tile = (var == 0U) ? SIM_TILE_STEEL
+                              : ((var == 1U) ? SIM_TILE_ORANGE : SIM_TILE_STEEL);
+
+    /* 1. Smooth 20-segment hollow cylindrical outer rim & side flanges */
+    sim_craft_add_hollow_wheel_rim(m, wc, ax, u_dir, v_dir, w_rad * 0.96f, r_in, w_width, 20U, spin, tread_tile, flange_tile);
+
+    /* 2. Central sealed electric hub-motor drum + outer bolted hubcap */
+    sim_craft_add_wheel_hub_drum(m, wc, ax, u_dir, v_dir, r_hub, w_width * 0.92f, 12U, spin, SIM_TILE_INTERSTAGE, hub_tile);
+    Vec3f cap_c = { wc.x + ax.x * (side_sign * w_width * 0.48f),
+                    wc.y + ax.y * (side_sign * w_width * 0.48f),
+                    wc.z + ax.z * (side_sign * w_width * 0.48f) };
+    sim_craft_add_wheel_hub_drum(m, cap_c, ax, u_dir, v_dir, r_hub * 0.62f, 0.05f, 10U, spin, hub_tile, SIM_TILE_STEEL);
+
+    /* 3. Circumferential Grousers / Chevron Treads / Cryo-Ice Spikes (spin visibly with tire!) */
+    int n_grousers = (var == 1U) ? 14 : 12;
+    float g_h = (var == 2U) ? 0.058f : ((var == 0U) ? 0.044f : 0.036f);
+    float g_t = (var == 2U) ? 0.036f : 0.046f;
+    float g_r = w_rad * 0.96f + g_h * 0.45f;
+    for (int g = 0; g < n_grousers; ++g) {
+        float th = spin + ((float)g / (float)n_grousers) * (float)(2.0 * SIM_PI);
+        float ct = cosf(th), st = sinf(th);
+        Vec3f r_hat = { u_dir.x * ct + v_dir.x * st, u_dir.y * ct + v_dir.y * st, u_dir.z * ct + v_dir.z * st };
+        Vec3f t_hat = { -u_dir.x * st + v_dir.x * ct, -u_dir.y * st + v_dir.y * ct, -u_dir.z * st + v_dir.z * ct };
+        Vec3f gc = { wc.x + r_hat.x * g_r, wc.y + r_hat.y * g_r, wc.z + r_hat.z * g_r };
+
+        if (var == 1U) {
+            /* Perseverance angled chevron grouser cleats */
+            float skew = (g & 1) ? 0.24f : -0.24f;
+            float ck = cosf(skew), sk = sinf(skew);
+            Vec3f g_ax = { ax.x * ck + t_hat.x * sk, ax.y * ck + t_hat.y * sk, ax.z * ck + t_hat.z * sk };
+            Vec3f g_tn = { t_hat.x * ck - ax.x * sk, t_hat.y * ck - ax.y * sk, t_hat.z * ck - ax.z * sk };
+            sim_craft_add_obox(m, gc, g_ax, r_hat, g_tn, w_width * 0.98f, g_h, g_t, SIM_TILE_STEEL);
+        } else {
+            sim_craft_add_obox(m, gc, ax, r_hat, t_hat, w_width * 1.03f, g_h, g_t,
+                               (var == 2U) ? SIM_TILE_HULL_WHITE : SIM_TILE_STEEL);
+        }
+    }
+
+    /* 4. Interior Structural Spokes (Lunokhod 8 wire spokes / Perseverance 6 curved flexures / Europa 6 Y-spokes) */
+    int n_spokes = (var == 0U) ? 8 : 6;
+    float r_mid_sp = 0.5f * (r_hub + r_in);
+    for (int s = 0; s < n_spokes; ++s) {
+        float th = spin + ((float)s / (float)n_spokes) * (float)(2.0 * SIM_PI);
+        float ct = cosf(th), st = sinf(th);
+        Vec3f r_hat = { u_dir.x * ct + v_dir.x * st, u_dir.y * ct + v_dir.y * st, u_dir.z * ct + v_dir.z * st };
+        Vec3f t_hat = { -u_dir.x * st + v_dir.x * ct, -u_dir.y * st + v_dir.y * ct, -u_dir.z * st + v_dir.z * ct };
+
+        if (var == 1U) {
+            /* Perseverance iconic S-curved titanium flexure spokes (2 bent segments per spoke!) */
+            float th_m = th + 0.28f;
+            float cm = cosf(th_m), sm = sinf(th_m);
+            Vec3f r_mid = { u_dir.x * cm + v_dir.x * sm, u_dir.y * cm + v_dir.y * sm, u_dir.z * cm + v_dir.z * sm };
+            Vec3f p0 = { wc.x + r_hat.x * (r_hub * 0.90f), wc.y + r_hat.y * (r_hub * 0.90f), wc.z + r_hat.z * (r_hub * 0.90f) };
+            Vec3f pm = { wc.x + r_mid.x * r_mid_sp,        wc.y + r_mid.y * r_mid_sp,        wc.z + r_mid.z * r_mid_sp };
+            Vec3f p1 = { wc.x + r_hat.x * (r_in * 1.01f),  wc.y + r_hat.y * (r_in * 1.01f),  wc.z + r_hat.z * (r_in * 1.01f) };
+            sim_craft_add_strut(m, p0, pm, 0.024f, 6, spoke_tile);
+            sim_craft_add_strut(m, pm, p1, 0.024f, 6, spoke_tile);
+        } else if (var == 0U) {
+            /* Lunokhod classic crossed bicycle-style double-flange titanium spokes */
+            float ax_off = ((s & 1) ? 1.0f : -1.0f) * (w_width * 0.28f);
+            Vec3f p0 = { wc.x + ax.x * ax_off + r_hat.x * (r_hub * 0.88f),
+                         wc.y + ax.y * ax_off + r_hat.y * (r_hub * 0.88f),
+                         wc.z + ax.z * ax_off + r_hat.z * (r_hub * 0.88f) };
+            Vec3f p1 = { wc.x - ax.x * (ax_off * 0.65f) + r_hat.x * (r_in * 1.01f),
+                         wc.y - ax.y * (ax_off * 0.65f) + r_hat.y * (r_in * 1.01f),
+                         wc.z - ax.z * (ax_off * 0.65f) + r_hat.z * (r_in * 1.01f) };
+            sim_craft_add_strut(m, p0, p1, 0.018f, 6, spoke_tile);
+        } else {
+            /* Europa Cryo-Rover sturdy machined spokes */
+            Vec3f sc = { wc.x + r_hat.x * r_mid_sp, wc.y + r_hat.y * r_mid_sp, wc.z + r_hat.z * r_mid_sp };
+            sim_craft_add_obox(m, sc, ax, r_hat, t_hat, w_width * 0.42f, (r_in - r_hub) * 1.05f, 0.048f, spoke_tile);
+        }
+    }
+}
+
+/* Detailed 6-Wheel Planetary Rover (0=Lunokhod-X1 Moon, 1=Perseverance-X Mars, 2=Europa Cryo)
+ * with True Round 3D Wheels & Independent Articulated Rocker-Bogie Suspension! */
 static inline void sim_craft_add_rover_mesh(SimCraftMesh *m, const SimVessel *v) {
     float steer = (float)v->rover_steer_rad;
-    float spin  = (float)v->rover_wheel_phase;
+    float spin_l = (float)((fabs(v->rover_wheel_spin_l) > 1e-6 || fabs(v->rover_wheel_spin_r) > 1e-6)
+                               ? v->rover_wheel_spin_l : v->rover_wheel_phase);
+    float spin_r = (float)((fabs(v->rover_wheel_spin_l) > 1e-6 || fabs(v->rover_wheel_spin_r) > 1e-6)
+                               ? v->rover_wheel_spin_r : v->rover_wheel_phase);
     float sol_f = sim_clampf((float)v->solar_deploy, 0.0f, 1.0f);
     uint8_t var = v->rover_variant;
 
     SimCraftTileId body_tile = (var == 1U) ? SIM_TILE_HULL_WHITE
                              : ((var == 2U) ? SIM_TILE_STEEL : SIM_TILE_ORANGE);
     SimCraftTileId deck_tile = (var == 1U) ? SIM_TILE_STEEL : SIM_TILE_HULL_WHITE;
-    SimCraftTileId spoke_tile = (var == 1U) ? SIM_TILE_STEEL : SIM_TILE_ORANGE;
 
-    sim_craft_add_box(m, 0.0f, 0.96f, -0.05f, 1.40f, 0.46f, 2.34f, body_tile);
-    sim_craft_add_box(m, 0.0f, 1.24f, -0.05f, 1.48f, 0.09f, 2.44f, deck_tile);
-    sim_craft_add_box(m, 0.0f, 0.71f, -0.05f, 1.24f, 0.08f, 2.16f, SIM_TILE_INTERSTAGE);
-    sim_craft_add_box(m, 0.0f, 0.88f,  1.20f, 1.36f, 0.10f, 0.12f, SIM_TILE_STEEL);
-    sim_craft_add_box(m,  0.48f, 1.04f, 1.16f, 0.22f, 0.14f, 0.08f, SIM_TILE_TOWER_WHT);
-    sim_craft_add_box(m, -0.48f, 1.04f, 1.16f, 0.22f, 0.14f, 0.08f, SIM_TILE_TOWER_WHT);
-    sim_craft_add_box(m, 0.0f, 1.10f, -1.36f, 0.56f, 0.44f, 0.52f, SIM_TILE_INTERSTAGE);
+    /* 1. Main Warm-Electronics Chassis, Bumpers, Headlights & Rear MMRTG Nuclear Generator */
+    sim_craft_add_box(m, 0.0f, 0.98f, -0.05f, 1.40f, 0.46f, 2.34f, body_tile);
+    sim_craft_add_box(m, 0.0f, 1.26f, -0.05f, 1.48f, 0.09f, 2.44f, deck_tile);
+    sim_craft_add_box(m, 0.0f, 0.73f, -0.05f, 1.24f, 0.08f, 2.16f, SIM_TILE_INTERSTAGE);
+    sim_craft_add_box(m, 0.0f, 0.90f,  1.20f, 1.36f, 0.10f, 0.12f, SIM_TILE_STEEL);
+    sim_craft_add_box(m,  0.48f, 1.06f, 1.16f, 0.22f, 0.14f, 0.08f, SIM_TILE_TOWER_WHT);
+    sim_craft_add_box(m, -0.48f, 1.06f, 1.16f, 0.22f, 0.14f, 0.08f, SIM_TILE_TOWER_WHT);
+    sim_craft_add_box(m, 0.0f, 1.12f, -1.36f, 0.56f, 0.44f, 0.52f, SIM_TILE_INTERSTAGE);
     for (int f = -1; f <= 1; f += 2) {
-        sim_craft_add_box(m, (float)f * 0.38f, 1.12f, -1.42f, 0.22f, 0.40f, 0.05f, SIM_TILE_STEEL);
-        sim_craft_add_box(m, (float)f * 0.56f, 1.04f, -1.24f, 0.14f, 0.10f, 0.06f, SIM_TILE_TOWER_RED);
+        sim_craft_add_box(m, (float)f * 0.38f, 1.14f, -1.42f, 0.22f, 0.40f, 0.05f, SIM_TILE_STEEL);
+        sim_craft_add_box(m, (float)f * 0.56f, 1.06f, -1.24f, 0.14f, 0.10f, 0.06f, SIM_TILE_TOWER_RED);
     }
 
     if (var == 1U) {
-        Vec3f sh = { -0.42f, 0.96f, 1.18f };
-        Vec3f el = { -0.68f, 1.28f, 1.64f };
-        Vec3f wr = { -0.18f, 1.10f, 1.98f };
+        /* Perseverance-X: Front Robotic Sample Arm + Tall MastCam-Z Laser Head */
+        Vec3f sh = { -0.42f, 0.98f, 1.18f };
+        Vec3f el = { -0.68f, 1.30f, 1.64f };
+        Vec3f wr = { -0.18f, 1.12f, 1.98f };
         sim_craft_add_strut(m, sh, el, 0.055f, 8, SIM_TILE_STEEL);
         sim_craft_add_strut(m, el, wr, 0.050f, 8, SIM_TILE_HULL_WHITE);
         sim_craft_add_box(m, wr.x, wr.y, wr.z, 0.30f, 0.26f, 0.26f, SIM_TILE_ORANGE);
-        sim_craft_add_frustum(m, 0.42f, 1.28f, 0.72f, 0.075f, 0.060f, 1.12f, 10, SIM_TILE_HULL_WHITE, true, true);
-        sim_craft_add_box(m, 0.42f, 2.48f, 0.78f, 0.48f, 0.26f, 0.28f, SIM_TILE_HULL_WHITE);
-        sim_craft_add_box(m, 0.42f, 2.50f, 0.94f, 0.16f, 0.16f, 0.06f, SIM_TILE_CAPSULE);
+        sim_craft_add_frustum(m, 0.42f, 1.30f, 0.72f, 0.075f, 0.060f, 1.12f, 10, SIM_TILE_HULL_WHITE, true, true);
+        sim_craft_add_box(m, 0.42f, 2.50f, 0.78f, 0.48f, 0.26f, 0.28f, SIM_TILE_HULL_WHITE);
+        sim_craft_add_box(m, 0.42f, 2.52f, 0.94f, 0.16f, 0.16f, 0.06f, SIM_TILE_CAPSULE);
         if (sol_f > 0.05f) {
             float ww = 0.68f * sol_f;
             for (int sg = -1; sg <= 1; sg += 2) {
-                sim_craft_add_box(m, (float)sg * (0.76f + ww * 0.5f), 1.24f, -0.22f, ww, 0.04f, 1.24f, SIM_TILE_SOLAR_CELL);
+                sim_craft_add_box(m, (float)sg * (0.76f + ww * 0.5f), 1.26f, -0.22f, ww, 0.04f, 1.24f, SIM_TILE_SOLAR_CELL);
             }
         }
     } else {
+        /* Lunokhod-X1 & Europa Cryo-Rover: Hinged Solar Deck Lid + Twin Stereo Camera Mast */
         float open_ang = 0.08f + sol_f * 0.44f;
         float co = cosf(open_ang), so = sinf(open_ang);
         Vec3f ax = { 1.0f, 0.0f, 0.0f };
         Vec3f ay = { 0.0f,  co, -so };
         Vec3f az = { 0.0f,  so,  co };
-        Vec3f hinge = { 0.0f, 1.30f, -1.08f };
+        Vec3f hinge = { 0.0f, 1.32f, -1.08f };
         Vec3f c_pan = { hinge.x, hinge.y + az.y * 0.84f + ay.y * 0.03f, hinge.z + az.z * 0.84f + ay.z * 0.03f };
         sim_craft_add_obox(m, c_pan, ax, ay, az, 1.40f, 0.05f, 1.70f, SIM_TILE_SOLAR_CELL);
         if (sol_f > 0.05f) {
@@ -1390,61 +1700,85 @@ static inline void sim_craft_add_rover_mesh(SimCraftMesh *m, const SimVessel *v)
                 sim_craft_add_obox(m, wc, ax, ay, az, wing_w, 0.04f, 1.48f, SIM_TILE_SOLAR_CELL);
             }
         }
-        sim_craft_add_frustum(m, 0.44f, 1.28f, 0.76f, 0.065f, 0.055f, 0.96f, 10, SIM_TILE_STEEL, true, true);
-        sim_craft_add_box(m, 0.44f, 2.30f, 0.82f, 0.44f, 0.22f, 0.24f, SIM_TILE_HULL_WHITE);
-        sim_craft_add_box(m, 0.56f, 2.30f, 0.95f, 0.10f, 0.10f, 0.05f, SIM_TILE_CAPSULE);
-        sim_craft_add_box(m, 0.32f, 2.30f, 0.95f, 0.10f, 0.10f, 0.05f, SIM_TILE_CAPSULE);
+        sim_craft_add_frustum(m, 0.44f, 1.30f, 0.76f, 0.065f, 0.055f, 0.96f, 10, SIM_TILE_STEEL, true, true);
+        sim_craft_add_box(m, 0.44f, 2.32f, 0.82f, 0.44f, 0.22f, 0.24f, SIM_TILE_HULL_WHITE);
+        sim_craft_add_box(m, 0.56f, 2.32f, 0.95f, 0.10f, 0.10f, 0.05f, SIM_TILE_CAPSULE);
+        sim_craft_add_box(m, 0.32f, 2.32f, 0.95f, 0.10f, 0.10f, 0.05f, SIM_TILE_CAPSULE);
     }
 
-    sim_craft_add_frustum(m, -0.46f, 1.28f, -0.78f, 0.05f, 0.04f, 0.64f, 8, SIM_TILE_STEEL, true, true);
-    sim_craft_add_frustum(m, -0.46f, 1.92f, -0.78f, 0.08f, 0.46f, 0.18f, 16, SIM_TILE_HULL_WHITE, true, true);
-    sim_craft_add_frustum(m, -0.46f, 2.02f, -0.78f, 0.04f, 0.02f, 0.24f, 8, SIM_TILE_ORANGE, true, true);
+    /* Parabolic High-Gain Earth Comms Dish */
+    sim_craft_add_frustum(m, -0.46f, 1.30f, -0.78f, 0.05f, 0.04f, 0.64f, 8, SIM_TILE_STEEL, true, true);
+    sim_craft_add_frustum(m, -0.46f, 1.94f, -0.78f, 0.08f, 0.46f, 0.18f, 16, SIM_TILE_HULL_WHITE, true, true);
+    sim_craft_add_frustum(m, -0.46f, 2.04f, -0.78f, 0.04f, 0.02f, 0.24f, 8, SIM_TILE_ORANGE, true, true);
 
+    /* 2. Articulated 6-Wheel Rocker-Bogie Suspension + Differential Bar + Real Round 3D Wheels */
     const float wz[3]     = {  1.15f,  0.00f, -1.15f };
-    const float w_rad     = 0.43f;
-    const float w_width   = 0.29f;
+    const float w_rad     = (var == 1U) ? 0.46f : ((var == 2U) ? 0.45f : 0.44f);
+    const float w_width   = (var == 1U) ? 0.36f : ((var == 2U) ? 0.34f : 0.30f);
     const float w_track_x = 1.08f;
 
-    for (int side = -1; side <= 1; side += 2) {
-        float sx = (float)side;
+    /* Top chassis differential equalizer bar tilts smoothly with left vs right rocker suspension! */
+    {
+        float diff_l = (v->rover_wheel_susp[0] - 0.5f * (v->rover_wheel_susp[1] + v->rover_wheel_susp[2])) * 0.45f;
+        float diff_r = (v->rover_wheel_susp[3] - 0.5f * (v->rover_wheel_susp[4] + v->rover_wheel_susp[5])) * 0.45f;
+        Vec3f d_piv  = {  0.00f, 1.33f,  0.22f };
+        Vec3f d_l    = {  0.66f, 1.33f,  0.22f + diff_l };
+        Vec3f d_r    = { -0.66f, 1.33f,  0.22f + diff_r };
+        sim_craft_add_strut(m, d_l, d_r, 0.036f, 6, SIM_TILE_STEEL);
+        sim_craft_add_sphere(m, d_piv.x, d_piv.y, d_piv.z, 0.075f, 6, 8, SIM_TILE_INTERSTAGE);
+    }
+
+    for (int si = 0; si < 2; ++si) {
+        float sx = (si == 0) ? 1.0f : -1.0f; /* 0 = Left (+X), 1 = Right (-X) */
         float xw = sx * w_track_x;
         float xh = sx * 0.72f;
+        float side_spin = (si == 0) ? spin_l : spin_r;
 
-        Vec3f pivot  = { xh, 0.94f,  0.20f };
-        Vec3f bogie  = { sx * 0.88f, 0.78f, -0.58f };
-        Vec3f wf_hub = { xw, w_rad, wz[0] };
-        Vec3f wm_hub = { xw, w_rad, wz[1] };
-        Vec3f wr_hub = { xw, w_rad, wz[2] };
-        sim_craft_add_strut(m, pivot, wf_hub, 0.054f, 8, SIM_TILE_STEEL);
-        sim_craft_add_strut(m, pivot, bogie,  0.054f, 8, SIM_TILE_STEEL);
-        sim_craft_add_strut(m, bogie, wm_hub, 0.050f, 8, SIM_TILE_STEEL);
-        sim_craft_add_strut(m, bogie, wr_hub, 0.050f, 8, SIM_TILE_STEEL);
-        for (int a = 0; a < 3; ++a) {
-            Vec3f top_k = { xw, w_rad + 0.34f, wz[a] };
-            Vec3f bot_k = { xw, w_rad,         wz[a] };
-            sim_craft_add_strut(m, top_k, bot_k, 0.046f, 8, SIM_TILE_INTERSTAGE);
-        }
+        float sf = sim_clampf(v->rover_wheel_susp[si * 3 + 0], -0.24f, 0.26f);
+        float sm = sim_clampf(v->rover_wheel_susp[si * 3 + 1], -0.24f, 0.26f);
+        float sr = sim_clampf(v->rover_wheel_susp[si * 3 + 2], -0.24f, 0.26f);
 
+        float yf = w_rad + sf;
+        float ym = w_rad + sm;
+        float yr = w_rad + sr;
+
+        /* Articulated titanium rocker-bogie joints follow real wheel travel! */
+        Vec3f pivot   = { xh, 0.96f, 0.22f };
+        Vec3f f_knuck = { xw, yf + 0.34f, wz[0] };
+        Vec3f m_knuck = { xw, ym + 0.34f, wz[1] };
+        Vec3f r_knuck = { xw, yr + 0.34f, wz[2] };
+        Vec3f bogie   = { sx * 0.92f, 0.44f + 0.5f * (ym + yr), -0.56f };
+        Vec3f f_elbow = { sx * 0.92f, 0.5f * (pivot.y + f_knuck.y) + 0.12f, 0.74f };
+
+        /* Rocker main beam (chassis differential pivot -> front elbow -> front steering motor & bogie pivot) */
+        sim_craft_add_strut(m, pivot,   f_elbow, 0.052f, 8, SIM_TILE_STEEL);
+        sim_craft_add_strut(m, f_elbow, f_knuck, 0.048f, 8, SIM_TILE_STEEL);
+        sim_craft_add_strut(m, pivot,   bogie,   0.052f, 8, SIM_TILE_STEEL);
+        sim_craft_add_strut(m, bogie,   m_knuck, 0.046f, 8, SIM_TILE_STEEL);
+        sim_craft_add_strut(m, bogie,   r_knuck, 0.046f, 8, SIM_TILE_STEEL);
+        sim_craft_add_sphere(m, pivot.x, pivot.y, pivot.z, 0.085f, 6, 8, SIM_TILE_INTERSTAGE);
+        sim_craft_add_sphere(m, bogie.x, bogie.y, bogie.z, 0.075f, 6, 8, SIM_TILE_INTERSTAGE);
+
+        float wy_arr[3] = { yf, ym, yr };
         for (int a = 0; a < 3; ++a) {
+            float wy = wy_arr[a];
             float st_ang = (a == 0) ? steer : ((a == 2) ? (-steer * 0.45f) : 0.0f);
             float cs = cosf(st_ang), ss = sinf(st_ang);
             Vec3f ax = {  cs, 0.0f, -ss };
             Vec3f uy = { 0.0f, 1.0f, 0.0f };
             Vec3f fz = {  ss, 0.0f,  cs };
-            Vec3f wc = { xw, w_rad, wz[a] };
+            Vec3f wc = { xw, wy, wz[a] };
 
-            for (int sp = 0; sp < 4; ++sp) {
-                float th = spin + (float)sp * (float)(SIM_PI * 0.25);
-                float ct = cosf(th), st = sinf(th);
-                Vec3f r_y = { fz.x * st + uy.x * ct, fz.y * st + uy.y * ct, fz.z * st + uy.z * ct };
-                Vec3f r_z = { fz.x * ct - uy.x * st, fz.y * ct - uy.y * st, fz.z * ct - uy.z * st };
-                sim_craft_add_obox(m, wc, ax, r_y, r_z, w_width, w_rad * 1.96f, w_rad * 0.44f, SIM_TILE_NOZZLE);
-            }
-            float ct0 = cosf(spin), st0 = sinf(spin);
-            Vec3f sy_a = { fz.x * st0 + uy.x * ct0, fz.y * st0 + uy.y * ct0, fz.z * st0 + uy.z * ct0 };
-            Vec3f sz_a = { fz.x * ct0 - uy.x * st0, fz.y * ct0 - uy.y * st0, fz.z * ct0 - uy.z * st0 };
-            sim_craft_add_obox(m, wc, ax, sy_a, sz_a, w_width + 0.04f, w_rad * 1.15f, 0.09f, SIM_TILE_STEEL);
-            sim_craft_add_obox(m, wc, ax, sz_a, sy_a, w_width + 0.04f, w_rad * 1.15f, 0.09f, spoke_tile);
+            /* Steering actuator motor cylinder + offset fork bracket connecting knuckle to wheel hub */
+            Vec3f top_k = { xw, wy + 0.36f, wz[a] };
+            Vec3f fork_i = { xw - sx * (w_width * 0.56f), wy + 0.24f, wz[a] };
+            Vec3f hub_i  = { xw - sx * (w_width * 0.52f), wy,         wz[a] };
+            sim_craft_add_frustum(m, top_k.x, top_k.y - 0.14f, top_k.z, 0.072f, 0.068f, 0.20f, 10, SIM_TILE_INTERSTAGE, true, true);
+            sim_craft_add_strut(m, top_k,  fork_i, 0.042f, 8, SIM_TILE_STEEL);
+            sim_craft_add_strut(m, fork_i, hub_i,  0.042f, 8, SIM_TILE_STEEL);
+
+            /* True Round 3D Planetary Rover Wheel! */
+            sim_craft_add_rover_wheel(m, wc, ax, uy, fz, w_rad, w_width, side_spin, sx, var);
         }
     }
 }
@@ -1525,7 +1859,7 @@ static inline bool sim_craft_build_vessel_mesh_tvc(const SimVessel *v, const Sim
     float gr_base = tvc ? sim_clampf(tvc->roll_rad,  -max_g, max_g) : 0.0f;
 
     if (v->is_rover) {
-        if (!sim_craft_mesh_reserve(out, 2048U, 4096U)) return false;
+        if (!sim_craft_mesh_reserve(out, 6144U, 12288U)) return false;
         sim_craft_add_rover_mesh(out, v);
         return (out->index_count > 0);
     }

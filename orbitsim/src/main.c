@@ -1805,7 +1805,7 @@ static bool vk_app_init(VkApp *app, const SimSolarSystem *sys, SimVessel *vessel
     uint32_t wflags = SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_SHOWN |
                       (init_fs ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0U);
     app->window = SDL_CreateWindow(
-        "OrbitSim [6.9.2-EclipseWarp] | 3D VAB/SPH Hangar, Mods, Texturepacks & Orbital Docking",
+        "OrbitSim [6.9.4-RoverWheels] | 3D VAB/SPH Hangar, Mods, Texturepacks & Orbital Docking",
         SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
         (init_w >= 640) ? init_w : 1280, (init_h >= 400) ? init_h : 720,
         wflags
@@ -3072,9 +3072,10 @@ static bool draw_frame(VkApp *app, const SimCamera *map_cam, SimWorld *world,
      * LAYER 3: OPTICAL BLOOM + TRUE 3D GPU NAVBALL + SINGLE-BATCH SDF HUD
      * ======================================================================== */
     if (vstate->enable_bloom && !in_vab) {
-        sim_hud_vk_draw_scene_bloom(&app->hud, cmd, sys, in_menu ? NULL : vessel, cam_pos_m,
+        sim_hud_vk_draw_scene_bloom(&app->hud, cmd, sys, in_menu ? NULL : world, in_menu ? NULL : vessel, cam_pos_m,
                                     &vp_macro, (in_menu || vstate->map_view_active) ? NULL : &vp_local,
-                                    aspect, (in_menu || vstate->map_view_active), (float)vstate->real_time_s);
+                                    aspect, (in_menu || vstate->map_view_active),
+                                    pad_ground_active, pad_pos_m, pad_q, (float)vstate->real_time_s);
         if (!in_menu && !vstate->map_view_active) {
             Vec3d fl_pos;
             float fl_int = 0.0f, fl_rad = 0.0f;
@@ -4237,7 +4238,7 @@ int main(int argc, char **argv) {
             act = sim_world_active(world);
             char title[256];
             snprintf(title, sizeof(title),
-                     "OrbitSim [6.9.2-EclipseWarp] | %.0f FPS | %s (%u) | %s | %s | Shd:%s | Blm:%s",
+                     "OrbitSim [6.9.4-RoverWheels] | %.0f FPS | %s (%u) | %s | %s | Shd:%s | Blm:%s",
                      vstate.fps, world->name, sim_world_count_active(world),
                      in_menu ? "MENU" : (in_vab ? "VAB/SPH" : (act ? act->name : "CRATER")),
                      sim_cam_mode_name(interact.cam.mode),

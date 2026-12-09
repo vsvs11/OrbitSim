@@ -2041,7 +2041,8 @@ file(WRITE "${SHADER_SRC_DIR}/bloom.vert" [=[
 layout(push_constant) uniform BloomPC {
     vec4 rect;           /* xy = center NDC, zw = half-size NDC */
     vec4 colorIntensity; /* rgb = linear glow color, w = intensity */
-    vec4 params;         /* x = coreSharp, y = streak, z = ring, w = time */
+    vec4 params;         /* x = coreSharp, y = streak, z = ring/hexRing, w = time */
+    vec4 extra;          /* x = mode (0=plume, 1=sunRays, 2=lensGhost), y = atmoHaze, z = edgeDiff, w = rotRad */
 } pc;
 
 layout(location = 0) out vec2 fragLocal;
@@ -2064,22 +2065,88 @@ layout(push_constant) uniform BloomPC {
     vec4 rect;
     vec4 colorIntensity;
     vec4 params;
+    vec4 extra;
 } pc;
 
 layout(location = 0) in vec2 fragLocal;
 layout(location = 0) out vec4 outColor;
 
 void main() {
-    float r = length(fragLocal);
-    if (r >= 1.0) {
-        discard;
+    float mode = pc.extra.x;
+
+    /* MODE 2: Chromatic Hexagonal Optical Camera Lens Flare Ghosts */
+    if (mode > 1.5) {
+        float ca = cos(pc.extra.w), sa = sin(pc.extra.w);
+        vec2 p = vec2(fragLocal.x * ca - fragLocal.y * sa,
+                      fragLocal.x * sa + fragLocal.y * ca);
+        vec2 ap = abs(p);
+        float hexR = max(ap.x * 0.8660254 + ap.y * 0.5, ap.y);
+        if (hexR >= 1.0) discard;
+
+        float ringMix = clamp(pc.params.z, 0.0, 1.0);
+        float fill = smoothstep(0.96, 0.35, hexR) * (1.0 - ringMix * 0.72);
+        float rimR = exp(-pow((hexR - 0.84) * 16.0, 2.0));
+        float rimG = exp(-pow((hexR - 0.80) * 16.0, 2.0));
+        float rimB = exp(-pow((hexR - 0.76) * 16.0, 2.0));
+        vec3 chromaRim = vec3(rimR, rimG, rimB) * (0.35 + 0.95 * ringMix);
+        float edgeFade = smoothstep(1.0, 0.84, hexR);
+        vec3 col = (pc.colorIntensity.rgb * fill + pc.colorIntensity.rgb * chromaRim) * edgeFade * pc.colorIntensity.w;
+        outColor = vec4(col, 1.0);
+        return;
     }
+
+    /* MODE 1: Blinding Solar Corona + 6/12-Point Diffraction Spikes +
+     *         Earth/Mars Atmospheric God-Rays + Anamorphic Cinema Streak */
+    if (mode > 0.5) {
+        vec2 uv = vec2(fragLocal.x * 1.42, fragLocal.y);
+        float r = length(uv);
+        float rBox = max(abs(fragLocal.x), abs(fragLocal.y));
+        if (rBox >= 1.0) discard;
+
+        float atmoHaze = clamp(pc.extra.y, 0.0, 1.0);
+        float edgeDiff = clamp(pc.extra.z, 0.0, 1.0);
+        float t        = pc.params.w;
+
+        float edgeFade = smoothstep(1.0, 0.08, rBox) * smoothstep(1.42, 0.12, r);
+        float core      = exp(-r * r * pc.params.x) * 1.45;
+        float innerGlow = exp(-r * mix(6.5, 3.2, atmoHaze)) * mix(0.55, 0.92, atmoHaze);
+        float outerVeil = exp(-r * mix(3.2, 1.65, atmoHaze)) * mix(0.18, 0.52, atmoHaze);
+
+        float ang = atan(uv.y, uv.x) + pc.extra.w;
+        float s6  = pow(abs(cos(ang * 3.0)), 44.0);
+        float s12 = pow(abs(cos(ang * 6.0 + 0.5236)), 30.0);
+        float spikeReach = exp(-r * mix(3.0, 2.1, edgeDiff));
+        float spikes = (s6 * 0.95 + s12 * 0.42) * spikeReach * (0.55 + 1.05 * edgeDiff + 0.25 * atmoHaze);
+
+        float shafts = pow(0.5 + 0.5 * sin(ang * 9.0 + t * 0.15) * cos(ang * 15.0 - t * 0.10), 3.0);
+        float rayEnv = exp(-r * mix(3.4, 1.8, atmoHaze)) * smoothstep(0.03, 0.22, r);
+        float godRays = shafts * rayEnv * (0.14 + 0.58 * atmoHaze + 0.35 * edgeDiff);
+
+        float streak = exp(-abs(fragLocal.y) * 34.0) * exp(-abs(fragLocal.x) * 1.85) * pc.params.y * (0.85 + 0.65 * edgeDiff);
+        vec3 streakCol = mix(vec3(0.62, 0.84, 1.00), vec3(1.00, 0.86, 0.58), atmoHaze);
+
+        float cR = exp(-pow((r - 0.455) * 18.0, 2.0));
+        float cG = exp(-pow((r - 0.430) * 18.0, 2.0));
+        float cB = exp(-pow((r - 0.405) * 18.0, 2.0));
+        vec3 rainbow = vec3(cR, cG, cB) * pc.params.z * (0.45 + 0.55 * atmoHaze);
+
+        vec3 baseSun = pc.colorIntensity.rgb;
+        vec3 whiteCore = vec3(1.0, 0.99, 0.96) * (core + spikes * 0.65);
+        vec3 col = whiteCore
+                 + baseSun * (innerGlow + outerVeil + spikes * 0.55 + godRays)
+                 + streakCol * streak
+                 + rainbow;
+        outColor = vec4(col * edgeFade * pc.colorIntensity.w, 1.0);
+        return;
+    }
+
+    /* MODE 0: Rocket Engine Plume & Explosion Fireball Optical Bloom */
+    float r = length(fragLocal);
+    if (r >= 1.0) discard;
 
     float edgeFade = smoothstep(1.0, 0.05, r);
     float core = exp(-r * r * pc.params.x);
     float halo = exp(-r * 3.4) * 0.42;
-
-    /* Subtle horizontal anamorphic lens flare streak for Sun & intense rocket plume */
     float streak = exp(-abs(fragLocal.y) * 26.0) * exp(-abs(fragLocal.x) * 2.8) * pc.params.y;
     float ring = exp(-pow((r - 0.56) * 14.0, 2.0)) * pc.params.z;
 

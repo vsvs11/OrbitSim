@@ -17,7 +17,7 @@
 #define SIM_WORLD_MAX_PARTICLES 1024U
 #define SIM_RCS_NOZZLE_COUNT   16U
 #define SIM_WORLD_SAVE_MAGIC   0x444C574FU /* "OWLD" */
-#define SIM_WORLD_SAVE_VERSION 5U
+#define SIM_WORLD_SAVE_VERSION 6U
 
 typedef enum {
     SIM_MISSION_MOON_ROVER = 0,   /* Lunokhod-X1 + parked Selena-2 Lander on Moon */

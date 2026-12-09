@@ -234,7 +234,10 @@ typedef struct {
     bool    rover_turbo;
     double  rover_speed_mps;     /* Signed forward speed along rover +Z (m/s) */
     double  rover_steer_rad;     /* Wheel steering angle (rad, +left / -right) */
-    double  rover_wheel_phase;   /* Cumulative wheel spin phase (rad) */
+    double  rover_wheel_phase;   /* Average cumulative wheel spin phase (rad) */
+    double  rover_wheel_spin_l;  /* Left-side differential wheel spin phase (rad) */
+    double  rover_wheel_spin_r;  /* Right-side differential wheel spin phase (rad) */
+    float   rover_wheel_susp[6]; /* Live 6-wheel independent suspension travel [FL,ML,RL,FR,MR,RR] (m) */
     double  rover_slope_deg;     /* Terrain pitch slope (deg) */
 
     bool    is_station;
@@ -1786,10 +1789,41 @@ static inline void sim_vessel_step(SimVessel *v, SimSolarSystem *sys, double dt_
                     v->att.z + (target_att.z - v->att.z) * a_slew
                 });
 
-                v->rover_speed_mps = v_fwd;
-                v->rover_slope_deg = asin(sim_clampf((float)vec3d_dot(slope_fwd, up_w), -1.0f, 1.0f)) / SIM_DEG2RAD;
-                v->rover_wheel_phase += (v_fwd / 0.42) * h_dt;
-                if (fabs(v_fwd) > 0.02 || fabs(steer_in) > 0.02) v->mesh_dirty = true;
+                double w_rad_eff = (v->rover_variant == 1U) ? 0.46 : ((v->rover_variant == 2U) ? 0.45 : 0.44);
+                double v_left  = v_fwd - yaw_rate * 1.08;
+                double v_right = v_fwd + yaw_rate * 1.08;
+                v->rover_speed_mps     = v_fwd;
+                v->rover_slope_deg     = asin(sim_clampf((float)vec3d_dot(slope_fwd, up_w), -1.0f, 1.0f)) / SIM_DEG2RAD;
+                v->rover_wheel_spin_l += (v_left  / w_rad_eff) * h_dt;
+                v->rover_wheel_spin_r += (v_right / w_rad_eff) * h_dt;
+                v->rover_wheel_phase   = 0.5 * (v->rover_wheel_spin_l + v->rover_wheel_spin_r);
+
+                /* Independent 6-Wheel Rocker-Bogie Terrain Articulation:
+                 * Samples true 3D crater/hill elevation directly beneath all 6 wheel footprints! */
+                static const double wx_tab[2] = {  1.08, -1.08 }; /* 0=Left (+X), 1=Right (-X) */
+                static const double wz_tab[3] = {  1.15,  0.00, -1.15 }; /* Front, Mid, Rear */
+                double susp_slew = fmin(1.0, h_dt * 16.0);
+                double max_ds = 0.0;
+                for (int si = 0; si < 2; ++si) {
+                    for (int ai = 0; ai < 3; ++ai) {
+                        int wi = si * 3 + ai;
+                        Vec3d w_loc = vec3d_make(wx_tab[si], 0.0, wz_tab[ai]);
+                        Vec3d w_rel = vec3d_add(v->rel_pos_m, quatd_rotate_vec3(v->att, w_loc));
+                        double wr = vec3d_len(w_rel);
+                        if (wr > 100.0) {
+                            Vec3d wu_loc = quatd_rotate_vec3(inv_bq, vec3d_scale(w_rel, 1.0 / wr));
+                            double wh = sim_terrain_height_dir_m(v->soi_body, b->surface_type, b->radius_m, wu_loc);
+                            float tgt = sim_clampf((float)((b->radius_m + wh) - wr), -0.22f, 0.24f);
+                            float prev = v->rover_wheel_susp[wi];
+                            v->rover_wheel_susp[wi] = prev + (tgt - prev) * (float)susp_slew;
+                            double ds = fabs((double)(v->rover_wheel_susp[wi] - prev));
+                            if (ds > max_ds) max_ds = ds;
+                        }
+                    }
+                }
+                if (fabs(v_fwd) > 0.02 || fabs(yaw_rate) > 0.01 || fabs(steer_in) > 0.02 || max_ds > 0.002) {
+                    v->mesh_dirty = true;
+                }
                 v->cam_shake *= exp(-8.0 * h_dt);
                 if (fabs(v_fwd) > 4.5) v->cam_shake = fmax(v->cam_shake, fmin(0.08, (fabs(v_fwd) - 4.5) * 0.004));
             } else {
@@ -1812,8 +1846,16 @@ static inline void sim_vessel_step(SimVessel *v, SimSolarSystem *sys, double dt_
                     v->att.y + (lvl_q.y - v->att.y) * air_slew,
                     v->att.z + (lvl_q.z - v->att.z) * air_slew
                 });
-                v->rover_speed_mps = vec3d_dot(v_surf, fwd_h);
-                v->rover_wheel_phase += (v->rover_speed_mps / 0.42) * h_dt * 0.5;
+                double w_rad_eff = (v->rover_variant == 1U) ? 0.46 : ((v->rover_variant == 2U) ? 0.45 : 0.44);
+                v->rover_speed_mps     = vec3d_dot(v_surf, fwd_h);
+                v->rover_wheel_spin_l += (v->rover_speed_mps / w_rad_eff) * h_dt * 0.45;
+                v->rover_wheel_spin_r += (v->rover_speed_mps / w_rad_eff) * h_dt * 0.45;
+                v->rover_wheel_phase   = 0.5 * (v->rover_wheel_spin_l + v->rover_wheel_spin_r);
+                /* Full off-road suspension droop (-0.20 m) while airborne over crater lip! */
+                float droop_slew = (float)fmin(1.0, h_dt * 7.5);
+                for (int wi = 0; wi < 6; ++wi) {
+                    v->rover_wheel_susp[wi] += (-0.20f - v->rover_wheel_susp[wi]) * droop_slew;
+                }
                 v->mesh_dirty = true;
             }
         }

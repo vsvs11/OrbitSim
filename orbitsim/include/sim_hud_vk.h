@@ -2,16 +2,18 @@
 #define SIM_HUD_VK_H
 
 #include "sim_hud_gpu.h"
+#include "sim_world.h"
 #include <string.h>
 #include <vulkan/vulkan.h>
 
 #define SIM_HUD_VK_FRAMES 2
 
-/* 48 bytes: lightweight additive optical Bloom / Sun lens flare push constant */
+/* 64 bytes: multi-mode optical Bloom, Solar God-Rays & Chromatic Lens Flare Ghosts */
 typedef struct {
     float rect[4];            /* xy = center NDC, zw = half-size NDC */
     float color_intensity[4]; /* rgb = linear glow color, w = intensity */
-    float params[4];          /* x = coreSharp, y = streak, z = ring, w = time */
+    float params[4];          /* x = coreSharp, y = streak, z = ring/hexRing, w = time */
+    float extra[4];           /* x = mode (0=plume, 1=sunRays, 2=lensGhost), y = atmoHaze, z = edgeDiff, w = rotRad */
 } SimBloomPush;
 
 typedef struct {
@@ -84,16 +86,34 @@ bool sim_hud_vk_prepare(SimHudVk *h,
                         float win_h,
                         const SimHudUiState *ui);
 
-/* Draws additive optical Bloom/Lens Flare for Sun (with planet occlusion) & active engine plume */
+/* Evaluates exact 3D Sun visibility [0..1] & grazing diamond-ring diffraction [0..1]
+ * against all planets, 3D mountains/craters, launch tower, active vessel/ISS/rover & nearby entities */
+float sim_hud_eval_sun_visibility(const SimSolarSystem *sys,
+                                  const SimWorld *world,
+                                  const SimVessel *vessel,
+                                  Vec3d cam_pos_m,
+                                  Vec3d sun_dir,
+                                  double sun_dist,
+                                  bool pad_active,
+                                  Vec3d pad_pos_m,
+                                  Quatd pad_q,
+                                  float *out_edge_diff);
+
+/* Draws additive Solar Rays, Atmospheric Glare, Chromatic Lens Flares & Engine Plume Bloom
+ * with full 3D occlusion by spacecraft, stations, rovers, mountains & planets */
 void sim_hud_vk_draw_scene_bloom(const SimHudVk *h,
                                  VkCommandBuffer cmd,
                                  const SimSolarSystem *sys,
+                                 const SimWorld *world,
                                  const SimVessel *vessel,
                                  Vec3d cam_pos_m,
                                  const Mat4f *vp_macro,
                                  const Mat4f *vp_local,
                                  float aspect,
                                  bool map_mode,
+                                 bool pad_active,
+                                 Vec3d pad_pos_m,
+                                 Quatd pad_q,
                                  float time_s);
 
 /* Draws blinding orange-white additive optical Bloom flash at an active 3D explosion fireball */
