@@ -1161,67 +1161,102 @@ static inline SimCraftTileId sim_craft_pick_part_tile(const SimPartSpec *p) {
     return SIM_TILE_HULL_WHITE;
 }
 
-/* Evaluates a single deformed cloth point on the animated, wrinkled, billowing, collapsing 3D parachute canopy!
- * Produces 16 deep radial gore seams, puffed fabric lobes, traveling wind ripples & ground deflation drape. */
+/* Evaluates a single cloth point on the animated 3D parachute canopy:
+ * - In flight (collapse == 0): full 27m bell with 16 puffed gores, radial seams & wind ripples
+ * - On landing (collapse 0 -> 1): smoothly loses air, falls straight DOWN under true gravity
+ *   `g_up`, drifts downwind along `g_fwd`, and crumples flat onto the ground plane `ground_d`
+ *   like a real limp silk rag! */
 static inline Vec3f sim_chute_cloth_pt(Vec3f skirt_c, Vec3f ax_u, Vec3f ax_dir, Vec3f ax_v,
-                                       float r_canopy, float h_dome, float vt, float ang,
-                                       float flutter_phase, float stress, float collapse,
-                                       bool reefed, bool torn, float min_ground_y) {
-    /* Hemispherical / annular Apollo-Soyuz recovery bell profile */
+                                       Vec3f rag_c, Vec3f g_fwd, Vec3f g_up, Vec3f g_side,
+                                       float ground_d, float r_canopy, float h_dome,
+                                       float vt, float ang, float flutter_phase,
+                                       float stress, float collapse,
+                                       bool reefed, bool torn) {
+    /* ---- 1. AIRBORNE INFLATED BELL POSITION (p_air) ---- */
     double phi = (double)vt * (0.475 * SIM_PI);
     float cp = (float)cos(phi), sp = (float)sin(phi);
     float ca = cosf(ang), sa = sinf(ang);
 
-    /* 16 deep structural gore seams -> puffed cloth lobes between every radial shroud cord! */
     float gore_wave = fabsf(sinf(ang * 8.0f));
     float seam_tuck = powf(gore_wave, 0.72f);
     float puff = (0.068f + 0.045f * (1.0f - collapse)) * (0.22f + 0.78f * seam_tuck) * (1.0f - vt * 0.62f);
 
-    /* Animated multi-frequency wind-driven cloth ripples & high-tension stress wrinkles traveling skirt -> apex */
     float w1 = sinf(ang * 16.0f + vt * 7.8f  - flutter_phase * 2.3f);
     float w2 = cosf(ang * 5.0f  - vt * 5.4f  + flutter_phase * 1.4f);
     float w3 = sinf(ang * 11.0f + vt * 11.5f - flutter_phase * 3.8f);
-    float wrinkle_amp = (0.026f + 0.048f * sim_clampf(stress, 0.0f, 1.25f) + 0.085f * collapse) * (1.0f - vt * 0.50f);
+    float wrinkle_amp = (0.026f + 0.048f * sim_clampf(stress, 0.0f, 1.25f) + 0.055f * collapse) * (1.0f - vt * 0.50f);
     float ripple = (0.52f * w1 + 0.30f * w2 + 0.18f * w3) * wrinkle_amp;
 
-    /* Reefing band constriction pinches the skirt inward cleanly during drogue/reefed stage */
     float reef_pinch = reefed ? (1.0f - 0.25f * (1.0f - vt) * (1.0f - vt)) : 1.0f;
+    float tear_mod   = torn ? (0.80f + 0.30f * sinf(ang * 3.0f + flutter_phase * 1.8f) * (1.0f - vt * 0.38f)) : 1.0f;
 
-    /* Torn/shredded canopy flutters asymmetrically with jagged bell distortion */
-    float tear_mod = torn ? (0.80f + 0.30f * sinf(ang * 3.0f + flutter_phase * 1.8f) * (1.0f - vt * 0.38f)) : 1.0f;
-
-    /* Ground deflation & collapse: canopy flattens along ax_dir and drapes into deep heavy fabric folds */
     float r_ring = r_canopy * (0.13f + 0.87f * cp) * reef_pinch * tear_mod;
-    float h_eff  = h_dome * sim_lerpf(1.0f, 0.22f, collapse) * (1.0f + 0.16f * w2 * collapse);
-    float r_eff  = r_ring * (1.0f + puff + ripple) * sim_lerpf(1.0f, 0.86f + 0.20f * w2, collapse);
+    float r_eff  = r_ring * (1.0f + puff + ripple);
+    float d_ax   = h_dome * sp + (r_canopy * 0.030f) * (w1 * 0.45f + 0.65f * seam_tuck * (1.0f - vt));
+    float lat_sh = r_canopy * 0.036f * sinf(flutter_phase * 1.15f + vt * 3.2f) * (1.0f - vt);
 
-    /* Axial height along canopy axis + crisp radial crease undulation */
-    float d_ax = h_eff * sp + (r_canopy * 0.032f) * (w1 * (0.45f + 0.95f * collapse) + 0.65f * seam_tuck * (1.0f - vt));
-    float lat_shift = r_canopy * 0.038f * sinf(flutter_phase * 1.15f + vt * 3.2f) * (1.0f - vt);
-
-    Vec3f p = {
-        skirt_c.x + ax_dir.x * d_ax + ax_u.x * (r_eff * ca + lat_shift) + ax_v.x * (r_eff * sa),
-        skirt_c.y + ax_dir.y * d_ax + ax_u.y * (r_eff * ca + lat_shift) + ax_v.y * (r_eff * sa),
-        skirt_c.z + ax_dir.z * d_ax + ax_u.z * (r_eff * ca + lat_shift) + ax_v.z * (r_eff * sa)
+    Vec3f p_air = {
+        skirt_c.x + ax_dir.x * d_ax + ax_u.x * (r_eff * ca + lat_sh) + ax_v.x * (r_eff * sa),
+        skirt_c.y + ax_dir.y * d_ax + ax_u.y * (r_eff * ca + lat_sh) + ax_v.y * (r_eff * sa),
+        skirt_c.z + ax_dir.z * d_ax + ax_u.z * (r_eff * ca + lat_sh) + ax_v.z * (r_eff * sa)
     };
 
-    /* When collapsing on the ground, drape cloth gently onto ground plane with soft billowed folds! */
-    if (collapse > 0.02f && p.y < min_ground_y) {
-        float pen = min_ground_y - p.y;
-        p.y = min_ground_y + 0.04f + 0.18f * fabsf(w1) * (1.0f - 0.45f * vt) + 0.05f * fminf(pen, 1.5f);
+    if (collapse <= 0.005f) return p_air;
+
+    /* ---- 2. FALLEN GROUND RAG HEAP POSITION (p_rag) ---- */
+    /* Organic irregular crumpled fabric silhouette lying flat along ground plane (g_fwd, g_side) */
+    float rag_lobe = 0.76f + 0.20f * sinf(ang * 3.0f + 0.85f) + 0.14f * cosf(ang * 5.0f - 1.15f) + 0.07f * sinf(ang * 8.0f + 0.4f);
+    float r_rag = r_canopy * (0.10f + 0.90f * (1.0f - vt * 0.84f)) * rag_lobe;
+    /* Slightly elongated downwind & bunched crosswind like real deflated silk laid down by wind */
+    float along_w = r_rag * ca * 0.86f + r_canopy * 0.14f * vt; /* Apex drapes slightly further downwind */
+    float cross_w = r_rag * sa * 0.56f;
+    /* Crumpled cloth heap height above dirt: ~0.05..0.52 m with distinct fabric folds & ridges! */
+    float fold_a  = fabsf(sinf(ang * 8.0f + vt * 4.5f));
+    float fold_b  = 0.5f + 0.5f * cosf(ang * 5.0f - vt * 8.5f + 1.1f);
+    float heap_h  = 0.045f + (0.28f * vt + 0.14f * fold_a + 0.12f * fold_b * (0.35f + 0.65f * vt));
+
+    Vec3f p_rag = {
+        rag_c.x + g_fwd.x * along_w + g_side.x * cross_w + g_up.x * heap_h,
+        rag_c.y + g_fwd.y * along_w + g_side.y * cross_w + g_up.y * heap_h,
+        rag_c.z + g_fwd.z * along_w + g_side.z * cross_w + g_up.z * heap_h
+    };
+
+    /* ---- 3. STAGGERED GRAVITY SILK-FALL BLEND (skirt collapses first, crown floats down right behind!) ---- */
+    float c_loc = sim_clampf((collapse * 1.18f - 0.16f * vt), 0.0f, 1.0f);
+    /* Smooth gravity-accelerated ease-in-out curve */
+    float fall_t = c_loc * c_loc * (3.0f - 2.0f * c_loc);
+    /* Mid-fall limp crumple billow as trapped air escapes from under the falling cloth */
+    float mid_air = 4.0f * fall_t * (1.0f - fall_t);
+    float billow_n = r_canopy * 0.075f * mid_air * (0.6f * w2 + 0.4f * w1);
+
+    Vec3f p = {
+        p_air.x + (p_rag.x - p_air.x) * fall_t + g_side.x * billow_n,
+        p_air.y + (p_rag.y - p_air.y) * fall_t + g_side.y * billow_n,
+        p_air.z + (p_rag.z - p_air.z) * fall_t + g_side.z * billow_n
+    };
+
+    /* Hard non-clipping floor clamp along true planetary vertical `g_up` (works at ANY capsule tilt!) */
+    float h_above = p.x * g_up.x + p.y * g_up.y + p.z * g_up.z - ground_d;
+    float min_h = 0.04f + 0.06f * fold_a;
+    if (h_above < min_h) {
+        float push = min_h - h_above;
+        p.x += g_up.x * push;
+        p.y += g_up.y * push;
+        p.z += g_up.z * push;
     }
     return p;
 }
 
 /* Builds Ultra-Detailed, Real-Scale (27 m), Wind-Wrinkled 3D Cloth Parachute Canopy with Exact
- * Finite-Difference Self-Shadowing Normals and Curved 2-Segment Catenary Shroud Lines! */
+ * Finite-Difference Self-Shadowing Normals, Curved Catenary Shroud Lines & True Ground Rag Collapse! */
 static inline void sim_craft_add_parachute_canopy_ex(SimCraftMesh *m,
                                                      float cx, float y_attach, float cz,
                                                      float pack_r, float deploy_frac,
                                                      bool reefed, Vec3f dir_loc,
+                                                     Vec3f up_loc, Vec3f wind_loc,
                                                      float flutter_phase, float stress,
                                                      float collapse, bool torn,
-                                                     bool draw_lines, float min_ground_y) {
+                                                     bool draw_lines, float ground_d) {
     float df = sim_clampf(deploy_frac, 0.02f, 1.0f);
     float d_len = sqrtf(dir_loc.x * dir_loc.x + dir_loc.y * dir_loc.y + dir_loc.z * dir_loc.z);
     Vec3f ax_dir = (d_len > 1e-4f) ? (Vec3f){ dir_loc.x / d_len, dir_loc.y / d_len, dir_loc.z / d_len }
@@ -1236,6 +1271,30 @@ static inline void sim_craft_add_parachute_canopy_ex(SimCraftMesh *m,
                    ax_dir.z * ax_u.x - ax_dir.x * ax_u.z,
                    ax_dir.x * ax_u.y - ax_dir.y * ax_u.x };
 
+    /* Build true local ground plane basis (g_fwd = downwind, g_up = planet vertical, g_side = crosswind) */
+    float ulen = sqrtf(up_loc.x * up_loc.x + up_loc.y * up_loc.y + up_loc.z * up_loc.z);
+    Vec3f g_up = (ulen > 1e-4f) ? (Vec3f){ up_loc.x / ulen, up_loc.y / ulen, up_loc.z / ulen }
+                                : (Vec3f){ 0.0f, 1.0f, 0.0f };
+    float w_dot = wind_loc.x * g_up.x + wind_loc.y * g_up.y + wind_loc.z * g_up.z;
+    Vec3f g_fwd = { wind_loc.x - g_up.x * w_dot, wind_loc.y - g_up.y * w_dot, wind_loc.z - g_up.z * w_dot };
+    float flen = sqrtf(g_fwd.x * g_fwd.x + g_fwd.y * g_fwd.y + g_fwd.z * g_fwd.z);
+    if (flen < 0.05f) {
+        /* Fallback to horizontal projection of canopy direction or +X */
+        float a_dot = ax_dir.x * g_up.x + ax_dir.y * g_up.y + ax_dir.z * g_up.z;
+        g_fwd = (Vec3f){ ax_dir.x - g_up.x * a_dot, ax_dir.y - g_up.y * a_dot, ax_dir.z - g_up.z * a_dot };
+        flen = sqrtf(g_fwd.x * g_fwd.x + g_fwd.y * g_fwd.y + g_fwd.z * g_fwd.z);
+        if (flen < 0.05f) {
+            Vec3f fb = (fabsf(g_up.x) < 0.85f) ? (Vec3f){ 1.0f, 0.0f, 0.0f } : (Vec3f){ 0.0f, 0.0f, 1.0f };
+            float fd = fb.x * g_up.x + fb.y * g_up.y + fb.z * g_up.z;
+            g_fwd = (Vec3f){ fb.x - g_up.x * fd, fb.y - g_up.y * fd, fb.z - g_up.z * fd };
+            flen = sqrtf(g_fwd.x * g_fwd.x + g_fwd.y * g_fwd.y + g_fwd.z * g_fwd.z + 1e-8f);
+        }
+    }
+    g_fwd.x /= flen; g_fwd.y /= flen; g_fwd.z /= flen;
+    Vec3f g_side = { g_up.y * g_fwd.z - g_up.z * g_fwd.y,
+                     g_up.z * g_fwd.x - g_up.x * g_fwd.z,
+                     g_up.x * g_fwd.y - g_up.y * g_fwd.x };
+
     /* REAL-LIFE SCALE: 27.0 m main canopy diameter (13.5 m radius) for Mk16, ~8.4 m for drogue/reefed! */
     bool is_drogue_pack = (pack_r <= 0.38f);
     float scale_base = sim_clampf(pack_r / (is_drogue_pack ? 0.36f : 0.44f), 0.72f, 1.85f);
@@ -1243,22 +1302,39 @@ static inline void sim_craft_add_parachute_canopy_ex(SimCraftMesh *m,
     float r_canopy = sim_lerpf(pack_r * 1.8f, r_full, powf(df, 0.85f));
     float h_dome   = r_canopy * (reefed ? 0.56f : 0.46f);
     float riser_h  = draw_lines
-                         ? (sim_lerpf(3.8f, (reefed || is_drogue_pack) ? 14.5f : 24.5f, sqrtf(df)) *
-                            scale_base * sim_lerpf(1.0f, 0.78f, collapse))
+                         ? (sim_lerpf(3.8f, (reefed || is_drogue_pack) ? 14.5f : 24.5f, sqrtf(df)) * scale_base)
                          : 0.0f;
 
     Vec3f att_p   = { cx, y_attach, cz };
-    Vec3f bridle  = { att_p.x + ax_dir.x * fminf(riser_h * 0.22f, 3.2f),
-                      att_p.y + ax_dir.y * fminf(riser_h * 0.22f, 3.2f),
-                      att_p.z + ax_dir.z * fminf(riser_h * 0.22f, 3.2f) };
     Vec3f skirt_c = { att_p.x + ax_dir.x * riser_h,
                       att_p.y + ax_dir.y * riser_h,
                       att_p.z + ax_dir.z * riser_h };
-    if (collapse > 0.02f && skirt_c.y < min_ground_y + 0.15f) {
-        skirt_c.y = min_ground_y + 0.15f;
-    }
 
-    /* 1. Swivel Bridle Harness + 16 Curved 2-Segment Catenary Suspension Shroud Lines */
+    /* Ground projection of attachment point -> fallen rag center lies downwind on the ground! */
+    float att_h_g = att_p.x * g_up.x + att_p.y * g_up.y + att_p.z * g_up.z - ground_d;
+    Vec3f att_g   = { att_p.x - g_up.x * att_h_g,
+                      att_p.y - g_up.y * att_h_g,
+                      att_p.z - g_up.z * att_h_g };
+    float rag_dist = fmaxf(riser_h * 0.66f, r_canopy * 0.72f);
+    Vec3f rag_c   = { att_g.x + g_fwd.x * rag_dist,
+                      att_g.y + g_fwd.y * rag_dist,
+                      att_g.z + g_fwd.z * rag_dist };
+
+    /* Bridle swivel smoothly drops onto the ground downwind as lines go slack! */
+    float c_sm = collapse * collapse * (3.0f - 2.0f * collapse);
+    Vec3f bridle_air = { att_p.x + ax_dir.x * fminf(riser_h * 0.22f, 3.2f),
+                         att_p.y + ax_dir.y * fminf(riser_h * 0.22f, 3.2f),
+                         att_p.z + ax_dir.z * fminf(riser_h * 0.22f, 3.2f) };
+    Vec3f bridle_gnd = { att_g.x + g_fwd.x * fminf(riser_h * 0.18f, 3.2f) + g_up.x * 0.08f,
+                         att_g.y + g_fwd.y * fminf(riser_h * 0.18f, 3.2f) + g_up.y * 0.08f,
+                         att_g.z + g_fwd.z * fminf(riser_h * 0.18f, 3.2f) + g_up.z * 0.08f };
+    Vec3f bridle = {
+        bridle_air.x + (bridle_gnd.x - bridle_air.x) * c_sm,
+        bridle_air.y + (bridle_gnd.y - bridle_air.y) * c_sm,
+        bridle_air.z + (bridle_gnd.z - bridle_air.z) * c_sm
+    };
+
+    /* 1. Swivel Bridle Harness + 16 Curved Catenary Shroud Lines (go completely slack on ground!) */
     if (draw_lines) {
         sim_craft_add_strut(m, att_p, bridle, 0.068f, 6, SIM_TILE_ORANGE);
         sim_craft_add_sphere(m, bridle.x, bridle.y, bridle.z, 0.13f, 4, 6, SIM_TILE_STEEL);
@@ -1266,17 +1342,24 @@ static inline void sim_craft_add_parachute_canopy_ex(SimCraftMesh *m,
         const uint32_t lines = 16U;
         for (uint32_t i = 0; i < lines; ++i) {
             float ang = (float)(2.0 * SIM_PI * (double)i / (double)lines);
-            Vec3f p_rim = sim_chute_cloth_pt(skirt_c, ax_u, ax_dir, ax_v, r_canopy, h_dome,
-                                             0.0f, ang, flutter_phase, stress, collapse, reefed, torn, min_ground_y);
-            /* Natural catenary bow: puffs slightly outward in flight, sags lazily onto ground on collapse! */
-            float bow_r = r_canopy * (reefed ? 0.045f : 0.065f) * (1.0f - collapse);
+            Vec3f p_rim = sim_chute_cloth_pt(skirt_c, ax_u, ax_dir, ax_v,
+                                             rag_c, g_fwd, g_up, g_side, ground_d,
+                                             r_canopy, h_dome, 0.0f, ang,
+                                             flutter_phase, stress, collapse, reefed, torn);
+            float bow_r = r_canopy * (reefed ? 0.045f : 0.065f) * (1.0f - c_sm);
             float ca = cosf(ang), sa = sinf(ang);
             Vec3f p_mid = {
-                0.48f * bridle.x + 0.52f * p_rim.x + (ax_u.x * ca + ax_v.x * sa) * bow_r,
-                0.48f * bridle.y + 0.52f * p_rim.y + (ax_u.y * ca + ax_v.y * sa) * bow_r - collapse * 1.45f,
-                0.48f * bridle.z + 0.52f * p_rim.z + (ax_u.z * ca + ax_v.z * sa) * bow_r
+                0.48f * bridle.x + 0.52f * p_rim.x + (ax_u.x * ca + ax_v.x * sa) * bow_r - g_up.x * (c_sm * 2.4f),
+                0.48f * bridle.y + 0.52f * p_rim.y + (ax_u.y * ca + ax_v.y * sa) * bow_r - g_up.y * (c_sm * 2.4f),
+                0.48f * bridle.z + 0.52f * p_rim.z + (ax_u.z * ca + ax_v.z * sa) * bow_r - g_up.z * (c_sm * 2.4f)
             };
-            if (collapse > 0.02f && p_mid.y < min_ground_y + 0.04f) p_mid.y = min_ground_y + 0.04f;
+            if (collapse > 0.02f) {
+                float mh = p_mid.x * g_up.x + p_mid.y * g_up.y + p_mid.z * g_up.z - ground_d;
+                if (mh < 0.04f) {
+                    float push = 0.04f - mh;
+                    p_mid.x += g_up.x * push; p_mid.y += g_up.y * push; p_mid.z += g_up.z * push;
+                }
+            }
             sim_craft_add_strut(m, bridle, p_mid, 0.026f, 4, SIM_TILE_TOWER_WHT);
             sim_craft_add_strut(m, p_mid,  p_rim, 0.024f, 4, SIM_TILE_TOWER_WHT);
         }
@@ -1286,8 +1369,10 @@ static inline void sim_craft_add_parachute_canopy_ex(SimCraftMesh *m,
         for (uint32_t i = 0; i < lines; ++i) {
             if (torn && (i == 2U || i == 3U || i == 9U)) continue;
             float ang = (float)(2.0 * SIM_PI * (double)i / (double)lines);
-            Vec3f p_rim = sim_chute_cloth_pt(skirt_c, ax_u, ax_dir, ax_v, r_canopy, h_dome,
-                                             0.0f, ang, flutter_phase, stress, collapse, reefed, torn, -9999.0f);
+            Vec3f p_rim = sim_chute_cloth_pt(skirt_c, ax_u, ax_dir, ax_v,
+                                             rag_c, g_fwd, g_up, g_side, -9999.0f,
+                                             r_canopy, h_dome, 0.0f, ang,
+                                             flutter_phase, stress, 0.0f, reefed, torn);
             float trail_l = r_canopy * (0.72f + 0.34f * sinf((float)i * 2.1f));
             float whip_x  = sinf(flutter_phase * 2.2f + (float)i * 1.3f) * r_canopy * 0.24f;
             float whip_z  = cosf(flutter_phase * 1.8f - (float)i * 0.9f) * r_canopy * 0.24f;
@@ -1300,8 +1385,7 @@ static inline void sim_craft_add_parachute_canopy_ex(SimCraftMesh *m,
         }
     }
 
-    /* 2. High-Resolution Double-Sided Cloth Grid (10 rings x 32 segs) with Exact Finite-Difference Normals!
-     *    Every puffed gore, radial seam crease & wind ripple catches real directional sunlight & fold shadows! */
+    /* 2. High-Resolution Double-Sided Cloth Grid (10 rings x 32 segs) with Exact Finite-Difference Normals! */
     const uint32_t rings = 10U;
     const uint32_t segs  = 32U;
     if (!sim_craft_mesh_reserve(m, 2U * (rings + 1U) * (segs + 1U) + 64U, 2U * rings * segs * 6U + 192U)) return;
@@ -1312,8 +1396,11 @@ static inline void sim_craft_add_parachute_canopy_ex(SimCraftMesh *m,
         for (uint32_t ix = 0; ix <= segs; ++ix) {
             uint32_t ix_w = (ix == segs) ? 0U : ix;
             float ang = (float)(2.0 * SIM_PI * (double)ix_w / (double)segs);
-            grid[ry][ix] = sim_chute_cloth_pt(skirt_c, ax_u, ax_dir, ax_v, r_canopy, h_dome,
-                                              vt, ang, flutter_phase, stress, collapse, reefed, torn, min_ground_y);
+            grid[ry][ix] = sim_chute_cloth_pt(skirt_c, ax_u, ax_dir, ax_v,
+                                              rag_c, g_fwd, g_up, g_side, ground_d,
+                                              r_canopy, h_dome, vt, ang,
+                                              flutter_phase, stress,
+                                              draw_lines ? collapse : 0.0f, reefed, torn);
         }
     }
 
@@ -1339,7 +1426,6 @@ static inline void sim_craft_add_parachute_canopy_ex(SimCraftMesh *m,
                              grid[r1][ix].y - grid[r0][ix].y,
                              grid[r1][ix].z - grid[r0][ix].z };
 
-                /* True geometric fold normal: cross(pv, pu) points outward on outer bell! */
                 float nx = (pv.y * pu.z - pv.z * pu.y) * n_sign;
                 float ny = (pv.z * pu.x - pv.x * pu.z) * n_sign;
                 float nz = (pv.x * pu.y - pv.y * pu.x) * n_sign;
@@ -1349,7 +1435,6 @@ static inline void sim_craft_add_parachute_canopy_ex(SimCraftMesh *m,
                 float t_inv = 1.0f / sqrtf(pu.x * pu.x + pu.y * pu.y + pu.z * pu.z + 1e-10f);
                 float tx = pu.x * t_inv, ty = pu.y * t_inv, tz = pu.z * t_inv;
 
-                /* Alternating international-orange & white gores + dark reefing skirt & steel apex vent ring */
                 SimCraftTileId gore_tile;
                 if (ry == 0U && reefed) {
                     gore_tile = SIM_TILE_INTERSTAGE;
@@ -1361,7 +1446,7 @@ static inline void sim_craft_add_parachute_canopy_ex(SimCraftMesh *m,
                 float tu, tv;
                 sim_craft_tile_uv(gore_tile, 0.14f + 0.72f * fmodf(ul * 16.0f, 1.0f), 0.12f + 0.76f * vt, &tu, &tv);
 
-                float off = inner ? -0.028f : 0.0f;
+                float off = inner ? -0.025f : 0.0f;
                 SimCraftVertex *v = &m->vertices[m->vertex_count++];
                 v->pos[0] = p.x + nx * off;
                 v->pos[1] = p.y + ny * off;
@@ -1374,7 +1459,6 @@ static inline void sim_craft_add_parachute_canopy_ex(SimCraftMesh *m,
 
         for (uint32_t ry = 0; ry < rings; ++ry) {
             for (uint32_t ix = 0; ix < segs; ++ix) {
-                /* Jagged ripped-out fabric gores when canopy is shredded by overspeed/overload! */
                 if (torn && ((ix >= 4U && ix <= 7U && ry <= 6U) || (ix >= 20U && ix <= 22U && ry <= 4U))) {
                     continue;
                 }
@@ -1397,8 +1481,9 @@ static inline void sim_craft_add_parachute_canopy_ex(SimCraftMesh *m,
 static inline void sim_craft_add_parachute_canopy(SimCraftMesh *m, float cx, float y_attach, float cz,
                                                   float pack_r, float deploy_frac, bool reefed) {
     Vec3f up = { 0.0f, 1.0f, 0.0f };
+    Vec3f wd = { 1.0f, 0.0f, 0.0f };
     sim_craft_add_parachute_canopy_ex(m, cx, y_attach, cz, pack_r, deploy_frac, reefed,
-                                      up, 0.0f, 0.15f, 0.0f, false, true, -9999.0f);
+                                      up, up, wd, 0.0f, 0.15f, 0.0f, false, true, -9999.0f);
 }
 
 /* Oriented 3D box along arbitrary local orthonormal basis (ax, ay, az) for animated legs & solar wings */
@@ -2742,9 +2827,10 @@ static inline bool sim_craft_build_vessel_mesh_tvc(const SimVessel *v, const Sim
                 Vec3f up_d = { 0.0f, 1.0f, 0.0f };
                 bool is_torn = (p->top_radius_m > 0.5f);
                 float eq_pack = sim_clampf((p->radius_m / 13.5f) * 0.44f, 0.25f, 1.2f);
+                Vec3f wd_d = { 1.0f, 0.0f, 0.0f };
                 sim_craft_add_parachute_canopy_ex(out, 0.0f, 0.0f, 0.0f, eq_pack, 1.0f, false,
-                                                  up_d, (float)v->chute_flutter_phase, 0.85f,
-                                                  is_torn ? 0.35f : 0.12f, is_torn, false, -9999.0f);
+                                                  up_d, up_d, wd_d, (float)v->chute_flutter_phase, 0.85f,
+                                                  0.0f, is_torn, false, -9999.0f);
                 continue;
             } else if (p->type == SIM_PART_WRECK_CHUNK) {
                 sim_craft_add_wreck_chunk(out, p);
@@ -3123,18 +3209,35 @@ static inline bool sim_craft_build_vessel_mesh_tvc(const SimVessel *v, const Sim
                                       14, SIM_TILE_INTERSTAGE, true, false);
                 if ((v->chute_state == SIM_CHUTE_REEFED || v->chute_state == SIM_CHUTE_DEPLOYED ||
                      v->chute_state == SIM_CHUTE_COLLAPSING) && v->chute_deploy > 0.01) {
+                    Quatd inv_att = sim_quatd_conj(v->att);
                     Vec3d dl = (vec3d_len(v->chute_dir_w) > 0.5)
-                                   ? quatd_rotate_vec3(sim_quatd_conj(v->att), v->chute_dir_w)
+                                   ? quatd_rotate_vec3(inv_att, v->chute_dir_w)
                                    : vec3d_make(0.0, 1.0, 0.0);
-                    Vec3f dir_l = { (float)dl.x, (float)dl.y, (float)dl.z };
+                    Vec3d up_w_v = (vec3d_len(v->rel_pos_m) > 100.0) ? vec3d_norm(v->rel_pos_m) : vec3d_make(0.0, 1.0, 0.0);
+                    Vec3d ul = quatd_rotate_vec3(inv_att, up_w_v);
+                    Vec3d wl = (vec3d_len(v->chute_wind_w) > 0.1)
+                                   ? quatd_rotate_vec3(inv_att, v->chute_wind_w)
+                                   : vec3d_make(1.0, 0.0, 0.0);
+                    Vec3f dir_l  = { (float)dl.x, (float)dl.y, (float)dl.z };
+                    Vec3f up_l   = { (float)ul.x, (float)ul.y, (float)ul.z };
+                    Vec3f wind_l = { (float)wl.x, (float)wl.y, (float)wl.z };
+                    /* True local ground-plane height along up_l (exact even if capsule rolled onto its side!) */
+                    float ground_d = -(float)fmin(v->altitude_m, 500.0);
+                    if (v->chute_state == SIM_CHUTE_COLLAPSING) {
+                        /* Compute lowest vessel hull projection along true planetary up_l */
+                        float r_side = fmaxf(p->radius_m * 1.4f, 0.85f);
+                        float side_drop = r_side * sqrtf(fmaxf(0.0f, 1.0f - up_l.y * up_l.y));
+                        ground_d = -side_drop;
+                        if (up_l.y < 0.0f) ground_d = up_l.y * (y0 + p->height_m) - side_drop;
+                    }
                     sim_craft_add_parachute_canopy_ex(out, cx, y0 + p->height_m * 0.96f, cz,
                                                       p->radius_m, (float)v->chute_deploy,
                                                       v->chute_state == SIM_CHUTE_REEFED,
-                                                      dir_l,
+                                                      dir_l, up_l, wind_l,
                                                       (float)v->chute_flutter_phase,
                                                       (float)v->chute_stress,
                                                       (float)v->chute_collapse,
-                                                      false, true, 0.05f);
+                                                      false, true, ground_d);
                 }
             } else {
                 /* Solid aerodynamic interstage skirt enclosing upper engine bay up to next tank */

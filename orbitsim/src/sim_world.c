@@ -1435,7 +1435,8 @@ static void sw_step_particles(SimWorld *w, double dt_sim) {
                 sim_sample_atmosphere(p->soi_body, alt, &rho, &patm);
                 if (rho > 0.01) {
                     Vec3d up_p = vec3d_scale(p->rel_pos_m, 1.0 / r);
-                    Vec3d v_air = vec3d_cross(sim_vessel_body_omega(b), p->rel_pos_m);
+                    Vec3d wind_p = sim_sample_wind_world(&w->solar, p->soi_body, p->rel_pos_m, alt, w->solar.sim_time_s);
+                    Vec3d v_air = vec3d_add(vec3d_cross(sim_vessel_body_omega(b), p->rel_pos_m), wind_p);
                     Vec3d dv = vec3d_sub(p->rel_vel_mps, v_air);
                     double drag_k = (p->kind == SIM_PARTICLE_IMPACT_DEBRIS) ? 1.8 : 1.4;
                     double damp = exp(-rho * drag_k * dt_sim);
@@ -2290,6 +2291,45 @@ void sim_world_step(SimWorld *w, SimJobSystem *jobs, double dt_real_s,
 
     /* Refresh active pointer in case active craft exploded & was removed */
     act = sim_world_active(w);
+
+    /* Emit subtle wind-blown atmospheric dust/mist motes near ground so wind is visibly alive! */
+    if (act && act->active && !w->solar.paused && w->solar.warp_index <= SIM_WARP_IDX_5X &&
+        act->vessel.atmo_pressure_atm > 0.004 && act->vessel.altitude_m < 260.0) {
+        double w_spd = vec3d_len(act->vessel.chute_wind_w);
+        if (w_spd > 2.8) {
+            static double wind_mote_acc = 0.0;
+            wind_mote_acc += dt_real_s * fmin(w_spd / 7.5, 2.4);
+            if (wind_mote_acc >= 0.16) {
+                wind_mote_acc = 0.0;
+                const SimCelestialBody *wb = &w->solar.bodies[act->vessel.soi_body];
+                Vec3d up_w = vec3d_norm(act->vessel.rel_pos_m);
+                Vec3d w_h  = vec3d_sub(act->vessel.chute_wind_w, vec3d_scale(up_w, vec3d_dot(act->vessel.chute_wind_w, up_w)));
+                double whl = vec3d_len(w_h);
+                if (whl > 1.0) {
+                    Vec3d wd = vec3d_scale(w_h, 1.0 / whl);
+                    Vec3d sd = vec3d_norm(vec3d_cross(up_w, wd));
+                    /* Spawn upwind of craft so motes blow visibly past capsule/rocket/chute! */
+                    double back_m = (double)sw_rand_range(w, -42.0f, -12.0f);
+                    double side_m = (double)sw_rand_range(w, -36.0f,  36.0f);
+                    double h_off  = (double)sw_rand_range(w,   1.2f,  28.0f);
+                    Vec3d m_pos = vec3d_add(act->vessel.rel_pos_m,
+                                  vec3d_add(vec3d_scale(wd, back_m),
+                                  vec3d_add(vec3d_scale(sd, side_m), vec3d_scale(up_w, h_off))));
+                    Vec3d v_rot = vec3d_cross(sim_vessel_body_omega(wb), m_pos);
+                    Vec3d m_vel = vec3d_add(v_rot, vec3d_scale(act->vessel.chute_wind_w, 1.05));
+                    bool is_mars = (wb->surface_type == SIM_SURF_MARS_LIKE);
+                    sim_world_emit_particle(w, SIM_PARTICLE_LAUNCH_SMOKE, act->vessel.soi_body,
+                                            m_pos, m_vel,
+                                            is_mars ? 1.4f : 1.1f, 0.45f,
+                                            sw_rand_range(w, 2.2f, 3.8f),
+                                            is_mars ? 0.78f : 0.86f,
+                                            is_mars ? 0.44f : 0.90f,
+                                            is_mars ? 0.26f : 0.94f,
+                                            is_mars ? 0.22f : 0.14f);
+                }
+            }
+        }
+    }
 
     /* Emit incandescent orange-red reentry plasma wake particles for hot atmospheric vessels */
     for (uint32_t k = 0; k < count; ++k) {

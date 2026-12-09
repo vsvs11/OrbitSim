@@ -639,7 +639,10 @@ static inline void sim_sample_atmosphere(int32_t body_idx, double alt_m,
     *out_p_atm = p0_atm * f * fade;
 }
 
-/* Procedural 3D Planetary Atmospheric Wind Field (boundary breeze + jetstream + turbulent gusts) */
+/* Real 3D Planetary Atmospheric Wind Field:
+ * - Logarithmic surface boundary layer (calm right at 0..15m, full breeze above 80m)
+ * - Altitude-sheared directional Jet Stream (9..14 km on Earth, ~28-36 m/s)
+ * - Multi-scale synoptic fronts, turbulent gusts & subtle vertical thermal updrafts */
 static inline Vec3d sim_sample_wind_world(const SimSolarSystem *sys,
                                           int32_t body_idx,
                                           Vec3d rel_pos_m,
@@ -647,7 +650,7 @@ static inline Vec3d sim_sample_wind_world(const SimSolarSystem *sys,
                                           double sim_time_s) {
     if (!sys || body_idx < 0 || body_idx >= SIM_BODY_COUNT) return vec3d_make(0.0, 0.0, 0.0);
     const SimCelestialBody *b = &sys->bodies[body_idx];
-    if (b->atmo_height_m < 100.0 || alt_m > b->atmo_height_m * 0.65) return vec3d_make(0.0, 0.0, 0.0);
+    if (b->atmo_height_m < 100.0 || alt_m > b->atmo_height_m * 0.72) return vec3d_make(0.0, 0.0, 0.0);
 
     double r = vec3d_len(rel_pos_m);
     if (r < 100.0) return vec3d_make(0.0, 0.0, 0.0);
@@ -658,36 +661,53 @@ static inline Vec3d sim_sample_wind_world(const SimSolarSystem *sys,
     east = (el > 1.0e-5) ? vec3d_scale(east, 1.0 / el) : vec3d_make(1.0, 0.0, 0.0);
     Vec3d north = vec3d_norm(vec3d_cross(up, east));
 
-    double t = sim_time_s;
-    double g1 = sin(t * 0.23 + rel_pos_m.x * 0.0007 + rel_pos_m.z * 0.0005);
-    double g2 = cos(t * 0.57 - rel_pos_m.z * 0.0011 + alt_m * 0.0018);
-    double g3 = sin(t * 1.15 + alt_m * 0.0045);
+    double alt_c = fmax(alt_m, 0.0);
+    /* Logarithmic surface boundary-layer shear factor [0.58 at ground -> 1.00 above 120 m] */
+    double bl_k = 0.58 + 0.42 * (double)sim_smoothstepf(0.0f, 120.0f, (float)alt_c);
 
-    double base_e = 0.0, base_n = 0.0, gust_amp = 0.0;
+    /* Synoptic weather shift (slow ~2 min cycle) + medium gusts + fast turbulent eddies */
+    double t = sim_time_s;
+    double syn_ang = 0.38 * sin(t * 0.045 + rel_pos_m.x * 0.00004) + 0.22 * cos(t * 0.029 - rel_pos_m.z * 0.00003);
+    double g1 = sin(t * 0.27 + rel_pos_m.x * 0.0008 + rel_pos_m.z * 0.0006);
+    double g2 = cos(t * 0.63 - rel_pos_m.z * 0.0012 + alt_c * 0.0019);
+    double g3 = sin(t * 1.35 + alt_c * 0.0048 + rel_pos_m.x * 0.0015);
+    double g_vert = sin(t * 0.41 + rel_pos_m.x * 0.0014 - rel_pos_m.z * 0.0011);
+
+    double base_e = 0.0, base_n = 0.0, gust_amp = 0.0, vert_amp = 0.0;
     if (body_idx == SIM_BODY_EARTH) {
-        double jet = exp(-pow((alt_m - 10500.0) / 4800.0, 2.0));
-        double hi_fade = 1.0 - (double)sim_smoothstepf(24000.0f, 48000.0f, (float)alt_m);
-        base_e   = (5.8 + 15.5 * jet) * hi_fade;
-        base_n   = (2.4 - 4.2 * jet) * hi_fade;
-        gust_amp = (2.8 + 4.5 * jet) * hi_fade;
+        double jet = exp(-pow((alt_c - 11200.0) / 4200.0, 2.0));
+        double hi_fade = 1.0 - (double)sim_smoothstepf(26000.0f, 54000.0f, (float)alt_c);
+        double srf_spd = 7.4 * bl_k;
+        base_e   = (srf_spd * cos(0.35 + syn_ang) + 27.0 * jet) * hi_fade;
+        base_n   = (srf_spd * sin(0.35 + syn_ang) -  7.5 * jet) * hi_fade;
+        gust_amp = (3.4 * bl_k + 6.5 * jet) * hi_fade;
+        vert_amp = (0.85 * (1.0 - (double)sim_smoothstepf(150.0f, 3500.0f, (float)alt_c)) + 1.4 * jet) * hi_fade;
     } else if (body_idx == SIM_BODY_MARS) {
-        double hi_fade = 1.0 - (double)sim_smoothstepf(18000.0f, 42000.0f, (float)alt_m);
-        base_e   = 11.5 * hi_fade;
-        base_n   = -3.8 * hi_fade;
-        gust_amp = 5.5 * hi_fade;
+        double hi_fade = 1.0 - (double)sim_smoothstepf(20000.0f, 46000.0f, (float)alt_c);
+        double dust_jet = exp(-pow((alt_c - 6500.0) / 4500.0, 2.0));
+        base_e   = (12.8 * bl_k + 14.0 * dust_jet) * cos(syn_ang) * hi_fade;
+        base_n   = (-4.6 * bl_k +  5.0 * dust_jet) * hi_fade;
+        gust_amp = (6.8 * bl_k + 5.5 * dust_jet) * hi_fade;
+        vert_amp = 1.6 * (1.0 - (double)sim_smoothstepf(200.0f, 5000.0f, (float)alt_c)) * hi_fade;
     } else if (body_idx == SIM_BODY_VENUS) {
-        double hi_fade = 1.0 - (double)sim_smoothstepf(75000.0f, 140000.0f, (float)alt_m);
-        base_e   = (14.0 + 0.0008 * fmin(alt_m, 60000.0)) * hi_fade;
-        base_n   = 2.2 * hi_fade;
-        gust_amp = 4.0 * hi_fade;
+        double hi_fade = 1.0 - (double)sim_smoothstepf(85000.0f, 155000.0f, (float)alt_c);
+        double super_rot = 48.0 * (double)sim_smoothstepf(12000.0f, 58000.0f, (float)alt_c);
+        base_e   = (4.5 * bl_k + super_rot) * hi_fade;
+        base_n   = 3.0 * sin(syn_ang) * hi_fade;
+        gust_amp = (2.2 + 6.0 * (super_rot / 48.0)) * hi_fade;
+        vert_amp = 1.2 * hi_fade;
     } else {
-        base_e   = 18.0;
-        gust_amp = 6.0;
+        /* Gas/Ice Giants: fierce zonal trade bands */
+        base_e   = 42.0 * cos(syn_ang);
+        base_n   = 8.0 * sin(syn_ang);
+        gust_amp = 14.0;
+        vert_amp = 3.5;
     }
 
-    double we = base_e + gust_amp * (0.62 * g1 + 0.28 * g2 + 0.10 * g3);
-    double wn = base_n + gust_amp * (0.52 * g2 - 0.34 * g1 + 0.14 * g3);
-    return vec3d_add(vec3d_scale(east, we), vec3d_scale(north, wn));
+    double we = base_e + gust_amp * (0.58 * g1 + 0.28 * g2 + 0.14 * g3);
+    double wn = base_n + gust_amp * (0.50 * g2 - 0.36 * g1 + 0.14 * g3);
+    double wu = vert_amp * g_vert * (double)sim_smoothstepf(2.0f, 35.0f, (float)alt_c);
+    return vec3d_add(vec3d_add(vec3d_scale(east, we), vec3d_scale(north, wn)), vec3d_scale(up, wu));
 }
 
 static inline void sim_orbit_compute_full(Vec3d r_vec, Vec3d v_vec, double mu, SimOrbitFull *out) {
@@ -2161,6 +2181,7 @@ static inline void sim_vessel_step(SimVessel *v, SimSolarSystem *sys, double dt_
             sim_vessel_enu_basis(v, sys, &east, &north, &up);
             v->att = sim_quatd_from_basis(north, up, east);
             v->ang_vel_rad = vec3d_make(0.0, 0.0, 0.0);
+            v->chute_wind_w = sim_sample_wind_world(sys, v->soi_body, v->rel_pos_m, 0.0, sys->sim_time_s);
             sim_vessel_refresh_telemetry(v, sys);
 
             if (thrusting) {
@@ -2195,23 +2216,27 @@ static inline void sim_vessel_step(SimVessel *v, SimSolarSystem *sys, double dt_
             v->rel_vel_mps = vec3d_cross(omega, v->rel_pos_m);
             v->ang_vel_rad = vec3d_make(0.0, 0.0, 0.0);
             v->engine_heat = fmax(0.0, v->engine_heat - 0.25 * dt_real_s);
+            v->chute_wind_w = sim_sample_wind_world(sys, v->soi_body, v->rel_pos_m, 0.0, sys->sim_time_s);
             if (v->chute_state == SIM_CHUTE_COLLAPSING && v->chute_deploy > 0.01) {
-                /* Live ground-wind deflation & free downwind draping on landed craft! */
-                v->chute_wind_w = sim_sample_wind_world(sys, v->soi_body, v->rel_pos_m, 0.0, sys->sim_time_s);
-                double w_spd = vec3d_len(v->chute_wind_w);
-                Vec3d up_w = vec3d_norm(v->rel_pos_m);
-                Vec3d w_dir = (w_spd > 0.25) ? vec3d_scale(v->chute_wind_w, 1.0 / w_spd)
-                                             : vec3d_norm(vec3d_cross(vec3d_make(0.0, 1.0, 0.0), up_w));
-                v->chute_collapse = fmin(1.0, v->chute_collapse + 0.22 * dt_real_s);
-                double gust_lift = 0.06 + 0.16 * (1.0 - v->chute_collapse) + 0.06 * sin(sys->sim_time_s * 1.9);
-                Vec3d tgt_dir = vec3d_norm(vec3d_add(vec3d_scale(w_dir, 1.0), vec3d_scale(up_w, gust_lift)));
-                if (vec3d_len(v->chute_dir_w) < 0.5) v->chute_dir_w = up_w;
-                double slew = fmin(1.0, 1.85 * dt_real_s);
-                v->chute_dir_w = vec3d_norm(vec3d_add(vec3d_scale(v->chute_dir_w, 1.0 - slew), vec3d_scale(tgt_dir, slew)));
-                v->chute_flutter_phase += (1.8 + 0.35 * w_spd) * dt_real_s;
-                v->chute_load_n = 0.0;
-                v->chute_stress = 0.0;
-                v->mesh_dirty = true;
+                /* Smooth gravity-driven rag fall onto ground, then calmly settles to complete rest! */
+                if (v->chute_collapse < 1.0) {
+                    double w_spd = vec3d_len(v->chute_wind_w);
+                    Vec3d up_w = vec3d_norm(v->rel_pos_m);
+                    Vec3d w_horiz = vec3d_sub(v->chute_wind_w, vec3d_scale(up_w, vec3d_dot(v->chute_wind_w, up_w)));
+                    double wh_l = vec3d_len(w_horiz);
+                    Vec3d w_dir = (wh_l > 0.25) ? vec3d_scale(w_horiz, 1.0 / wh_l)
+                                                : vec3d_norm(vec3d_cross(vec3d_make(0.0, 1.0, 0.0), up_w));
+                    v->chute_collapse = fmin(1.0, v->chute_collapse + 0.19 * dt_real_s);
+                    double alive = 1.0 - v->chute_collapse;
+                    Vec3d tgt_dir = vec3d_norm(vec3d_add(vec3d_scale(w_dir, 0.92), vec3d_scale(up_w, 0.45 * alive)));
+                    if (vec3d_len(v->chute_dir_w) < 0.5) v->chute_dir_w = up_w;
+                    double slew = fmin(1.0, 1.45 * dt_real_s);
+                    v->chute_dir_w = vec3d_norm(vec3d_add(vec3d_scale(v->chute_dir_w, 1.0 - slew), vec3d_scale(tgt_dir, slew)));
+                    v->chute_flutter_phase += (1.2 + 0.25 * w_spd) * alive * dt_real_s;
+                    v->chute_load_n = 0.0;
+                    v->chute_stress = 0.0;
+                    v->mesh_dirty = true;
+                }
             }
             sim_vessel_refresh_telemetry(v, sys);
             return;
@@ -2415,20 +2440,24 @@ static inline void sim_vessel_step(SimVessel *v, SimSolarSystem *sys, double dt_
                 v->mesh_dirty = true;
             }
         } else if (v->chute_state == SIM_CHUTE_COLLAPSING) {
-            double w_spd = vec3d_len(v->chute_wind_w);
-            Vec3d up_w = vec3d_norm(v->rel_pos_m);
-            Vec3d w_dir = (w_spd > 0.25) ? vec3d_scale(v->chute_wind_w, 1.0 / w_spd)
-                                         : vec3d_norm(vec3d_cross(vec3d_make(0.0, 1.0, 0.0), up_w));
-            v->chute_collapse = fmin(1.0, v->chute_collapse + 0.22 * dt_real_s);
-            double gust_lift = 0.06 + 0.16 * (1.0 - v->chute_collapse) + 0.06 * sin(sys->sim_time_s * 1.9);
-            Vec3d tgt_dir = vec3d_norm(vec3d_add(vec3d_scale(w_dir, 1.0), vec3d_scale(up_w, gust_lift)));
-            if (vec3d_len(v->chute_dir_w) < 0.5) v->chute_dir_w = up_w;
-            double slew = fmin(1.0, 2.2 * dt_real_s);
-            v->chute_dir_w = vec3d_norm(vec3d_add(vec3d_scale(v->chute_dir_w, 1.0 - slew), vec3d_scale(tgt_dir, slew)));
-            v->chute_flutter_phase += (1.8 + 0.35 * w_spd) * dt_real_s;
-            v->chute_load_n = 0.0;
-            v->chute_stress = 0.0;
-            v->mesh_dirty = true;
+            if (v->chute_collapse < 1.0) {
+                double w_spd = vec3d_len(v->chute_wind_w);
+                Vec3d up_w = vec3d_norm(v->rel_pos_m);
+                Vec3d w_horiz = vec3d_sub(v->chute_wind_w, vec3d_scale(up_w, vec3d_dot(v->chute_wind_w, up_w)));
+                double wh_l = vec3d_len(w_horiz);
+                Vec3d w_dir = (wh_l > 0.25) ? vec3d_scale(w_horiz, 1.0 / wh_l)
+                                            : vec3d_norm(vec3d_cross(vec3d_make(0.0, 1.0, 0.0), up_w));
+                v->chute_collapse = fmin(1.0, v->chute_collapse + 0.19 * dt_real_s);
+                double alive = 1.0 - v->chute_collapse;
+                Vec3d tgt_dir = vec3d_norm(vec3d_add(vec3d_scale(w_dir, 0.92), vec3d_scale(up_w, 0.45 * alive)));
+                if (vec3d_len(v->chute_dir_w) < 0.5) v->chute_dir_w = up_w;
+                double slew = fmin(1.0, 1.65 * dt_real_s);
+                v->chute_dir_w = vec3d_norm(vec3d_add(vec3d_scale(v->chute_dir_w, 1.0 - slew), vec3d_scale(tgt_dir, slew)));
+                v->chute_flutter_phase += (1.2 + 0.25 * w_spd) * alive * dt_real_s;
+                v->chute_load_n = 0.0;
+                v->chute_stress = 0.0;
+                v->mesh_dirty = true;
+            }
         }
     }
 
@@ -2441,6 +2470,24 @@ static inline void sim_vessel_step(SimVessel *v, SimSolarSystem *sys, double dt_
         double load_k = sim_clampf((float)(v->chute_load_n / fmax(v->current_mass_kg * 9.81, 1000.0)), 0.35f, 2.5f);
         ang_acc.x +=  d_loc.z * 2.6 * v->chute_deploy * load_k - v->ang_vel_rad.x * 1.6;
         ang_acc.z += -d_loc.x * 2.6 * v->chute_deploy * load_k - v->ang_vel_rad.z * 1.6;
+    }
+    /* Real Aerodynamic Crosswind Weathercocking & Jetstream Wind-Shear Buffeting in Atmosphere! */
+    if (!v->is_chute_debris && v->atmo_density > 0.002 && v->state == SIM_FLIGHT_FLYING) {
+        Vec3d v_air = vec3d_sub(v->surf_vel_mps, v->chute_wind_w);
+        double va_spd = vec3d_len(v_air);
+        double w_spd  = vec3d_len(v->chute_wind_w);
+        if (va_spd > 4.0 && w_spd > 1.0) {
+            Vec3d air_loc = quatd_rotate_vec3(sim_quatd_conj(v->att), vec3d_scale(v_air, 1.0 / va_spd));
+            /* Crosswind angle-of-attack creates weathercocking pitch/yaw torque scaled by Q_wind / mass */
+            double q_cross = 0.5 * v->atmo_density * va_spd * fmin(w_spd, 45.0);
+            double aero_k  = sim_clampf((float)(q_cross * v->bp.drag_area_m2 / fmax(v->current_mass_kg * 12.0, 2000.0)), 0.0f, 0.65f);
+            ang_acc.x += -air_loc.z * aero_k;
+            ang_acc.z +=  air_loc.x * aero_k;
+            if (w_spd > 14.0 && v->dyn_pressure_pa > 6000.0) {
+                double wind_shake = fmin(0.24, ((w_spd - 14.0) / 30.0) * fmin(v->dyn_pressure_pa / 28000.0, 1.0) * 0.24);
+                v->cam_shake = fmax(v->cam_shake, wind_shake);
+            }
+        }
     }
     if (v->sas_damp) {
         if (fabs(pitch_in) < 0.05) ang_acc.x -= v->ang_vel_rad.x * 3.8;

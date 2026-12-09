@@ -1032,14 +1032,28 @@ void sim_interact_append_hud(const SimInteractState *st,
         } else {
             snprintf(ch_info, sizeof(ch_info), "%s", si_chute_state_name(act->vessel.chute_state));
         }
-        snprintf(badge, sizeof(badge), "CAM:%s | %s (%u) | RCS:%s %.0fKG | CHUTE:%s",
+        char wind_str[36] = "";
+        if (act && act->vessel.atmo_pressure_atm > 0.004) {
+            Vec3d ew, nw, uw;
+            sim_vessel_enu_basis(&act->vessel, &w->solar, &ew, &nw, &uw);
+            double we = vec3d_dot(act->vessel.chute_wind_w, ew);
+            double wn = vec3d_dot(act->vessel.chute_wind_w, nw);
+            double wspd = hypot(we, wn);
+            double az = atan2(we, wn) * (180.0 / SIM_PI);
+            if (az < 0.0) az += 360.0;
+            static const char *dirs[8] = { "N", "NE", "E", "SE", "S", "SW", "W", "NW" };
+            int di = ((int)((az + 22.5) / 45.0)) & 7;
+            snprintf(wind_str, sizeof(wind_str), " | WIND:%.1fM/S %s", wspd, dirs[di]);
+        }
+        snprintf(badge, sizeof(badge), "CAM:%s | %s (%u) | RCS:%s %.0fKG | CHUTE:%s%s",
                  sim_cam_mode_name(st->cam.mode),
                  w->name,
                  sim_world_count_active(w),
                  (act && act->rcs.enabled) ? "ON" : "OFF",
                  act ? act->rcs.monoprop_kg : 0.0,
-                 ch_info);
-        sim_hud_gpu_panel(batch, 14.0f, 68.0f, 548.0f, 24.0f, 0.30f, 0.82f, 0.68f);
+                 ch_info,
+                 wind_str);
+        sim_hud_gpu_panel(batch, 14.0f, 68.0f, wind_str[0] ? 684.0f : 548.0f, 24.0f, 0.30f, 0.82f, 0.68f);
         sim_hud_gpu_text(batch, 24.0f, 74.0f, 11.8f, 0.86f, 0.96f, 0.94f, 1.0f, badge);
     }
 
