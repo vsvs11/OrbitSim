@@ -35,7 +35,8 @@ static bool sv_part_is_radial(const SimVabPart *p) {
     return (p->spec.radial_offset_m > 0.05f || p->spec.symmetry > 1 ||
             p->spec.type == SIM_PART_FIN || p->spec.type == SIM_PART_BOOSTER ||
             p->spec.type == SIM_PART_LANDING_LEG || p->spec.type == SIM_PART_SOLAR_PANEL ||
-            p->spec.type == SIM_PART_RADIAL_DECOUPLER);
+            p->spec.type == SIM_PART_RADIAL_DECOUPLER ||
+            p->spec.type == SIM_PART_RTG || p->spec.type == SIM_PART_RCS_BLOCK);
 }
 
 /* Re-stacks inline core parts cleanly from y = 0 upward, keeping radial parts anchored to host tanks */
@@ -71,7 +72,8 @@ static void sv_restack_geometry(SimVabState *vab) {
             int32_t st = p->spec.stage_idx;
             if (st < 0) st = 0;
             if (st >= SIM_MAX_STAGES) st = SIM_MAX_STAGES - 1;
-            if ((p->spec.type == SIM_PART_TANK || p->spec.type == SIM_PART_CAPSULE) && !stg_has_host[st]) {
+            if ((p->spec.type == SIM_PART_TANK || p->spec.type == SIM_PART_CAPSULE ||
+                 p->spec.type == SIM_PART_SCIENCE_LAB || p->spec.type == SIM_PART_HAB_MODULE) && !stg_has_host[st]) {
                 stg_host_r[st] = fmaxf(p->spec.radius_m, 0.5f);
                 stg_host_y[st] = cur_y + p->spec.height_m * 0.14f;
                 stg_has_host[st] = true;
@@ -146,7 +148,7 @@ void sim_vab_recompute(SimVabState *vab) {
         rep->fuel_mass_kg += m_fuel;
         rep->monoprop_kg  += p->monoprop_kg * mult;
         rep->electric_ec  += p->electric_ec * mult;
-        if (p->is_pod || p->spec.type == SIM_PART_CAPSULE) rep->has_command_pod = true;
+        if (p->is_pod || p->spec.type == SIM_PART_CAPSULE || p->spec.type == SIM_PART_HAB_MODULE) rep->has_command_pod = true;
 
         /* Symmetric radial parts cancel out in X/Z unless symmetry == 1 */
         double rx = 0.0, rz = 0.0;
@@ -321,7 +323,18 @@ static void sv_import_blueprint(SimVabState *vab, const SimCraftBlueprint *bp,
             } else if (vp->spec.type == SIM_PART_RADIAL_DECOUPLER) {
                 sv_copy(vp->label, sizeof(vp->label), "Radial Decoupler");
                 vp->eject_force_kn = 160.0;
-            } else if (vp->spec.type == SIM_PART_PARACHUTE) {
+            } else if (vp->spec.type == SIM_PART_DOCKING_PORT) {
+            sv_copy(vp->label, sizeof(vp->label), "IDSS Docking Port");
+            vp->is_docking_port = true;
+        } else if (vp->spec.type == SIM_PART_SCIENCE_LAB) {
+            sv_copy(vp->label, sizeof(vp->label), "Science Lab");
+        } else if (vp->spec.type == SIM_PART_HAB_MODULE) {
+            sv_copy(vp->label, sizeof(vp->label), "Habitat Module");
+        } else if (vp->spec.type == SIM_PART_RTG) {
+            sv_copy(vp->label, sizeof(vp->label), "Nuclear MMRTG");
+        } else if (vp->spec.type == SIM_PART_RCS_BLOCK) {
+            sv_copy(vp->label, sizeof(vp->label), "RCS Quad Block");
+        } else if (vp->spec.type == SIM_PART_PARACHUTE) {
                 sv_copy(vp->label, sizeof(vp->label), "Recovery Chute");
             }
         }
@@ -406,7 +419,8 @@ void sim_vab_load_preset(SimVabState *vab, const SimModManager *mods, int32_t pr
     }
 
     SimCraftBlueprint bp;
-    sim_bp_build_preset(&bp, (preset_idx >= 0 && preset_idx <= 3) ? preset_idx : 0);
+    int32_t bp_id = (preset_idx == 5) ? 9 : ((preset_idx == 6) ? 10 : ((preset_idx >= 0 && preset_idx <= 3) ? preset_idx : 0));
+    sim_bp_build_preset(&bp, bp_id);
     sv_import_blueprint(vab, &bp, NULL, false);
     char msg[80];
     snprintf(msg, sizeof(msg), "%s: %s", SIM_TR("Loaded Preset", "Пресет"), vab->craft_name);
@@ -1347,7 +1361,7 @@ static void sv_draw_part_icon(SimHudGpuBatch *b, const SimPartCatalogEntry *pe,
             sim_hud_gpu_rect(b, cx - 4.0f, iy + 9.0f, 8.0f,  5.0f, 0.44f, 0.46f, 0.50f, 1.0f);
             sim_hud_gpu_rect(b, cx - 6.5f, iy + 14.0f, 13.0f, 6.0f, 0.54f, 0.54f, 0.58f, 1.0f);
             sim_hud_gpu_rect(b, cx - 8.5f, iy + 20.0f, 17.0f, 6.0f, 0.40f, 0.40f, 0.45f, 1.0f);
-            if (strcmp(pe->id, "eng_nerv") == 0) {
+            if ((strcmp(pe->id, "eng_nerv") == 0 || strcmp(pe->id, "eng_draco_ntp") == 0)) {
                 sim_hud_gpu_rect(b, cx - 6.0f, iy + 10.0f, 12.0f, 3.0f, 0.96f, 0.82f, 0.14f, 1.0f);
             } else {
                 sim_hud_gpu_rect(b, cx - 6.5f, iy + 24.5f, 13.0f, 2.2f, 1.00f, 0.50f, 0.12f, 0.95f);
@@ -1407,6 +1421,28 @@ static void sv_draw_part_icon(SimHudGpuBatch *b, const SimPartCatalogEntry *pe,
         sim_hud_gpu_line(b, ix + 8.5f,  cy, ix + 29.0f, cy, 1.2f, 0.66f, 0.78f, 0.92f, 0.9f);
         sim_hud_gpu_line(b, ix + 15.0f, cy - 7.0f, ix + 15.0f, cy + 7.0f, 1.2f, 0.66f, 0.78f, 0.92f, 0.9f);
         sim_hud_gpu_line(b, ix + 22.0f, cy - 7.0f, ix + 22.0f, cy + 7.0f, 1.2f, 0.66f, 0.78f, 0.92f, 0.9f);
+    } else if (pt == SIM_PART_DOCKING_PORT) {
+        sim_hud_gpu_ring(b, cx, cy, 10.0f, 2.8f, 16, 0.78f, 0.82f, 0.88f, 1.0f);
+        sim_hud_gpu_ring(b, cx, cy, 4.8f, 1.8f, 12, 0.28f, 0.80f, 0.98f, 1.0f);
+        sim_hud_gpu_rect(b, cx - 1.5f, cy - 11.0f, 3.0f, 3.5f, 0.94f, 0.72f, 0.20f, 1.0f);
+    } else if (pt == SIM_PART_SCIENCE_LAB) {
+        sim_hud_gpu_rect(b, cx - 9.0f, cy - 10.0f, 18.0f, 20.0f, 0.88f, 0.91f, 0.95f, 1.0f);
+        sim_hud_gpu_rect(b, cx - 9.0f, cy - 10.0f, 18.0f, 3.0f,  0.86f, 0.68f, 0.20f, 1.0f);
+        sim_hud_gpu_rect(b, cx - 9.0f, cy + 7.0f,  18.0f, 3.0f,  0.86f, 0.68f, 0.20f, 1.0f);
+        sim_hud_gpu_ring(b, cx, cy, 4.5f, 1.8f, 10, 0.16f, 0.68f, 0.94f, 1.0f);
+    } else if (pt == SIM_PART_HAB_MODULE) {
+        sim_hud_gpu_rect(b, cx - 9.5f, cy - 9.5f, 19.0f, 19.0f, 0.88f, 0.70f, 0.22f, 1.0f);
+        sim_hud_gpu_rect(b, cx - 6.0f, cy - 6.0f, 12.0f, 12.0f, 0.90f, 0.92f, 0.96f, 1.0f);
+        sim_hud_gpu_rect(b, cx - 3.5f, cy - 3.0f, 7.0f,  6.0f,  0.10f, 0.24f, 0.38f, 1.0f);
+    } else if (pt == SIM_PART_RTG) {
+        sim_hud_gpu_rect(b, cx - 5.0f, iy + 5.0f, 10.0f, 22.0f, 0.34f, 0.38f, 0.44f, 1.0f);
+        sim_hud_gpu_rect(b, cx - 9.5f, iy + 9.0f,  19.0f, 2.4f, 0.94f, 0.70f, 0.18f, 1.0f);
+        sim_hud_gpu_rect(b, cx - 9.5f, iy + 15.0f, 19.0f, 2.4f, 0.94f, 0.70f, 0.18f, 1.0f);
+        sim_hud_gpu_rect(b, cx - 9.5f, iy + 21.0f, 19.0f, 2.4f, 0.94f, 0.70f, 0.18f, 1.0f);
+    } else if (pt == SIM_PART_RCS_BLOCK) {
+        sim_hud_gpu_rect(b, cx - 4.5f, cy - 4.5f, 9.0f, 9.0f, 0.72f, 0.76f, 0.82f, 1.0f);
+        sim_hud_gpu_line(b, cx - 11.0f, cy, cx + 11.0f, cy, 2.4f, 0.88f, 0.92f, 0.96f, 1.0f);
+        sim_hud_gpu_line(b, cx, cy - 11.0f, cx, cy + 11.0f, 2.4f, 0.88f, 0.92f, 0.96f, 1.0f);
     } else if (pt == SIM_PART_PARACHUTE) {
         /* Orange & white dome canopy + shroud lines + canister cap */
         sim_hud_gpu_rect(b, cx - 10.0f, iy + 5.0f, 20.0f, 7.0f, 0.92f, 0.38f, 0.14f, 1.0f);
@@ -1784,8 +1820,8 @@ SimVabEventKind sim_vab_handle_click(SimVabState *vab, SimModManager *mods,
                 sv_set_status(vab, SIM_TR("Cleared hangar - click [+ STAGE] to build!",
                                           "Ангар очищен - жми [+ СТУПЕНЬ] для быстрой сборки!"));
                 return SIM_VAB_EVT_CONSUMED;
-            } else if (i == 1) { /* PRESET cycle (0..4) */
-                int32_t np = (vab->preset_idx + 1) % 5;
+            } else if (i == 1) { /* PRESET cycle (0..6: Orbital-9, Saturn-V, Aero-X1, Selena-2, StarDart, Starship, Soyuz) */
+                int32_t np = (vab->preset_idx + 1) % 7;
                 sim_vab_load_preset(vab, mods, np);
                 return SIM_VAB_EVT_LOADED;
             } else if (i == 2) { /* SELENA-2 1-click lunar rocket */

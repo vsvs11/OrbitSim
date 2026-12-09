@@ -83,7 +83,12 @@ typedef enum {
     SIM_PART_WRECK_CHUNK,
     SIM_PART_ROCK_BOULDER,
     SIM_PART_ROVER,
-    SIM_PART_STATION
+    SIM_PART_STATION,
+    SIM_PART_DOCKING_PORT,
+    SIM_PART_SCIENCE_LAB,
+    SIM_PART_HAB_MODULE,
+    SIM_PART_RTG,
+    SIM_PART_RCS_BLOCK
 } SimPartType;
 
 typedef enum {
@@ -374,6 +379,68 @@ static inline void sim_bp_build_preset(SimCraftBlueprint *bp, int32_t preset_idx
         sim_bp_finalize(bp);
         return;
     }
+    if (preset_idx == 9) {
+        /* Preset 9: Starship-Heavy (2-Stage Brushed Stainless-Steel Super Heavy + Starship, ~12.4 km/s vac dV) */
+        bp->name = "Starship-Heavy";
+        /* Stage 0: Super Heavy Booster (4.5m radius, 13-bell Raptor cluster, vented hot-stage ring) */
+        sim_bp_add_part(bp, SIM_PART_ENGINE, 0, 3.80f, 4.50f, 3.6f, 0.0f, 0.0f, 1,
+                        0.22f, 0.23f, 0.26f, 34000.0, 0.0, 68.0e6, 74.0e6, 330.0, 355.0);
+        sim_bp_add_part(bp, SIM_PART_TANK,   0, 4.50f, 4.50f, 58.0f, 3.6f, 0.0f, 1,
+                        0.58f, 0.60f, 0.64f, 165000.0, 3150000.0, 0.0, 0.0, 0.0, 0.0);
+        sim_bp_add_part(bp, SIM_PART_DECOUPLER, 0, 4.50f, 4.50f, 2.6f, 61.6f, 0.0f, 1,
+                        0.18f, 0.19f, 0.22f, 8000.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+
+        /* Stage 1: Starship Upper Stage (6-bell Raptor SL+Vac, stainless steel + ceramic TPS + 4 aero flaps + 6 legs) */
+        sim_bp_add_part(bp, SIM_PART_ENGINE, 1, 3.40f, 4.50f, 3.4f, 64.2f, 0.0f, 1,
+                        0.24f, 0.25f, 0.28f, 11500.0, 0.0, 11.2e6, 14.5e6, 335.0, 382.0);
+        sim_bp_add_part(bp, SIM_PART_TANK,   1, 4.50f, 4.50f, 30.0f, 67.6f, 0.0f, 1,
+                        0.58f, 0.60f, 0.64f, 74000.0, 1150000.0, 0.0, 0.0, 0.0, 0.0);
+        sim_bp_add_part(bp, SIM_PART_CAPSULE, 1, 4.50f, 0.45f, 15.5f, 97.6f, 0.0f, 1,
+                        0.58f, 0.60f, 0.64f, 24000.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+        sim_bp_add_part(bp, SIM_PART_LANDING_LEG, 1, 0.36f, 0.22f, 4.30f, 65.5f, 4.35f, 6,
+                        0.56f, 0.59f, 0.64f, 420.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+        sim_bp_finalize(bp);
+        return;
+    }
+    if (preset_idx == 10) {
+        /* Preset 10: Soyuz-MS (3-Stage Classic R-7 w/ 4 Tapered Conical Boosters "Морковки", ~11.2 km/s vac dV) */
+        bp->name = "Soyuz-MS";
+        /* Stage 0: Blok A Central Core + 4 Iconic Tapered Conical Strap-On Boosters (Blok B/V/G/D) */
+        sim_bp_add_part(bp, SIM_PART_ENGINE, 0, 1.05f, 1.18f, 2.0f, 0.0f, 0.0f, 1,
+                        0.20f, 0.22f, 0.25f, 1450.0, 0.0, 0.94e6, 1.15e6, 265.0, 320.0);
+        sim_bp_add_part(bp, SIM_PART_TANK,   0, 1.18f, 1.48f, 24.5f, 2.0f, 0.0f, 1,
+                        0.54f, 0.57f, 0.58f, 6400.0, 91000.0, 0.0, 0.0, 0.0, 0.0);
+        sim_bp_add_part(bp, SIM_PART_BOOSTER, 0, 1.34f, 0.34f, 19.6f, 0.5f, 2.38f, 4,
+                        0.84f, 0.42f, 0.16f, 3400.0, 39600.0, 0.96e6, 1.12e6, 263.0, 314.0);
+        sim_bp_add_part(bp, SIM_PART_DECOUPLER, 0, 1.48f, 1.34f, 1.85f, 26.5f, 0.0f, 1,
+                        0.18f, 0.19f, 0.22f, 420.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+
+        /* Stage 1: Blok I Third Stage (RD-0110 4-nozzle vacuum stage) */
+        sim_bp_add_part(bp, SIM_PART_ENGINE, 1, 1.08f, 1.34f, 1.65f, 28.35f, 0.0f, 1,
+                        0.24f, 0.25f, 0.28f, 520.0, 0.0, 260.0e3, 395.0e3, 275.0, 336.0);
+        sim_bp_add_part(bp, SIM_PART_TANK,   1, 1.34f, 1.34f, 6.80f, 30.00f, 0.0f, 1,
+                        0.92f, 0.93f, 0.95f, 1950.0, 24800.0, 0.0, 0.0, 0.0, 0.0);
+        sim_bp_add_part(bp, SIM_PART_DECOUPLER, 1, 1.34f, 1.15f, 0.72f, 36.80f, 0.0f, 1,
+                        0.18f, 0.19f, 0.22f, 180.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+
+        /* Stage 2: Soyuz-MS Crew Spacecraft (PAO Service + Heat Shield + SA Descent + IDSS + Solar + Chute) */
+        sim_bp_add_part(bp, SIM_PART_ENGINE, 2, 0.52f, 0.85f, 0.95f, 37.52f, 0.0f, 1,
+                        0.22f, 0.24f, 0.27f, 260.0, 0.0, 32.0e3, 68.0e3, 250.0, 325.0);
+        sim_bp_add_part(bp, SIM_PART_TANK,   2, 1.12f, 1.12f, 2.35f, 38.47f, 0.0f, 1,
+                        0.24f, 0.26f, 0.28f, 1650.0, 2200.0, 0.0, 0.0, 0.0, 0.0);
+        sim_bp_add_part(bp, SIM_PART_HEAT_SHIELD, 2, 1.14f, 1.10f, 0.34f, 40.82f, 0.0f, 1,
+                        0.32f, 0.22f, 0.14f, 240.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+        sim_bp_add_part(bp, SIM_PART_CAPSULE, 2, 1.10f, 0.56f, 2.15f, 41.16f, 0.0f, 1,
+                        0.92f, 0.93f, 0.95f, 2400.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+        sim_bp_add_part(bp, SIM_PART_DOCKING_PORT, 2, 0.58f, 0.52f, 0.44f, 43.31f, 0.0f, 1,
+                        0.66f, 0.68f, 0.72f, 160.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+        sim_bp_add_part(bp, SIM_PART_PARACHUTE, 2, 0.42f, 0.26f, 0.52f, 43.75f, 0.0f, 1,
+                        0.84f, 0.42f, 0.16f, 140.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+        sim_bp_add_part(bp, SIM_PART_SOLAR_PANEL, 2, 0.20f, 0.20f, 2.15f, 38.95f, 1.14f, 2,
+                        0.12f, 0.24f, 0.56f, 110.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+        sim_bp_finalize(bp);
+        return;
+    }
 
 
     if (preset_idx == 1) {
@@ -402,9 +469,11 @@ static inline void sim_bp_build_preset(SimCraftBlueprint *bp, int32_t preset_idx
                         0.28f, 0.29f, 0.33f, 2200.0, 0.0, 0.9e6, 1.35e6, 340.0, 445.0);
         sim_bp_add_part(bp, SIM_PART_TANK, 2, 3.0f, 3.0f, 12.0f, 68.5f, 0.0f, 1,
                         0.92f, 0.93f, 0.95f, 6800.0, 96000.0, 0.0, 0.0, 0.0, 0.0);
-        sim_bp_add_part(bp, SIM_PART_CAPSULE, 2, 2.8f, 0.45f, 6.0f, 80.5f, 0.0f, 1,
-                        0.84f, 0.86f, 0.90f, 6500.0, 0.0, 0.0, 0.0, 0.0, 0.0);
-        sim_bp_add_part(bp, SIM_PART_PARACHUTE, 2, 0.50f, 0.30f, 0.72f, 86.5f, 0.0f, 1,
+        sim_bp_add_part(bp, SIM_PART_HEAT_SHIELD, 2, 2.86f, 2.80f, 0.58f, 80.5f, 0.0f, 1,
+                        0.32f, 0.22f, 0.14f, 750.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+        sim_bp_add_part(bp, SIM_PART_CAPSULE, 2, 2.80f, 0.56f, 5.6f, 81.08f, 0.0f, 1,
+                        0.86f, 0.88f, 0.92f, 6100.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+        sim_bp_add_part(bp, SIM_PART_PARACHUTE, 2, 0.52f, 0.30f, 0.72f, 86.68f, 0.0f, 1,
                         0.92f, 0.36f, 0.14f, 260.0, 0.0, 0.0, 0.0, 0.0, 0.0);
     } else if (preset_idx == 2) {
         /* Preset 2: Aero-X1 (Light High-TWR 2-Stage + Radial Boosters, ~10.4 km/s dv) */
@@ -460,23 +529,25 @@ static inline void sim_bp_build_preset(SimCraftBlueprint *bp, int32_t preset_idx
                         0.16f, 0.17f, 0.20f, 1250.0, 0.0, 380.0e3, 860.0e3, 240.0, 375.0);
         sim_bp_add_part(bp, SIM_PART_TANK, 2, 1.25f, 1.25f, 10.5f, 81.95f, 0.0f, 1,
                         0.92f, 0.93f, 0.95f, 3200.0, 48000.0, 0.0, 0.0, 0.0, 0.0);
-        sim_bp_add_part(bp, SIM_PART_DECOUPLER, 2, 0.625f, 0.625f, 0.75f, 92.45f, 0.0f, 1,
-                        0.16f, 0.17f, 0.20f, 120.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+        sim_bp_add_part(bp, SIM_PART_DECOUPLER, 2, 1.25f, 1.05f, 0.90f, 92.45f, 0.0f, 1,
+                        0.16f, 0.17f, 0.20f, 160.0, 0.0, 0.0, 0.0, 0.0, 0.0);
 
-        /* Stage 3: Lunar Lander + Heat Shield + Return Pod + Chute + 4 Telescopic Legs + 2 Solar Wings */
-        sim_bp_add_part(bp, SIM_PART_ENGINE, 3, 0.52f, 0.625f, 1.15f, 93.2f, 0.0f, 1,
+        /* Stage 3: Modernized Wide-Body Apollo/Artemis Lunar Lander
+         * - 4 Long Telescopic Legs extend 0.46 m BELOW engine bell (wide 7.8 m lunar stance!)
+         * - Compact low-CoM propellant bay + TPS Heat Shield + Crew Return Capsule + Chute + 2 Solar Wings */
+        sim_bp_add_part(bp, SIM_PART_ENGINE, 3, 0.56f, 0.76f, 1.15f, 93.35f, 0.0f, 1,
                         0.16f, 0.17f, 0.20f, 420.0, 0.0, 95.0e3, 210.0e3, 220.0, 355.0);
-        sim_bp_add_part(bp, SIM_PART_TANK, 3, 0.625f, 0.625f, 7.2f, 94.35f, 0.0f, 1,
+        sim_bp_add_part(bp, SIM_PART_TANK, 3, 1.05f, 1.05f, 4.65f, 94.50f, 0.0f, 1,
                         0.92f, 0.93f, 0.95f, 1100.0, 12000.0, 0.0, 0.0, 0.0, 0.0);
-        sim_bp_add_part(bp, SIM_PART_HEAT_SHIELD, 3, 0.65f, 0.625f, 0.34f, 101.55f, 0.0f, 1,
+        sim_bp_add_part(bp, SIM_PART_HEAT_SHIELD, 3, 1.08f, 1.05f, 0.34f, 99.15f, 0.0f, 1,
                         0.32f, 0.22f, 0.14f, 160.0, 0.0, 0.0, 0.0, 0.0, 0.0);
-        sim_bp_add_part(bp, SIM_PART_CAPSULE, 3, 0.625f, 0.312f, 1.45f, 101.89f, 0.0f, 1,
+        sim_bp_add_part(bp, SIM_PART_CAPSULE, 3, 1.05f, 0.42f, 2.15f, 99.49f, 0.0f, 1,
                         0.92f, 0.93f, 0.95f, 840.0, 0.0, 0.0, 0.0, 0.0, 0.0);
-        sim_bp_add_part(bp, SIM_PART_PARACHUTE, 3, 0.44f, 0.28f, 0.65f, 103.34f, 0.0f, 1,
+        sim_bp_add_part(bp, SIM_PART_PARACHUTE, 3, 0.46f, 0.28f, 0.62f, 101.64f, 0.0f, 1,
                         0.84f, 0.42f, 0.16f, 160.0, 0.0, 0.0, 0.0, 0.0, 0.0);
-        sim_bp_add_part(bp, SIM_PART_LANDING_LEG, 3, 0.22f, 0.12f, 2.55f, 94.60f, 0.72f, 4,
+        sim_bp_add_part(bp, SIM_PART_LANDING_LEG, 3, 0.24f, 0.14f, 2.85f, 94.25f, 1.06f, 4,
                         0.56f, 0.59f, 0.64f, 150.0, 0.0, 0.0, 0.0, 0.0, 0.0);
-        sim_bp_add_part(bp, SIM_PART_SOLAR_PANEL, 3, 0.20f, 0.20f, 1.85f, 98.20f, 0.68f, 2,
+        sim_bp_add_part(bp, SIM_PART_SOLAR_PANEL, 3, 0.22f, 0.22f, 1.95f, 97.10f, 1.08f, 2,
                         0.12f, 0.24f, 0.56f, 95.0, 0.0, 0.0, 0.0, 0.0, 0.0);
     } else {
         /* Preset 0 (Default): Orbital-9 (2-Stage Falcon-class LEO Launcher, ~10.1 km/s dv) */
@@ -779,6 +850,37 @@ static inline Quatd sim_quatd_from_basis(Vec3d x_ax, Vec3d y_ax, Vec3d z_ax) {
     return quatd_norm(q);
 }
 
+/* Shared 1:1 Telescopic Landing Leg Kinematics (guarantees visual footpads == 6-DOF physics contacts!) */
+static inline void sim_landing_leg_kinematics(float cx, float y0, float cz,
+                                              float dx, float dz, float leg_r, float leg_h,
+                                              float deploy,
+                                              float out_pivot[3], float out_knee[3], float out_foot[3],
+                                              float *out_pad_bottom_y) {
+    float df = sim_clampf(deploy, 0.0f, 1.0f);
+    float s_df = df * df * (3.0f - 2.0f * df);
+    float px = cx + dx * (leg_r * 0.28f);
+    float py = y0 + leg_h * 0.86f;
+    float pz = cz + dz * (leg_r * 0.28f);
+
+    /* Wide 36.7 deg deployed stance + 1.62x telescopic extension -> clears vacuum engine bell by ~0.46 m! */
+    float swing     = sim_lerpf(0.08f, 0.64f, s_df);
+    float total_len = leg_h * sim_lerpf(0.76f, 1.62f, s_df);
+    float upper_len = total_len * 0.54f;
+    float sin_a = sinf(swing), cos_a = cosf(swing);
+
+    if (out_pivot) { out_pivot[0] = px; out_pivot[1] = py; out_pivot[2] = pz; }
+    if (out_knee) {
+        out_knee[0] = px + dx * sin_a * upper_len;
+        out_knee[1] = py - cos_a * upper_len;
+        out_knee[2] = pz + dz * sin_a * upper_len;
+    }
+    float fx = px + dx * sin_a * total_len;
+    float fy = py - cos_a * total_len;
+    float fz = pz + dz * sin_a * total_len;
+    if (out_foot) { out_foot[0] = fx; out_foot[1] = fy; out_foot[2] = fz; }
+    if (out_pad_bottom_y) *out_pad_bottom_y = fy - 0.12f;
+}
+
 static inline void sim_vessel_refresh_telemetry(SimVessel *v, const SimSolarSystem *sys) {
     const SimCelestialBody *b = &sys->bodies[v->soi_body];
     double r = vec3d_len(v->rel_pos_m);
@@ -788,7 +890,20 @@ static inline void sim_vessel_refresh_telemetry(SimVessel *v, const SimSolarSyst
         gh = sim_terrain_height_body_rel(b, v->soi_body, v->rel_pos_m);
     }
     v->ground_height_m = gh;
-    v->altitude_m = r - (b->radius_m + gh);
+    double leg_drop_m = 0.0;
+    if (!v->is_rover && !v->is_station && v->gear_deploy > 0.15) {
+        double y_sh = sim_vessel_active_bottom_y(v);
+        for (int i = 0; i < v->bp.part_count; ++i) {
+            const SimPartSpec *p = &v->bp.parts[i];
+            if (p->stage_idx < v->current_stage || p->type != SIM_PART_LANDING_LEG) continue;
+            float py_bot = 0.0f;
+            sim_landing_leg_kinematics(p->radial_offset_m, p->y_bottom_m - (float)y_sh, 0.0f,
+                                       1.0f, 0.0f, p->radius_m, p->height_m, (float)v->gear_deploy,
+                                       NULL, NULL, NULL, &py_bot);
+            if ((double)(-py_bot) > leg_drop_m) leg_drop_m = (double)(-py_bot);
+        }
+    }
+    v->altitude_m = r - (b->radius_m + gh) - leg_drop_m;
     if (v->altitude_m < 0.0) v->altitude_m = 0.0;
 
     sim_sample_atmosphere(v->soi_body, (alt_msl > 0.0) ? alt_msl : 0.0, &v->atmo_density, &v->atmo_pressure_atm);
@@ -1444,29 +1559,22 @@ static inline void sim_rb_build_hull(const SimVessel *v, SimRbHull *h) {
     h->inv_iy = 1.0 / iy;
     h->inv_iz = 1.0 / ix;
 
-    /* 1. Deployed Landing Leg Footpads (EXACT match to sim_craft_add_landing_leg geometry!) */
+    /* 1. Deployed Landing Leg Footpads (EXACT 1:1 shared kinematics with sim_craft_add_landing_leg!) */
     if (has_legs && v->gear_deploy > 0.10) {
-        float df = sim_clampf((float)v->gear_deploy, 0.0f, 1.0f);
-        float s_df = df * df * (3.0f - 2.0f * df);
-        float swing = sim_lerpf(0.11f, 0.80f, s_df);
-        float sin_a = sinf(swing), cos_a = cosf(swing);
         for (int i = 0; i < v->bp.part_count; ++i) {
             const SimPartSpec *p = &v->bp.parts[i];
             if (p->stage_idx < v->current_stage || p->type != SIM_PART_LANDING_LEG) continue;
             int sym = (p->symmetry > 0) ? p->symmetry : 1;
             float y0 = p->y_bottom_m - (float)y_shift;
-            float leg_r = p->radius_m;
-            float leg_h = p->height_m;
-            float total_len = leg_h * sim_lerpf(0.76f, 1.38f, s_df);
             for (int s = 0; s < sym && h->count < 10U; ++s) {
                 double ang = 2.0 * SIM_PI * (double)s / (double)sym;
                 float dx = (float)cos(ang), dz = (float)sin(ang);
                 float cx = p->radial_offset_m * dx;
                 float cz = p->radial_offset_m * dz;
-                float fx = cx + dx * (leg_r * 0.25f) + dx * sin_a * total_len;
-                float fy = y0 + leg_h * 0.78f - cos_a * total_len - 0.10f;
-                float fz = cz + dz * (leg_r * 0.25f) + dz * sin_a * total_len;
-                sim_rb_add_pt(h, (double)fx, (double)fy, (double)fz, true, 1.65f);
+                float foot[3], pad_y = 0.0f;
+                sim_landing_leg_kinematics(cx, y0, cz, dx, dz, p->radius_m, p->height_m,
+                                           (float)v->gear_deploy, NULL, NULL, foot, &pad_y);
+                sim_rb_add_pt(h, (double)foot[0], (double)pad_y, (double)foot[2], true, 1.65f);
             }
         }
     }

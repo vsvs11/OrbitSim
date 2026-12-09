@@ -757,6 +757,11 @@ static void sm_populate_stock_catalog(SimModManager *mgr) {
                             1.85f, 0.48f, 3.60f, 4200.0, 0.0, 0, 0, 0, 0);
     if (e) { e->torque_knm = 18.0; e->electric_cap_ec = 200.0; e->monoprop_cap_kg = 180.0; }
 
+    e = sm_add_catalog_part(mgr, "pod_dragon", "Orion-X Crew Pod", "2.5m 4-crew deep-space capsule + IDSS nose",
+                            "Stock", SIM_CAT_PODS, SIM_SKIN_WHITE, SIM_PART_CAPSULE,
+                            1.25f, 0.42f, 2.75f, 2650.0, 0.0, 0, 0, 0, 0);
+    if (e) { e->torque_knm = 15.0; e->electric_cap_ec = 180.0; e->monoprop_cap_kg = 140.0; }
+
     e = sm_add_catalog_part(mgr, "probe_okto", "OKTO Probe Core", "Uncrewed autonomous avionics core",
                             "Stock", SIM_CAT_PODS, SIM_SKIN_GOLD_MLI, SIM_PART_CAPSULE,
                             0.45f, 0.45f, 0.55f, 120.0, 0.0, 0, 0, 0, 0);
@@ -828,6 +833,9 @@ static void sm_populate_stock_catalog(SimModManager *mgr) {
     sm_add_catalog_part(mgr, "eng_nerv", "LV-N Nerv Nuclear", "1.25m 800s Isp nuclear thermal transfer drive",
                         "Stock", SIM_CAT_ENGINES, SIM_SKIN_STEEL, SIM_PART_ENGINE,
                         0.58f, 0.625f, 2.65f, 2900.0, 0.0, 40.0e3, 160.0e3, 185.0, 800.0);
+    sm_add_catalog_part(mgr, "eng_draco_ntp", "DRACO-250 Nuclear", "2.5m 850s Isp heavy Mars/Jupiter NTP drive",
+                        "Stock", SIM_CAT_ENGINES, SIM_SKIN_STEEL, SIM_PART_ENGINE,
+                        1.10f, 1.25f, 3.85f, 6400.0, 0.0, 95.0e3, 520.0e3, 195.0, 850.0);
     e = sm_add_catalog_part(mgr, "srb_hammer", "RT-10 Hammer SRB", "Solid rocket booster (radial/inline)",
                             "Stock", SIM_CAT_ENGINES, SIM_SKIN_ORANGE, SIM_PART_BOOSTER,
                             0.625f, 0.625f, 9.0f, 1100.0, 14000.0, 680.0e3, 760.0e3, 255.0, 280.0);
@@ -855,19 +863,19 @@ static void sm_populate_stock_catalog(SimModManager *mgr) {
                             1.25f, 1.25f, 0.55f, 240.0, 0.0, 0, 0, 0, 0);
     if (e) { e->torque_knm = 35.0; }
     e = sm_add_catalog_part(mgr, "rcs_quad", "RV-105 RCS Thruster", "4-way MonoProp maneuvering block",
-                            "Stock", SIM_CAT_CONTROL, SIM_SKIN_STEEL, SIM_PART_FIN,
+                            "Stock", SIM_CAT_CONTROL, SIM_SKIN_STEEL, SIM_PART_RCS_BLOCK,
                             0.18f, 0.14f, 0.42f, 45.0, 0.0, 0, 0, 0, 0);
     if (e) { e->radial_attachable = true; e->stack_attachable = false; }
-    e = sm_add_catalog_part(mgr, "dock_jr", "Clamp-O-Tron Jr.", "0.625m magnetic docking port",
-                            "Stock", SIM_CAT_CONTROL, SIM_SKIN_STEEL, SIM_PART_DECOUPLER,
+    e = sm_add_catalog_part(mgr, "dock_jr", "Clamp-O-Tron Jr.", "0.625m IDSS magnetic docking port",
+                            "Stock", SIM_CAT_CONTROL, SIM_SKIN_STEEL, SIM_PART_DOCKING_PORT,
                             0.35f, 0.3125f, 0.30f, 80.0, 0.0, 0, 0, 0, 0);
     if (e) { e->is_docking_port = true; }
-    e = sm_add_catalog_part(mgr, "dock_std", "Clamp-O-Tron Port", "1.25m standard orbital docking port",
-                            "Stock", SIM_CAT_CONTROL, SIM_SKIN_STEEL, SIM_PART_DECOUPLER,
+    e = sm_add_catalog_part(mgr, "dock_std", "Clamp-O-Tron Port", "1.25m NASA IDSS orbital docking port",
+                            "Stock", SIM_CAT_CONTROL, SIM_SKIN_STEEL, SIM_PART_DOCKING_PORT,
                             0.625f, 0.60f, 0.42f, 180.0, 0.0, 0, 0, 0, 0);
     if (e) { e->is_docking_port = true; }
-    e = sm_add_catalog_part(mgr, "dock_sr", "Clamp-O-Tron Sr.", "2.5m heavy station docking ring",
-                            "Stock", SIM_CAT_CONTROL, SIM_SKIN_STEEL, SIM_PART_DECOUPLER,
+    e = sm_add_catalog_part(mgr, "dock_sr", "Clamp-O-Tron Sr.", "2.5m heavy ISS station docking ring",
+                            "Stock", SIM_CAT_CONTROL, SIM_SKIN_STEEL, SIM_PART_DOCKING_PORT,
                             1.25f, 1.20f, 0.55f, 420.0, 0.0, 0, 0, 0, 0);
     if (e) { e->is_docking_port = true; }
 
@@ -913,6 +921,10 @@ static void sm_populate_stock_catalog(SimModManager *mgr) {
                             "Stock", SIM_CAT_STRUCTURAL, SIM_SKIN_WHITE, SIM_PART_FAIRING,
                             1.30f, 0.18f, 6.20f, 650.0, 0.0, 0, 0, 0, 0);
     if (e) { e->is_fairing = true; e->eject_force_kn = 85.0; }
+    e = sm_add_catalog_part(mgr, "fairing_375", "AE-FF3 Heavy Fairing", "3.75m von Karman ogive clamshell fairing",
+                            "Stock", SIM_CAT_STRUCTURAL, SIM_SKIN_WHITE, SIM_PART_FAIRING,
+                            1.92f, 0.24f, 8.40f, 1450.0, 0.0, 0, 0, 0, 0);
+    if (e) { e->is_fairing = true; e->eject_force_kn = 140.0; }
 
     /* 6. AERO & GROUND (Lunar Landing Legs, Wings, Fins, Grid Fins, Wheels) */
     e = sm_add_catalog_part(mgr, "gear_leg_lt1", "LT-1 Micro Landing Leg", "Compact folding strut for probes & mini-landers",
@@ -965,14 +977,22 @@ static void sm_populate_stock_catalog(SimModManager *mgr) {
                             "Stock", SIM_CAT_UTILITY_SCIENCE, SIM_SKIN_CARBON, SIM_PART_SOLAR_PANEL,
                             0.28f, 0.28f, 3.10f, 260.0, 0.0, 0, 0, 0, 0);
     if (e) { e->radial_attachable = true; e->stack_attachable = false; e->is_solar_panel = true; e->power_gen_w = 280.0; }
-    e = sm_add_catalog_part(mgr, "power_rtg", "PB-NUK RTG", "Radioisotope generator for deep space (80W)",
-                            "Stock", SIM_CAT_UTILITY_SCIENCE, SIM_SKIN_STEEL, SIM_PART_FIN,
+    e = sm_add_catalog_part(mgr, "power_rtg", "PB-NUK MMRTG", "8-fin nuclear radioisotope generator (80W)",
+                            "Stock", SIM_CAT_UTILITY_SCIENCE, SIM_SKIN_STEEL, SIM_PART_RTG,
                             0.20f, 0.20f, 0.85f, 90.0, 0.0, 0, 0, 0, 0);
     if (e) { e->radial_attachable = true; e->power_gen_w = 80.0; }
-    e = sm_add_catalog_part(mgr, "sci_pack", "Orbital Science Bay", "Thermometer, Barometer & Seismometer pack",
-                            "Stock", SIM_CAT_UTILITY_SCIENCE, SIM_SKIN_GOLD_MLI, SIM_PART_TANK,
+    e = sm_add_catalog_part(mgr, "sci_pack", "Orbital Science Bay", "Compact sensor & experiment bay (1.25m)",
+                            "Stock", SIM_CAT_UTILITY_SCIENCE, SIM_SKIN_GOLD_MLI, SIM_PART_SCIENCE_LAB,
                             0.625f, 0.625f, 0.90f, 180.0, 0.0, 0, 0, 0, 0);
     if (e) { e->is_science = true; e->electric_cap_ec = 120.0; }
+    e = sm_add_catalog_part(mgr, "lab_science_xl", "MPL-250 Science Lab", "2.5m ISS-class lab w/ cupola & radiators",
+                            "Stock", SIM_CAT_UTILITY_SCIENCE, SIM_SKIN_WHITE, SIM_PART_SCIENCE_LAB,
+                            1.25f, 1.25f, 4.60f, 3400.0, 0.0, 0, 0, 0, 0);
+    if (e) { e->is_science = true; e->electric_cap_ec = 450.0; }
+    e = sm_add_catalog_part(mgr, "hab_lunar_base", "Luna-Hab Base Module", "2.5m pressurized lunar/orbital hab + airlock",
+                            "Stock", SIM_CAT_UTILITY_SCIENCE, SIM_SKIN_GOLD_MLI, SIM_PART_HAB_MODULE,
+                            1.25f, 1.25f, 4.20f, 3900.0, 0.0, 0, 0, 0, 0);
+    if (e) { e->electric_cap_ec = 500.0; e->monoprop_cap_kg = 120.0; }
 
     mgr->stock_part_count = mgr->catalog_count;
 }
@@ -1005,6 +1025,11 @@ static SimPartType sm_parse_part_type(const char *val) {
     if (strstr(low, "solar"))                        return SIM_PART_SOLAR_PANEL;
     if (strstr(low, "shield") || strstr(low, "heat")) return SIM_PART_HEAT_SHIELD;
     if (strstr(low, "raddec") || strstr(low, "pylon")) return SIM_PART_RADIAL_DECOUPLER;
+    if (strstr(low, "dock"))                           return SIM_PART_DOCKING_PORT;
+    if (strstr(low, "lab") || strstr(low, "sci"))      return SIM_PART_SCIENCE_LAB;
+    if (strstr(low, "hab"))                            return SIM_PART_HAB_MODULE;
+    if (strstr(low, "rtg"))                            return SIM_PART_RTG;
+    if (strstr(low, "rcs"))                            return SIM_PART_RCS_BLOCK;
     return SIM_PART_TANK;
 }
 

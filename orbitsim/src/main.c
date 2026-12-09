@@ -1805,7 +1805,7 @@ static bool vk_app_init(VkApp *app, const SimSolarSystem *sys, SimVessel *vessel
     uint32_t wflags = SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_SHOWN |
                       (init_fs ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0U);
     app->window = SDL_CreateWindow(
-        "OrbitSim [6.9.4-RoverWheels] | 3D VAB/SPH Hangar, Mods, Texturepacks & Orbital Docking",
+        "OrbitSim [7.0-UltraFleet] | 3D VAB/SPH Hangar, Mods, Texturepacks & Orbital Docking",
         SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
         (init_w >= 640) ? init_w : 1280, (init_h >= 400) ? init_h : 720,
         wflags
@@ -3744,14 +3744,15 @@ int main(int argc, char **argv) {
                                 world->name, sim_world_count_active(world));
                     }
                 } else if (key == SDLK_F1 || key == SDLK_F2 || key == SDLK_F3) {
-                    int32_t preset = (key == SDLK_F1) ? 0 : ((key == SDLK_F2) ? 1 : (shift ? 3 : 2));
+                    int32_t preset = (key == SDLK_F1) ? (shift ? 9 : 0)
+                                   : ((key == SDLK_F2) ? (shift ? 10 : 1) : (shift ? 3 : 2));
                     world->solar.warp_index = 0;
                     vstate.pad_body = SIM_BODY_EARTH;
                     sim_gnc_abort(&gnc);
                     sim_world_spawn_on_pad(world, SIM_BODY_EARTH, preset, NULL, true);
                     vstate.map_view_active = false;
                     interact.cam.mode = SIM_CAM_ORBIT;
-                    interact.cam.orbit_dist_m = (preset == 1) ? 145.0 : ((preset == 2) ? 82.0 : 105.0);
+                    interact.cam.orbit_dist_m = (preset == 1 || preset == 9) ? 155.0 : ((preset == 2 || preset == 10) ? 82.0 : 105.0);
                     act = sim_world_active(world);
                 } else if (key == SDLK_F6) {
                     int32_t preset = act ? act->vessel.preset_idx : 0;
@@ -4238,7 +4239,7 @@ int main(int argc, char **argv) {
             act = sim_world_active(world);
             char title[256];
             snprintf(title, sizeof(title),
-                     "OrbitSim [6.9.4-RoverWheels] | %.0f FPS | %s (%u) | %s | %s | Shd:%s | Blm:%s",
+                     "OrbitSim [7.0-UltraFleet] | %.0f FPS | %s (%u) | %s | %s | Shd:%s | Blm:%s",
                      vstate.fps, world->name, sim_world_count_active(world),
                      in_menu ? "MENU" : (in_vab ? "VAB/SPH" : (act ? act->name : "CRATER")),
                      sim_cam_mode_name(interact.cam.mode),

@@ -17,7 +17,7 @@
 #define SIM_WORLD_MAX_PARTICLES 1024U
 #define SIM_RCS_NOZZLE_COUNT   16U
 #define SIM_WORLD_SAVE_MAGIC   0x444C574FU /* "OWLD" */
-#define SIM_WORLD_SAVE_VERSION 6U
+#define SIM_WORLD_SAVE_VERSION 7U
 
 typedef enum {
     SIM_MISSION_MOON_ROVER = 0,   /* Lunokhod-X1 + parked Selena-2 Lander on Moon */
@@ -28,6 +28,8 @@ typedef enum {
     SIM_MISSION_MARS_FLYBY,       /* Low 25 km orbital pass over Martian canyons */
     SIM_MISSION_EUROPA_ROVER,     /* Cryo-Rover on Jupiter's icy moon Europa */
     SIM_MISSION_EARTH_PAD,        /* Heavy Selena-2 launchpad rollout on Earth */
+    SIM_MISSION_STARSHIP_PAD,     /* Stainless-steel Starship-Heavy on Earth pad */
+    SIM_MISSION_SOYUZ_ISS,        /* Soyuz-MS on Earth pad + ISS overhead at 408 km */
     SIM_MISSION_COUNT
 } SimMissionId;
 

@@ -689,15 +689,16 @@ static inline void sim_craft_tag_stage_nozzle(SimCraftMesh *m, uint32_t start_v,
     }
 }
 
-/* Multi-ring Rao parabolic nozzle bell with TVC gimbal rotation around throat pivot */
+/* High-Detail 7-Ring Rao Parabolic Nozzle Bell + 3 Raised Regenerative Cooling Stiffener Bands */
 static inline void sim_craft_add_parabolic_nozzle_tvc(SimCraftMesh *m, float cx, float y_exit, float cz,
                                                       float r_exit, float h_bell, uint32_t segs,
                                                       float gimbal_pitch_rad, float gimbal_yaw_rad) {
-    const uint32_t rings = 5;
-    const float prof_t[6] = { 0.00f, 0.20f, 0.44f, 0.70f, 0.87f, 1.00f };
-    const float prof_r[6] = { 1.00f, 0.88f, 0.68f, 0.42f, 0.34f, 0.48f };
+    const uint32_t rings = 7U;
+    const float prof_t[8] = { 0.00f, 0.08f, 0.22f, 0.40f, 0.58f, 0.74f, 0.88f, 1.00f };
+    const float prof_r[8] = { 1.00f, 0.96f, 0.86f, 0.71f, 0.54f, 0.39f, 0.33f, 0.48f };
 
-    if (!sim_craft_mesh_reserve(m, 2 * (rings + 1) * (segs + 1), 2 * rings * segs * 6)) return;
+    if (!sim_craft_mesh_reserve(m, 2U * (rings + 1U) * (segs + 1U) + 3U * (segs + 1U) * 4U,
+                                2U * rings * segs * 6U + 3U * segs * 18U)) return;
 
     bool do_rot = (fabsf(gimbal_pitch_rad) > 1.0e-4f || fabsf(gimbal_yaw_rad) > 1.0e-4f);
     float cp = cosf(gimbal_pitch_rad), sp = sinf(gimbal_pitch_rad);
@@ -706,7 +707,7 @@ static inline void sim_craft_add_parabolic_nozzle_tvc(SimCraftMesh *m, float cx,
 
     for (int side = 0; side < 2; ++side) {
         bool inner = (side == 1);
-        float r_scale = inner ? 0.93f : 1.0f;
+        float r_scale = inner ? 0.925f : 1.0f;
         float n_sign = inner ? -1.0f : 1.0f;
         uint32_t base = m->vertex_count;
 
@@ -714,11 +715,11 @@ static inline void sim_craft_add_parabolic_nozzle_tvc(SimCraftMesh *m, float cx,
             float y = y_exit + prof_t[ry] * h_bell;
             float r = r_exit * prof_r[ry] * r_scale;
 
-            uint32_t rp = (ry < rings) ? (ry + 1) : ry;
-            uint32_t rm = (ry > 0) ? (ry - 1) : 0;
+            uint32_t rp = (ry < rings) ? (ry + 1U) : ry;
+            uint32_t rm = (ry > 0U) ? (ry - 1U) : 0U;
             float dr = r_exit * (prof_r[rp] - prof_r[rm]);
             float dy = (prof_t[rp] - prof_t[rm]) * h_bell;
-            float nl = sqrtf(dr * dr + dy * dy);
+            float nl = sqrtf(dr * dr + dy * dy + 1e-10f);
             float nr = (dy / nl) * n_sign;
             float ny = (-dr / nl) * n_sign;
 
@@ -748,10 +749,10 @@ static inline void sim_craft_add_parabolic_nozzle_tvc(SimCraftMesh *m, float cx,
 
         for (uint32_t ry = 0; ry < rings; ++ry) {
             for (uint32_t ix = 0; ix < segs; ++ix) {
-                uint32_t v00 = base + ry * (segs + 1) + ix;
-                uint32_t v10 = base + (ry + 1) * (segs + 1) + ix;
-                uint32_t v01 = v00 + 1;
-                uint32_t v11 = v10 + 1;
+                uint32_t v00 = base + ry * (segs + 1U) + ix;
+                uint32_t v10 = base + (ry + 1U) * (segs + 1U) + ix;
+                uint32_t v01 = v00 + 1U;
+                uint32_t v11 = v10 + 1U;
                 if (!inner) {
                     m->indices[m->index_count++] = v00; m->indices[m->index_count++] = v01; m->indices[m->index_count++] = v11;
                     m->indices[m->index_count++] = v00; m->indices[m->index_count++] = v11; m->indices[m->index_count++] = v10;
@@ -760,6 +761,45 @@ static inline void sim_craft_add_parabolic_nozzle_tvc(SimCraftMesh *m, float cx,
                     m->indices[m->index_count++] = v00; m->indices[m->index_count++] = v10; m->indices[m->index_count++] = v11;
                 }
             }
+        }
+    }
+
+    /* 3 Raised Circumferential Regenerative-Cooling Stiffener Bands (F-1 / J-2 / Merlin style!) */
+    static const float band_t[3] = { 0.04f, 0.34f, 0.62f };
+    static const float band_r[3] = { 0.99f, 0.76f, 0.50f };
+    float bw = h_bell * 0.036f;
+    float bt = fmaxf(r_exit * 0.055f, 0.022f);
+    for (int b = 0; b < 3; ++b) {
+        float y0 = y_exit + band_t[b] * h_bell - bw * 0.5f;
+        float y1 = y0 + bw;
+        float rb = r_exit * band_r[b] + bt;
+        uint32_t bb = m->vertex_count;
+        for (uint32_t ix = 0; ix <= segs; ++ix) {
+            float ul = (float)ix / (float)segs;
+            double a = 2.0 * SIM_PI * (double)ul;
+            float sa = (float)sin(a), ca = (float)cos(a);
+            float tu, tv;
+            sim_craft_tile_uv(SIM_TILE_STEEL, ul, 0.5f, &tu, &tv);
+            for (int k = 0; k < 2; ++k) {
+                float lx = rb * sa, ly = ((k == 0) ? y0 : y1) - y_piv, lz = rb * ca;
+                float nx = sa, nyy = 0.0f, nz = ca;
+                float tx = ca, ty = 0.0f, tz = -sa;
+                if (do_rot) {
+                    sim_craft_rot_xy(&lx, &ly, &lz, cp, sp, cy, sy);
+                    sim_craft_rot_xy(&nx, &nyy, &nz, cp, sp, cy, sy);
+                    sim_craft_rot_xy(&tx, &ty, &tz, cp, sp, cy, sy);
+                }
+                SimCraftVertex *v = &m->vertices[m->vertex_count++];
+                v->pos[0] = cx + lx; v->pos[1] = y_piv + ly; v->pos[2] = cz + lz;
+                v->normal[0] = nx; v->normal[1] = nyy; v->normal[2] = nz;
+                v->tangent[0] = tx; v->tangent[1] = ty; v->tangent[2] = tz; v->tangent[3] = 1.0f;
+                v->uv[0] = tu; v->uv[1] = tv;
+            }
+        }
+        for (uint32_t ix = 0; ix < segs; ++ix) {
+            uint32_t p0 = bb + ix * 2U;
+            m->indices[m->index_count++] = p0; m->indices[m->index_count++] = p0 + 2U; m->indices[m->index_count++] = p0 + 3U;
+            m->indices[m->index_count++] = p0; m->indices[m->index_count++] = p0 + 3U; m->indices[m->index_count++] = p0 + 1U;
         }
     }
 }
@@ -894,46 +934,94 @@ static inline void sim_craft_add_sphere(SimCraftMesh *m, float cx, float cy, flo
     }
 }
 
-/* Titanium waffle grid fin (4 deployed around upper booster interstage) */
+/* Ultra-Detailed Titanium Waffle Grid Fin (Falcon 9 / SuperHeavy style w/ hydraulic actuator pod) */
 static inline void sim_craft_add_gridfin(SimCraftMesh *m, float hull_r, float y_center, int quad_idx) {
-    float span = hull_r * 0.82f;
-    float width = hull_r * 0.56f;
-    float depth = 0.24f;
-    float bar = 0.055f;
+    float span  = hull_r * 0.86f;
+    float width = hull_r * 0.60f;
+    float depth = 0.26f;
+    float bar   = 0.052f;
 
-    /* Axis-aligned placement at 0, 90, 180, 270 deg */
     bool along_x = (quad_idx % 2 == 0);
     float sgn = (quad_idx < 2) ? 1.0f : -1.0f;
-    float r_mid = hull_r + span * 0.5f + 0.14f;
+    float r_mid = hull_r + span * 0.5f + 0.16f;
 
-    /* Actuator hinge mount */
-    float hx = along_x ? sgn * (hull_r + 0.08f) : 0.0f;
-    float hz = along_x ? 0.0f : sgn * (hull_r + 0.08f);
-    sim_craft_add_box(m, hx, y_center, hz, 0.26f, 0.34f, 0.26f, SIM_TILE_STEEL);
+    /* Sloped aerodynamic hydraulic actuator fairing pod + titanium shaft */
+    float hx = along_x ? sgn * (hull_r + 0.06f) : 0.0f;
+    float hz = along_x ? 0.0f : sgn * (hull_r + 0.06f);
+    sim_craft_add_box(m, hx, y_center - 0.12f, hz,
+                      along_x ? 0.34f : 0.44f, 0.88f, along_x ? 0.44f : 0.34f, SIM_TILE_INTERSTAGE);
+    sim_craft_add_box(m, hx, y_center, hz,
+                      along_x ? 0.42f : 0.24f, 0.24f, along_x ? 0.24f : 0.42f, SIM_TILE_STEEL);
 
-    /* Outer waffle frame + 3x3 internal titanium lattice blades */
-    for (int i = 0; i < 4; ++i) {
-        float t = -0.5f + (float)i / 3.0f;
+    /* Outer waffle frame + 4x4 internal titanium lattice blades */
+    for (int i = 0; i < 5; ++i) {
+        float t = -0.5f + (float)i / 4.0f;
         float cx = along_x ? sgn * r_mid : t * width;
         float cz = along_x ? t * width : sgn * r_mid;
         float sx = along_x ? span : bar;
         float sz = along_x ? bar : span;
-        sim_craft_add_box(m, cx, y_center, cz, sx, depth, sz, SIM_TILE_STEEL);
+        sim_craft_add_box(m, cx, y_center, cz, sx, depth, sz, SIM_TILE_INTERSTAGE);
     }
-    for (int j = 0; j < 4; ++j) {
-        float t = (float)j / 3.0f;
-        float rad = hull_r + 0.14f + t * span;
-        float cx = along_x ? sgn * rad : 0.0f;
-        float cz = along_x ? 0.0f : sgn * rad;
+    for (int j = 0; j < 5; ++j) {
+        float t = (float)j / 4.0f;
+        float r_pos = hull_r + 0.16f + t * span;
+        float cx = along_x ? sgn * r_pos : 0.0f;
+        float cz = along_x ? 0.0f : sgn * r_pos;
         float sx = along_x ? bar : width;
         float sz = along_x ? width : bar;
         sim_craft_add_box(m, cx, y_center, cz, sx, depth, sz, SIM_TILE_STEEL);
     }
 }
 
-/* ============================================================================
- * High-Detail Multi-Stage Rocket Mesh (Clusters, Parabolic Bells, Pipes, GridFins)
- * ============================================================================ */
+/* Detailed Rocket Engine Bay Plumbing: Turbopump, Gas-Generator Exhaust Stub, Twin TVC Actuators & COPV Bottles */
+static inline void sim_craft_add_engine_plumbing(SimCraftMesh *m, float cx, float y_exit, float cz,
+                                                 float r_bell, float h_bell, float r_bulk,
+                                                 bool is_vacuum, bool add_copv) {
+    float y_throat = y_exit + h_bell * 0.82f;
+    float y_top    = y_exit + h_bell * 1.02f;
+    float r_th     = r_bell * 0.40f;
+
+    /* 1. Twin Hydraulic TVC Gimbal Actuators (90 deg apart, linking bulkhead to nozzle gimbal ring) */
+    for (int k = 0; k < 2; ++k) {
+        float ax = (k == 0) ? 1.0f : 0.0f;
+        float az = (k == 0) ? 0.0f : 1.0f;
+        Vec3f p_bulk = { cx + ax * fminf(r_bulk * 0.86f, r_bell * 1.15f), y_top, cz + az * fminf(r_bulk * 0.86f, r_bell * 1.15f) };
+        Vec3f p_bell = { cx + ax * (r_bell * 0.62f), y_exit + h_bell * 0.56f, cz + az * (r_bell * 0.62f) };
+        Vec3f p_mid  = { 0.5f * (p_bulk.x + p_bell.x), 0.5f * (p_bulk.y + p_bell.y), 0.5f * (p_bulk.z + p_bell.z) };
+        float ar = sim_clampf(r_bell * 0.075f, 0.032f, 0.095f);
+        sim_craft_add_strut(m, p_bulk, p_mid,  ar * 1.35f, 6, SIM_TILE_INTERSTAGE); /* Outer hydraulic cylinder */
+        sim_craft_add_strut(m, p_mid,  p_bell, ar * 0.80f, 6, SIM_TILE_STEEL);      /* Chrome piston rod */
+    }
+
+    /* 2. Turbopump Volute Housing + Gas-Generator Exhaust Duct (Merlin / F-1 / RL-10 signature!) */
+    float tp_r = sim_clampf(r_bell * 0.24f, 0.09f, 0.34f);
+    float tp_x = cx - r_th - tp_r * 0.72f;
+    float tp_z = cz + r_th * 0.35f;
+    sim_craft_add_frustum(m, tp_x, y_throat - tp_r * 0.5f, tp_z, tp_r, tp_r * 0.85f, tp_r * 1.35f, 10, SIM_TILE_STEEL, true, true);
+    /* Gas-generator / preburner exhaust pipe running down beside the main bell */
+    Vec3f gg_hi = { tp_x, y_throat, tp_z };
+    Vec3f gg_lo = { cx - r_bell * (is_vacuum ? 0.96f : 1.08f), y_exit + h_bell * (is_vacuum ? 0.22f : 0.04f), cz + r_bell * 0.24f };
+    sim_craft_add_strut(m, gg_hi, gg_lo, sim_clampf(r_bell * 0.085f, 0.032f, 0.13f), 8, SIM_TILE_INTERSTAGE);
+
+    /* 3. Curved LOX & Fuel High-Pressure Feed Ducts wrapping into combustion chamber */
+    Vec3f fd0 = { cx + r_th * 0.95f, y_top, cz - r_th * 0.85f };
+    Vec3f fd1 = { cx + r_th * 1.35f, y_throat, cz - r_th * 0.45f };
+    Vec3f fd2 = { cx + r_th * 0.85f, y_exit + h_bell * 0.70f, cz - r_th * 0.20f };
+    float fr = sim_clampf(r_bell * 0.07f, 0.028f, 0.10f);
+    sim_craft_add_strut(m, fd0, fd1, fr, 6, SIM_TILE_STEEL);
+    sim_craft_add_strut(m, fd1, fd2, fr, 6, SIM_TILE_STEEL);
+
+    /* 4. Optional Carbon-Wrapped Helium Pressurization COPV Spheres tucked in upper engine bay */
+    if (add_copv && r_bulk > r_bell * 0.85f) {
+        float cr = sim_clampf(r_bulk * 0.16f, 0.09f, 0.28f);
+        float c_rad = fmaxf(r_bulk * 0.76f, r_th + cr * 1.15f);
+        for (int c = 0; c < 2; ++c) {
+            float sgn = (c == 0) ? 1.0f : -1.0f;
+            sim_craft_add_sphere(m, cx + sgn * c_rad * 0.55f, y_top - cr * 0.45f, cz - c_rad * 0.72f,
+                                 cr, 6, 10, SIM_TILE_ORANGE);
+        }
+    }
+}
 
 static inline SimCraftTileId sim_craft_pick_part_tile(const SimPartSpec *p) {
     if (p->type == SIM_PART_CAPSULE)          return SIM_TILE_CAPSULE;
@@ -946,6 +1034,11 @@ static inline SimCraftTileId sim_craft_pick_part_tile(const SimPartSpec *p) {
     if (p->type == SIM_PART_SOLAR_PANEL)      return SIM_TILE_SOLAR_CELL;
     if (p->type == SIM_PART_HEAT_SHIELD)      return SIM_TILE_HEAT_SHIELD;
     if (p->type == SIM_PART_RADIAL_DECOUPLER) return SIM_TILE_STEEL;
+    if (p->type == SIM_PART_DOCKING_PORT)     return SIM_TILE_STEEL;
+    if (p->type == SIM_PART_SCIENCE_LAB)      return SIM_TILE_HULL_WHITE;
+    if (p->type == SIM_PART_HAB_MODULE)       return SIM_TILE_ORANGE;
+    if (p->type == SIM_PART_RTG)              return SIM_TILE_INTERSTAGE;
+    if (p->type == SIM_PART_RCS_BLOCK)        return SIM_TILE_STEEL;
     if (p->color[0] > 0.65f && p->color[1] < 0.55f && p->color[2] < 0.30f) return SIM_TILE_ORANGE;
     if (p->color[0] < 0.28f && p->color[1] < 0.28f && p->color[2] < 0.30f) return SIM_TILE_INTERSTAGE;
     if (p->color[0] < 0.68f && p->color[1] < 0.70f && p->color[2] < 0.74f && p->color[0] > 0.45f) return SIM_TILE_STEEL;
@@ -962,6 +1055,10 @@ static inline void sim_craft_add_parachute_canopy(SimCraftMesh *m, float cx, flo
     float h_dome   = r_canopy * (reefed ? 0.52f : 0.44f);
     float riser_h  = sim_lerpf(3.2f, reefed ? 9.5f : 14.5f, sqrtf(df)) * scale_base;
     float y_skirt  = y_attach + riser_h;
+
+    /* Swivel riser bridle harness collar + apex stabilization ring */
+    sim_craft_add_frustum(m, cx, y_attach, cz, pack_r * 0.46f, pack_r * 0.28f, 0.35f, 12, SIM_TILE_STEEL, true, true);
+    sim_craft_add_frustum(m, cx, y_skirt + h_dome - 0.08f, cz, r_canopy * 0.17f, r_canopy * 0.14f, 0.12f, 16, SIM_TILE_INTERSTAGE, true, true);
 
     /* 12 taut suspension shroud lines from pack collar to canopy skirt rim */
     const uint32_t lines = 12U;
@@ -1090,7 +1187,46 @@ static inline void sim_craft_add_obox(SimCraftMesh *m, Vec3f center,
     }
 }
 
-/* Kinematic Lunar/Planetary Telescopic Landing Leg (smoothly unfolds & extends deploy in [0..1]) */
+/* Swept Tapered Aerodynamic Delta Stabilizer Fin (Saturn V S-IC / Ariane / Soyuz style!) */
+static inline void sim_craft_add_delta_fin(SimCraftMesh *m, float cx, float y0, float cz,
+                                           float dir_x, float dir_z, float fin_h, float span_m) {
+    Vec3f rad = { dir_x, 0.0f, dir_z };
+    Vec3f tan = { -dir_z, 0.0f, dir_x };
+    Vec3f up  = { 0.0f, 1.0f, 0.0f };
+
+    float thick_root = sim_clampf(span_m * 0.13f, 0.11f, 0.34f);
+    float thick_tip  = thick_root * 0.45f;
+
+    /* 1. Aerodynamic root fairing fillet hugging the booster hull */
+    Vec3f root_c = { cx - rad.x * (span_m * 0.38f), y0 + fin_h * 0.52f, cz - rad.z * (span_m * 0.38f) };
+    sim_craft_add_obox(m, root_c, rad, up, tan, span_m * 0.36f, fin_h * 0.54f, thick_root * 1.35f, SIM_TILE_HULL_WHITE);
+
+    /* 2. Swept Tapered Airfoil Delta Blade built from 3 stacked swept chord panels (clean tapered silhouette!) */
+    for (int k = 0; k < 3; ++k) {
+        float t0 = (float)k / 3.0f;
+        float t1 = (float)(k + 1) / 3.0f;
+        float tm = 0.5f * (t0 + t1);
+        float seg_span = span_m * (t1 - t0);
+        float chord    = fin_h * sim_lerpf(0.96f, 0.34f, tm);
+        float thick    = sim_lerpf(thick_root, thick_tip, tm);
+        float r_off    = -span_m * 0.25f + span_m * tm;
+        float y_mid    = y0 + chord * 0.50f + fin_h * 0.04f * tm;
+        Vec3f pc = { cx + rad.x * r_off, y_mid, cz + rad.z * r_off };
+        SimCraftTileId ft = (k == 2) ? SIM_TILE_TOWER_RED : SIM_TILE_INTERSTAGE;
+        sim_craft_add_obox(m, pc, rad, up, tan, seg_span * 1.06f, chord * 0.50f, thick * 0.50f, ft);
+    }
+
+    /* 3. Swept Leading-Edge Titanium Thermal Spar & Aft Control Elevon Flap */
+    Vec3f le_root = { cx - rad.x * (span_m * 0.26f), y0 + fin_h * 0.98f, cz - rad.z * (span_m * 0.26f) };
+    Vec3f le_tip  = { cx + rad.x * (span_m * 0.78f), y0 + fin_h * 0.38f, cz + rad.z * (span_m * 0.78f) };
+    sim_craft_add_strut(m, le_root, le_tip, thick_tip * 0.65f, 6, SIM_TILE_STEEL);
+
+    Vec3f flap_c = { cx + rad.x * (span_m * 0.28f), y0 - 0.06f, cz + rad.z * (span_m * 0.28f) };
+    sim_craft_add_obox(m, flap_c, rad, up, tan, span_m * 0.78f, 0.14f, thick_tip * 0.55f, SIM_TILE_STEEL);
+}
+
+/* Ultra-Detailed Telescopic Planetary Landing Leg (Apollo LM / Blue Moon / Falcon 9 style)
+ * Uses shared sim_landing_leg_kinematics(...) -> 100% 1:1 visual-to-6DOF physics alignment! */
 static inline void sim_craft_add_landing_leg(SimCraftMesh *m, float cx, float y0, float cz,
                                              float dir_x, float dir_z, float leg_r, float leg_h,
                                              float deploy) {
@@ -1100,50 +1236,60 @@ static inline void sim_craft_add_landing_leg(SimCraftMesh *m, float cx, float y0
     Vec3f tan = { -dir_z, 0.0f, dir_x };
     Vec3f up  = { 0.0f, 1.0f, 0.0f };
 
-    float pod_h = leg_h * 0.42f;
-    Vec3f pod_c = { cx - rad.x * (leg_r * 0.35f), y0 + leg_h * 0.58f, cz - rad.z * (leg_r * 0.35f) };
-    sim_craft_add_obox(m, pod_c, rad, up, tan, leg_r * 0.72f, pod_h * 0.5f, leg_r * 0.68f, SIM_TILE_HULL_WHITE);
+    float piv_a[3], knee_a[3], foot_a[3], pad_bot_y = 0.0f;
+    sim_landing_leg_kinematics(cx, y0, cz, dir_x, dir_z, leg_r, leg_h, deploy,
+                               piv_a, knee_a, foot_a, &pad_bot_y);
+    Vec3f pivot = { piv_a[0], piv_a[1], piv_a[2] };
+    Vec3f knee  = { knee_a[0], knee_a[1], knee_a[2] };
+    Vec3f foot  = { foot_a[0], foot_a[1], foot_a[2] };
 
-    Vec3f pivot    = { cx + rad.x * (leg_r * 0.25f), y0 + leg_h * 0.78f, cz + rad.z * (leg_r * 0.25f) };
-    Vec3f brace_lo = { cx - rad.x * (leg_r * 0.10f), y0 + leg_h * 0.16f, cz - rad.z * (leg_r * 0.10f) };
+    /* 1. Aerodynamic Fairing Housing Pod + Gold MLI Thermal Hinge Collar */
+    float pod_h = leg_h * 0.44f;
+    Vec3f pod_c = { cx - rad.x * (leg_r * 0.30f), y0 + leg_h * 0.62f, cz - rad.z * (leg_r * 0.30f) };
+    sim_craft_add_obox(m, pod_c, rad, up, tan, leg_r * 0.78f, pod_h * 0.50f, leg_r * 0.76f, SIM_TILE_HULL_WHITE);
+    Vec3f mli_c = { pivot.x - rad.x * (leg_r * 0.14f), pivot.y - leg_h * 0.06f, pivot.z - rad.z * (leg_r * 0.14f) };
+    sim_craft_add_obox(m, mli_c, rad, up, tan, leg_r * 0.86f, leg_h * 0.10f, leg_r * 0.84f, SIM_TILE_ORANGE);
+    sim_craft_add_sphere(m, pivot.x, pivot.y, pivot.z, leg_r * 0.44f, 6, 8, SIM_TILE_STEEL);
 
-    float swing = sim_lerpf(0.11f, 0.80f, s_df);
-    float total_len = leg_h * sim_lerpf(0.76f, 1.38f, s_df);
-    float upper_len = total_len * 0.56f;
-    float sin_a = sinf(swing), cos_a = cosf(swing);
+    /* 2. Primary Telescopic Shock Strut: Carbon/Titanium Outer Cylinder + Oleo Chrome Inner Piston */
+    sim_craft_add_strut(m, pivot, knee, leg_r * 0.40f, 10, SIM_TILE_INTERSTAGE);
+    sim_craft_add_strut(m, knee,  foot, leg_r * 0.25f, 10, SIM_TILE_STEEL);
+    /* Dust-bellows compression collar at knee joint */
+    sim_craft_add_sphere(m, knee.x, knee.y, knee.z, leg_r * 0.46f, 6, 8, SIM_TILE_ORANGE);
 
-    Vec3f leg_dir = { rad.x * sin_a, -cos_a, rad.z * sin_a };
-    Vec3f knee = {
-        pivot.x + leg_dir.x * upper_len,
-        pivot.y + leg_dir.y * upper_len,
-        pivot.z + leg_dir.z * upper_len
-    };
-    Vec3f foot = {
-        pivot.x + leg_dir.x * total_len,
-        pivot.y + leg_dir.y * total_len,
-        pivot.z + leg_dir.z * total_len
-    };
+    /* 3. Secondary Upper Pneumatic Deployment Actuator Jack (top of pod -> mid outer strut) */
+    Vec3f jack_hi = { cx + rad.x * (leg_r * 0.18f), y0 + leg_h * 1.06f, cz + rad.z * (leg_r * 0.18f) };
+    Vec3f mid_leg = { 0.35f * pivot.x + 0.65f * knee.x, 0.35f * pivot.y + 0.65f * knee.y, 0.35f * pivot.z + 0.65f * knee.z };
+    sim_craft_add_strut(m, jack_hi, mid_leg, leg_r * 0.16f, 6, SIM_TILE_STEEL);
 
-    sim_craft_add_strut(m, pivot, knee, leg_r * 0.44f, 8, SIM_TILE_INTERSTAGE);
-    sim_craft_add_strut(m, knee, foot, leg_r * 0.28f, 8, SIM_TILE_STEEL);
+    /* 4. Dual Lower A-Frame Diagonal Drag Braces + Horizontal Cross-Tie Bar */
+    Vec3f brace_lo = { cx - rad.x * (leg_r * 0.08f), y0 + leg_h * 0.16f, cz - rad.z * (leg_r * 0.08f) };
+    Vec3f h_left  = { brace_lo.x - tan.x * (leg_r * 1.05f), brace_lo.y, brace_lo.z - tan.z * (leg_r * 1.05f) };
+    Vec3f h_right = { brace_lo.x + tan.x * (leg_r * 1.05f), brace_lo.y, brace_lo.z + tan.z * (leg_r * 1.05f) };
+    sim_craft_add_strut(m, h_left,  knee,    leg_r * 0.17f, 6, SIM_TILE_STEEL);
+    sim_craft_add_strut(m, h_right, knee,    leg_r * 0.17f, 6, SIM_TILE_STEEL);
+    /* Mid-span cross tie between lower A-frame arms */
+    Vec3f ml = { 0.5f * (h_left.x  + knee.x), 0.5f * (h_left.y  + knee.y), 0.5f * (h_left.z  + knee.z) };
+    Vec3f mr = { 0.5f * (h_right.x + knee.x), 0.5f * (h_right.y + knee.y), 0.5f * (h_right.z + knee.z) };
+    sim_craft_add_strut(m, ml, mr, leg_r * 0.11f, 6, SIM_TILE_INTERSTAGE);
 
-    for (int side = -1; side <= 1; side += 2) {
-        float s = (float)side;
-        Vec3f hull_pt = {
-            brace_lo.x + tan.x * (leg_r * 0.85f * s),
-            brace_lo.y,
-            brace_lo.z + tan.z * (leg_r * 0.85f * s)
-        };
-        sim_craft_add_strut(m, hull_pt, knee, leg_r * 0.18f, 6, SIM_TILE_STEEL);
+    /* 5. Articulated Gimbal Ankle + Dish-Shaped Crushable Honeycomb Footpad + Apollo Contact Probe! */
+    float pad_r = leg_r * sim_lerpf(0.95f, 1.95f, s_df);
+    sim_craft_add_frustum(m, foot.x, pad_bot_y, foot.z,
+                          pad_r, pad_r * 0.82f, 0.09f, 14, SIM_TILE_ORANGE, true, true);
+    sim_craft_add_frustum(m, foot.x, pad_bot_y + 0.08f, foot.z,
+                          pad_r * 0.82f, pad_r * 0.42f, 0.08f, 14, SIM_TILE_INTERSTAGE, true, true);
+    sim_craft_add_sphere(m, foot.x, foot.y + 0.05f, foot.z, leg_r * 0.34f, 6, 8, SIM_TILE_STEEL);
+
+    /* Apollo LM surface-contact sensor probe whisker extending angled off the deployed footpad */
+    if (s_df > 0.45f) {
+        Vec3f pr0 = { foot.x + rad.x * (pad_r * 0.88f), foot.y, foot.z + rad.z * (pad_r * 0.88f) };
+        Vec3f pr1 = { pr0.x  + rad.x * 0.16f, pad_bot_y + 0.04f, pr0.z + rad.z * 0.16f };
+        sim_craft_add_strut(m, pr0, pr1, 0.018f, 4, SIM_TILE_TOWER_WHT);
     }
-
-    float pad_r = leg_r * sim_lerpf(0.95f, 1.65f, s_df);
-    sim_craft_add_frustum(m, foot.x, foot.y - 0.10f, foot.z,
-                          pad_r, pad_r * 0.72f, 0.14f, 12, SIM_TILE_INTERSTAGE, true, true);
-    sim_craft_add_sphere(m, foot.x, foot.y + 0.04f, foot.z, leg_r * 0.34f, 6, 8, SIM_TILE_STEEL);
 }
 
-/* Animated Folding Accordion Solar Array */
+/* Ultra-Detailed Folding Accordion Solar Array (Twin-Rail Truss Mast + Panel Frames + Gimbal Yoke) */
 static inline void sim_craft_add_solar_panel(SimCraftMesh *m, float cx, float y0, float cz,
                                              float dir_x, float dir_z, float rad_m, float span_h,
                                              float deploy) {
@@ -1155,33 +1301,46 @@ static inline void sim_craft_add_solar_panel(SimCraftMesh *m, float cx, float y0
     float cy = y0 + span_h * 0.5f;
 
     if (span_h < 1.10f) {
+        /* Compact hull-mounted static PV array with silver perimeter bezel & terminal box */
         Vec3f pc = { cx + rad.x * 0.04f, cy, cz + rad.z * 0.04f };
-        sim_craft_add_obox(m, pc, rad, up, tan, 0.04f, span_h * 0.48f, span_h * 0.36f, SIM_TILE_SOLAR_CELL);
+        sim_craft_add_obox(m, pc, rad, up, tan, 0.03f, span_h * 0.50f, span_h * 0.39f, SIM_TILE_STEEL);
+        Vec3f cell_c = { cx + rad.x * 0.06f, cy, cz + rad.z * 0.06f };
+        sim_craft_add_obox(m, cell_c, rad, up, tan, 0.025f, span_h * 0.45f, span_h * 0.34f, SIM_TILE_SOLAR_CELL);
         return;
     }
 
-    Vec3f box_c = { cx - rad.x * 0.06f, cy, cz - rad.z * 0.06f };
-    float panel_w = sim_clampf(span_h * 0.36f, 0.42f, 1.25f);
-    sim_craft_add_obox(m, box_c, rad, up, tan, rad_m * 0.55f, panel_w * 0.52f, 0.18f, SIM_TILE_HULL_WHITE);
+    /* Protective launch fairing shroud canister + gold sun-tracking rotary drive hub */
+    float panel_w = sim_clampf(span_h * 0.38f, 0.46f, 1.32f);
+    Vec3f box_c = { cx - rad.x * 0.05f, cy, cz - rad.z * 0.05f };
+    sim_craft_add_obox(m, box_c, rad, up, tan, rad_m * 0.60f, panel_w * 0.56f, 0.22f, SIM_TILE_HULL_WHITE);
+    Vec3f hub_c = { cx + rad.x * (rad_m * 0.32f), cy, cz + rad.z * (rad_m * 0.32f) };
+    sim_craft_add_sphere(m, hub_c.x, hub_c.y, hub_c.z, sim_clampf(rad_m * 0.55f, 0.09f, 0.16f), 6, 8, SIM_TILE_ORANGE);
 
     if (s_df < 0.02f) {
-        Vec3f cap_c = { cx + rad.x * (rad_m * 0.50f), cy, cz + rad.z * (rad_m * 0.50f) };
-        sim_craft_add_obox(m, cap_c, rad, up, tan, 0.03f, panel_w * 0.46f, 0.16f, SIM_TILE_STEEL);
+        Vec3f cap_c = { cx + rad.x * (rad_m * 0.54f), cy, cz + rad.z * (rad_m * 0.54f) };
+        sim_craft_add_obox(m, cap_c, rad, up, tan, 0.035f, panel_w * 0.48f, 0.18f, SIM_TILE_STEEL);
         return;
     }
 
     int segs = (span_h > 2.4f) ? 6 : 4;
-    float seg_len = sim_clampf(span_h * 0.44f, 0.58f, 1.45f);
+    float seg_len = sim_clampf(span_h * 0.46f, 0.60f, 1.50f);
     float full_reach = (float)segs * seg_len;
-    float boom_len = 0.28f + full_reach * s_df;
+    float boom_len = 0.34f + full_reach * s_df;
 
-    Vec3f boom_start = { cx + rad.x * (rad_m * 0.45f), cy, cz + rad.z * (rad_m * 0.45f) };
-    Vec3f boom_end   = { boom_start.x + rad.x * boom_len, cy, boom_start.z + rad.z * boom_len };
-    sim_craft_add_strut(m, boom_start, boom_end, 0.045f, 6, SIM_TILE_STEEL);
+    /* Twin-rail triangular truss deployment mast + yoke struts! */
+    Vec3f b_root = { cx + rad.x * (rad_m * 0.42f), cy, cz + rad.z * (rad_m * 0.42f) };
+    float rail_off = panel_w * 0.24f;
+    for (int r = -1; r <= 1; r += 2) {
+        Vec3f p0 = { b_root.x, cy + (float)r * 0.06f, b_root.z };
+        Vec3f p1 = { b_root.x + rad.x * 0.34f, cy + (float)r * rail_off, b_root.z + rad.z * 0.34f };
+        Vec3f p2 = { b_root.x + rad.x * boom_len, cy + (float)r * rail_off, b_root.z + rad.z * boom_len };
+        sim_craft_add_strut(m, p0, p1, 0.026f, 6, SIM_TILE_ORANGE);
+        sim_craft_add_strut(m, p1, p2, 0.024f, 6, SIM_TILE_STEEL);
+    }
 
     float fold_ang = (1.0f - s_df) * 1.42f;
     float step_r = seg_len * cosf(fold_ang);
-    float cur_r = 0.28f;
+    float cur_r = 0.34f;
     for (int k = 0; k < segs; ++k) {
         float sgn = ((k & 1) == 0) ? 1.0f : -1.0f;
         float ca = cosf(fold_ang), sa = sinf(fold_ang) * sgn;
@@ -1189,46 +1348,401 @@ static inline void sim_craft_add_solar_panel(SimCraftMesh *m, float cx, float y0
         Vec3f seg_az = { -rad.x * sa + tan.x * ca, 0.0f, -rad.z * sa + tan.z * ca };
 
         float mid_r = cur_r + step_r * 0.5f;
-        float z_zig = 0.28f * seg_len * sinf(fold_ang);
-        Vec3f pc = {
-            boom_start.x + rad.x * mid_r + tan.x * z_zig,
-            cy,
-            boom_start.z + rad.z * mid_r + tan.z * z_zig
-        };
-        sim_craft_add_obox(m, pc, seg_ax, up, seg_az,
-                           seg_len * 0.48f, panel_w * 0.50f, 0.024f, SIM_TILE_SOLAR_CELL);
+        float z_zig = 0.26f * seg_len * sinf(fold_ang);
+        Vec3f pc = { b_root.x + rad.x * mid_r + tan.x * z_zig, cy, b_root.z + rad.z * mid_r + tan.z * z_zig };
+        /* Structural titanium outer frame + sapphire-blue PV blanket inset + gold hinge knuckle */
+        sim_craft_add_obox(m, pc, seg_ax, up, seg_az, seg_len * 0.49f, panel_w * 0.52f, 0.018f, SIM_TILE_STEEL);
+        sim_craft_add_obox(m, pc, seg_ax, up, seg_az, seg_len * 0.45f, panel_w * 0.46f, 0.028f, SIM_TILE_SOLAR_CELL);
+
+        Vec3f h_pt = { b_root.x + rad.x * (cur_r + step_r), cy, b_root.z + rad.z * (cur_r + step_r) };
+        sim_craft_add_obox(m, h_pt, rad, up, tan, 0.035f, panel_w * 0.54f, 0.045f, SIM_TILE_ORANGE);
         cur_r += step_r;
     }
 }
 
-/* Ablative Domed Reentry Heat Shield (Orion / Apollo TPS geometry) */
+/* Ultra-Detailed 4-Ring Curved Ablative TPS Reentry Heat Shield (Orion AVCOAT / Dragon PICA-X) */
 static inline void sim_craft_add_heat_shield(SimCraftMesh *m, float cx, float y0, float cz,
                                              float r_bot, float r_top, float h) {
-    float r_rim = fmaxf(r_bot, r_top) * 1.025f;
-    float dome_h = h * 0.42f;
-    sim_craft_add_frustum(m, cx, y0, cz, r_rim * 0.62f, r_rim, dome_h, 28, SIM_TILE_HEAT_SHIELD, true, false);
-    sim_craft_add_frustum(m, cx, y0 - dome_h * 0.28f, cz, r_rim * 0.22f, r_rim * 0.62f, dome_h * 0.30f, 24, SIM_TILE_HEAT_SHIELD, true, false);
-    sim_craft_add_frustum(m, cx, y0 + dome_h, cz, r_rim, r_top, h - dome_h, 28, SIM_TILE_STEEL, true, true);
+    float r_rim = fmaxf(r_bot, r_top) * 1.032f;
+    float dome_h = h * 0.52f;
+    /* Smooth 4-ring convex spherical-cap ablator profile */
+    sim_craft_add_frustum(m, cx, y0 - dome_h * 0.36f, cz, r_rim * 0.06f, r_rim * 0.34f, dome_h * 0.14f, 20, SIM_TILE_HEAT_SHIELD, true, true);
+    sim_craft_add_frustum(m, cx, y0 - dome_h * 0.22f, cz, r_rim * 0.34f, r_rim * 0.68f, dome_h * 0.22f, 28, SIM_TILE_HEAT_SHIELD, true, false);
+    sim_craft_add_frustum(m, cx, y0,                  cz, r_rim * 0.68f, r_rim * 0.94f, dome_h * 0.42f, 32, SIM_TILE_HEAT_SHIELD, true, false);
+    sim_craft_add_frustum(m, cx, y0 + dome_h * 0.42f, cz, r_rim * 0.94f, r_rim,         dome_h * 0.32f, 32, SIM_TILE_HEAT_SHIELD, true, false);
+    /* Dark carbon edge compression seal + brushed titanium separation flange + 8 perimeter latch bolts */
+    sim_craft_add_frustum(m, cx, y0 + dome_h * 0.72f, cz, r_rim * 1.008f, r_rim * 1.008f, h * 0.16f, 32, SIM_TILE_INTERSTAGE, true, true);
+    sim_craft_add_frustum(m, cx, y0 + dome_h * 0.86f, cz, r_rim * 0.995f, r_top,          fmaxf(h - dome_h * 0.86f, 0.08f), 32, SIM_TILE_STEEL, true, true);
+    for (int k = 0; k < 8; ++k) {
+        double a = 2.0 * SIM_PI * (double)k / 8.0;
+        sim_craft_add_box(m, cx + r_rim * 0.98f * (float)cos(a), y0 + dome_h * 0.82f, cz + r_rim * 0.98f * (float)sin(a),
+                          0.09f, 0.12f, 0.09f, SIM_TILE_STEEL);
+    }
 }
 
-/* Hydraulic Radial Decoupler Pylon (TT-38K / TT-70) with pyrotechnic warning band */
+/* Ultra-Detailed Hydraulic Radial Decoupler Pylon (TT-38K / TT-70) with Gussets & Dual Pistons */
 static inline void sim_craft_add_radial_decoupler(SimCraftMesh *m, float cx, float y0, float cz,
                                                   float dir_x, float dir_z, float rad_m, float h) {
     Vec3f rad = { dir_x, 0.0f, dir_z };
     Vec3f tan = { -dir_z, 0.0f, dir_x };
     Vec3f up  = { 0.0f, 1.0f, 0.0f };
     float cy = y0 + h * 0.5f;
-    Vec3f c_main = { cx - rad.x * (rad_m * 0.2f), cy, cz - rad.z * (rad_m * 0.2f) };
-    sim_craft_add_obox(m, c_main, rad, up, tan, rad_m * 0.95f, h * 0.46f, rad_m * 0.52f, SIM_TILE_STEEL);
-    sim_craft_add_obox(m, c_main, rad, up, tan, rad_m * 1.05f, h * 0.14f, rad_m * 0.58f, SIM_TILE_TOWER_RED);
-    Vec3f p_lo = { cx - rad.x * (rad_m * 0.9f), y0 + h * 0.18f, cz - rad.z * (rad_m * 0.9f) };
-    Vec3f q_lo = { cx + rad.x * (rad_m * 1.1f), y0 + h * 0.18f, cz + rad.z * (rad_m * 1.1f) };
-    Vec3f p_hi = { cx - rad.x * (rad_m * 0.9f), y0 + h * 0.82f, cz - rad.z * (rad_m * 0.9f) };
-    Vec3f q_hi = { cx + rad.x * (rad_m * 1.1f), y0 + h * 0.82f, cz + rad.z * (rad_m * 1.1f) };
-    sim_craft_add_strut(m, p_lo, q_lo, rad_m * 0.24f, 6, SIM_TILE_INTERSTAGE);
-    sim_craft_add_strut(m, p_hi, q_hi, rad_m * 0.24f, 6, SIM_TILE_INTERSTAGE);
+    Vec3f c_main = { cx - rad.x * (rad_m * 0.22f), cy, cz - rad.z * (rad_m * 0.22f) };
+    sim_craft_add_obox(m, c_main, rad, up, tan, rad_m * 0.95f, h * 0.48f, rad_m * 0.56f, SIM_TILE_STEEL);
+    sim_craft_add_obox(m, c_main, rad, up, tan, rad_m * 1.08f, h * 0.12f, rad_m * 0.62f, SIM_TILE_TOWER_RED);
+    /* Dual hydraulic pneumatic separation push-rods + angled diagonal shear struts */
+    Vec3f p_lo = { cx - rad.x * (rad_m * 0.95f), y0 + h * 0.16f, cz - rad.z * (rad_m * 0.95f) };
+    Vec3f q_lo = { cx + rad.x * (rad_m * 1.12f), y0 + h * 0.16f, cz + rad.z * (rad_m * 1.12f) };
+    Vec3f p_hi = { cx - rad.x * (rad_m * 0.95f), y0 + h * 0.84f, cz - rad.z * (rad_m * 0.95f) };
+    Vec3f q_hi = { cx + rad.x * (rad_m * 1.12f), y0 + h * 0.84f, cz + rad.z * (rad_m * 1.12f) };
+    sim_craft_add_strut(m, p_lo, q_lo, rad_m * 0.24f, 8, SIM_TILE_INTERSTAGE);
+    sim_craft_add_strut(m, p_hi, q_hi, rad_m * 0.24f, 8, SIM_TILE_INTERSTAGE);
+    sim_craft_add_strut(m, p_lo, q_hi, rad_m * 0.12f, 6, SIM_TILE_STEEL);
+    sim_craft_add_strut(m, p_hi, q_lo, rad_m * 0.12f, 6, SIM_TILE_STEEL);
 }
 
+/* Authentic 4-Nozzle Apollo / Orion RV-105 Quad RCS Thruster Cluster */
+static inline void sim_craft_add_rcs_quad(SimCraftMesh *m, float cx, float cy, float cz,
+                                          float dir_x, float dir_z, float scale) {
+    Vec3f rad = { dir_x, 0.0f, dir_z };
+    Vec3f tan = { -dir_z, 0.0f, dir_x };
+    Vec3f up  = { 0.0f, 1.0f, 0.0f };
+    float s = sim_clampf(scale, 0.08f, 0.36f);
+
+    /* Chamfered white/titanium manifold pod mounted flush against hull */
+    Vec3f pod_c = { cx + rad.x * (s * 0.52f), cy, cz + rad.z * (s * 0.52f) };
+    sim_craft_add_obox(m, pod_c, rad, up, tan, s * 0.65f, s * 0.72f, s * 0.72f, SIM_TILE_HULL_WHITE);
+    Vec3f base_c = { cx + rad.x * (s * 0.14f), cy, cz + rad.z * (s * 0.14f) };
+    sim_craft_add_obox(m, base_c, rad, up, tan, s * 0.22f, s * 0.92f, s * 0.92f, SIM_TILE_STEEL);
+
+    /* 4 Miniature Conical Thruster Nozzles (+Up, -Down, +Left, -Right) */
+    Vec3f dirs[4] = {
+        {  up.x,   up.y,   up.z },
+        { -up.x,  -up.y,  -up.z },
+        {  tan.x,  tan.y,  tan.z },
+        { -tan.x, -tan.y, -tan.z }
+    };
+    Vec3f hub = { cx + rad.x * (s * 0.78f), cy, cz + rad.z * (s * 0.78f) };
+    for (int k = 0; k < 4; ++k) {
+        Vec3f p0 = { hub.x + dirs[k].x * (s * 0.24f), hub.y + dirs[k].y * (s * 0.24f), hub.z + dirs[k].z * (s * 0.24f) };
+        Vec3f p1 = { hub.x + dirs[k].x * (s * 1.10f), hub.y + dirs[k].y * (s * 1.10f), hub.z + dirs[k].z * (s * 1.10f) };
+        sim_craft_add_strut(m, p0, p1, s * 0.20f, 8, SIM_TILE_NOZZLE);
+    }
+}
+
+/* Authentic NASA IDSS / International Docking Adapter (3 Alignment Petals + Capture Ring + Hatch) */
+static inline void sim_craft_add_docking_port(SimCraftMesh *m, float cx, float y0, float cz,
+                                              float r_bot, float r_top, float h) {
+    float r_out = fmaxf(r_bot, r_top);
+    float r_in  = r_out * 0.74f;
+    /* Bolted structural base flange + main cylindrical tunnel collar */
+    sim_craft_add_frustum(m, cx, y0, cz, r_out * 1.03f, r_out * 1.01f, h * 0.28f, 24, SIM_TILE_INTERSTAGE, true, true);
+    sim_craft_add_frustum(m, cx, y0 + h * 0.28f, cz, r_out * 0.95f, r_out * 0.88f, h * 0.44f, 24, SIM_TILE_STEEL, true, true);
+    /* Soft-capture ring + recessed inner pressurized hatch with glass viewport */
+    sim_craft_add_frustum(m, cx, y0 + h * 0.72f, cz, r_in * 1.08f, r_in * 1.04f, h * 0.22f, 24, SIM_TILE_HULL_WHITE, true, true);
+    sim_craft_add_frustum(m, cx, y0 + h * 0.74f, cz, r_in * 0.78f, r_in * 0.78f, h * 0.14f, 18, SIM_TILE_INTERSTAGE, true, true);
+    sim_craft_add_frustum(m, cx, y0 + h * 0.86f, cz, r_in * 0.28f, r_in * 0.24f, 0.05f, 12, SIM_TILE_CAPSULE, true, false);
+
+    /* 3 Iconic NASA IDSS Angled Alignment Guide Petals (120 deg apart) + Docking Target Cross */
+    for (int k = 0; k < 3; ++k) {
+        double a = (double)k * (2.0 * SIM_PI / 3.0) + 0.5236;
+        float ca = (float)cos(a), sa = (float)sin(a);
+        Vec3f rad = { ca, 0.0f, sa };
+        Vec3f tan = { -sa, 0.0f, ca };
+        Vec3f p_tilt = { -ca * 0.34f, 0.94f, -sa * 0.34f };
+        Vec3f r_tilt = {  ca * 0.94f, 0.34f,  sa * 0.94f };
+        Vec3f pc = { cx + ca * (r_in * 0.90f), y0 + h * 0.98f, cz + sa * (r_in * 0.90f) };
+        sim_craft_add_obox(m, pc, r_tilt, p_tilt, tan, 0.045f, fmaxf(h * 0.32f, 0.12f), r_in * 0.38f, SIM_TILE_STEEL);
+        /* Status alignment strobe latch at petal base */
+        sim_craft_add_box(m, cx + ca * (r_out * 0.92f), y0 + h * 0.68f, cz + sa * (r_out * 0.92f),
+                          0.07f, 0.07f, 0.07f, SIM_TILE_ORANGE);
+        (void)rad;
+    }
+}
+
+/* 5-Ring Aerodynamic von Karman Ogive Clamshell Payload Fairing (Falcon 9 / Ariane / Vulcan style) */
+static inline void sim_craft_add_fairing(SimCraftMesh *m, float cx, float y0, float cz,
+                                         float r_bot, float r_top, float h) {
+    /* Bolted metallic acoustic base ring */
+    float h_base = sim_clampf(h * 0.05f, 0.18f, 0.38f);
+    sim_craft_add_frustum(m, cx, y0, cz, r_bot * 1.02f, r_bot * 1.02f, h_base, 32, SIM_TILE_STEEL, true, true);
+
+    /* Smooth 5-segment von Karman ogive nose profile (straight payload cylinder -> curved ogive tip) */
+    static const float t_prof[6] = { 0.00f, 0.34f, 0.56f, 0.74f, 0.89f, 1.00f };
+    static const float r_prof[6] = { 1.00f, 1.00f, 0.89f, 0.68f, 0.38f, 0.06f };
+    float h_og = h - h_base;
+    for (int k = 0; k < 5; ++k) {
+        float ya = y0 + h_base + h_og * t_prof[k];
+        float hb = h_og * (t_prof[k + 1] - t_prof[k]);
+        float ra = r_bot * r_prof[k];
+        float rb = (k == 4) ? fmaxf(r_top * 0.45f, 0.06f) : (r_bot * r_prof[k + 1]);
+        SimCraftTileId ft = (k == 4) ? SIM_TILE_STEEL : SIM_TILE_HULL_WHITE;
+        sim_craft_add_frustum(m, cx, ya, cz, ra, rb, hb, 32, ft, (k == 4), (k == 0));
+    }
+
+    /* Twin vertical clamshell separation seam ribs & acoustic vent ports (at +/-X) */
+    for (int s = -1; s <= 1; s += 2) {
+        float sx = (float)s;
+        for (int k = 0; k < 4; ++k) {
+            Vec3f p0 = { cx + sx * (r_bot * r_prof[k] + 0.02f),     y0 + h_base + h_og * t_prof[k],     cz };
+            Vec3f p1 = { cx + sx * (r_bot * r_prof[k + 1] + 0.02f), y0 + h_base + h_og * t_prof[k + 1], cz };
+            sim_craft_add_strut(m, p0, p1, 0.036f, 4, SIM_TILE_INTERSTAGE);
+        }
+        /* Acoustic pressure-equalization vent port near lower fairing */
+        sim_craft_add_box(m, cx, y0 + h_base + h_og * 0.16f, cz + sx * (r_bot * 0.99f),
+                          0.34f, 0.24f, 0.08f, SIM_TILE_INTERSTAGE);
+    }
+}
+
+/* Authentic 8-Fin NASA MMRTG / PB-NUK Radioisotope Nuclear Generator */
+static inline void sim_craft_add_rtg(SimCraftMesh *m, float cx, float y0, float cz,
+                                     float dir_x, float dir_z, float rad_m, float h) {
+    Vec3f rad = { dir_x, 0.0f, dir_z };
+    Vec3f tan = { -dir_z, 0.0f, dir_x };
+    Vec3f up  = { 0.0f, 1.0f, 0.0f };
+    float r_core = sim_clampf(rad_m * 0.68f, 0.10f, 0.22f);
+    float rx = cx + dir_x * (r_core * 0.95f);
+    float rz = cz + dir_z * (r_core * 0.95f);
+
+    /* Bolted mounting saddle connecting RTG body to spacecraft hull */
+    Vec3f brk_c = { cx - dir_x * (r_core * 0.15f), y0 + h * 0.5f, cz - dir_z * (r_core * 0.15f) };
+    sim_craft_add_obox(m, brk_c, rad, up, tan, r_core * 0.95f, h * 0.34f, r_core * 0.62f, SIM_TILE_STEEL);
+
+    /* Dark plutonium-238 pressure casing + gold end caps */
+    sim_craft_add_frustum(m, rx, y0, cz + (rz - cz), r_core, r_core, h, 14, SIM_TILE_INTERSTAGE, true, true);
+    sim_craft_add_frustum(m, rx, y0 + h, rz, r_core * 0.94f, r_core * 0.65f, 0.10f, 14, SIM_TILE_ORANGE, true, true);
+    sim_craft_add_frustum(m, rx, y0 - 0.08f, rz, r_core * 0.68f, r_core * 0.94f, 0.08f, 14, SIM_TILE_STEEL, true, true);
+
+    /* 8 Radial Aluminum Heat-Rejection Cooling Fins */
+    for (int f = 0; f < 8; ++f) {
+        double fa = 2.0 * SIM_PI * (double)f / 8.0;
+        float ca = (float)cos(fa), sa = (float)sin(fa);
+        Vec3f fr = { ca, 0.0f, sa };
+        Vec3f ft = { -sa, 0.0f, ca };
+        float fin_span = r_core * 0.92f;
+        Vec3f fc = { rx + ca * (r_core + fin_span * 0.45f), y0 + h * 0.50f, rz + sa * (r_core + fin_span * 0.45f) };
+        sim_craft_add_obox(m, fc, fr, up, ft, fin_span * 0.52f, h * 0.44f, 0.016f, SIM_TILE_STEEL);
+    }
+}
+
+/* ISS-Class Pressurized Orbital Science Lab (Cupola Viewport + Twin White Radiators + Handrails + Dish) */
+static inline void sim_craft_add_science_lab(SimCraftMesh *m, float cx, float y0, float cz,
+                                             float r_bot, float r_top, float h) {
+    float r = fmaxf(r_bot, r_top);
+    bool is_large = (h > 2.2f);
+    SimCraftTileId main_tile = is_large ? SIM_TILE_HULL_WHITE : SIM_TILE_ORANGE;
+
+    /* Main pressurized cylinder + gold MLI thermal end cones + heavy docking end rings */
+    sim_craft_add_frustum(m, cx, y0, cz, r * 1.02f, r * 1.02f, 0.18f, 28, SIM_TILE_STEEL, true, true);
+    sim_craft_add_frustum(m, cx, y0 + 0.16f, cz, r, r, h - 0.32f, 28, main_tile, true, true);
+    sim_craft_add_frustum(m, cx, y0 + h - 0.18f, cz, r * 1.02f, r * 1.02f, 0.18f, 28, SIM_TILE_STEEL, true, true);
+    sim_craft_add_frustum(m, cx, y0 + 0.18f, cz, r * 1.015f, r * 1.015f, h * 0.10f, 28, SIM_TILE_ORANGE, true, true);
+    sim_craft_add_frustum(m, cx, y0 + h - 0.18f - h * 0.10f, cz, r * 1.015f, r * 1.015f, h * 0.10f, 28, SIM_TILE_ORANGE, true, true);
+
+    /* Side Cupola / Science Observation Window Bay (+Z) & Experiment Pallet (-Z) */
+    sim_craft_add_box(m, cx, y0 + h * 0.50f, cz + r * 0.96f, r * 0.62f, fminf(h * 0.42f, 1.15f), 0.28f, SIM_TILE_STEEL);
+    sim_craft_add_box(m, cx, y0 + h * 0.50f, cz + r * 1.08f, r * 0.44f, fminf(h * 0.28f, 0.72f), 0.10f, SIM_TILE_CAPSULE);
+    sim_craft_add_box(m, cx, y0 + h * 0.50f, cz - r * 0.98f, r * 0.72f, fminf(h * 0.50f, 1.45f), 0.32f, SIM_TILE_INTERSTAGE);
+
+    /* Twin White Thermal Rejection Radiator Panels + EVA Handrails on +/-X */
+    if (is_large) {
+        for (int s = -1; s <= 1; s += 2) {
+            float sx = (float)s;
+            sim_craft_add_box(m, cx + sx * (r + 0.42f), y0 + h * 0.50f, cz, 0.78f, h * 0.64f, 0.05f, SIM_TILE_TOWER_WHT);
+            /* Longitudinal EVA astronaut handrail bars */
+            Vec3f hr0 = { cx + sx * (r + 0.10f), y0 + h * 0.20f, cz + r * 0.42f };
+            Vec3f hr1 = { cx + sx * (r + 0.10f), y0 + h * 0.80f, cz + r * 0.42f };
+            sim_craft_add_strut(m, hr0, hr1, 0.025f, 4, SIM_TILE_ORANGE);
+        }
+        /* Compact High-Gain Telemetry Dish mounted on top shoulder */
+        sim_craft_add_frustum(m, cx, y0 + h * 0.76f, cz + r * 1.06f, 0.06f, 0.34f, 0.14f, 12, SIM_TILE_HULL_WHITE, true, true);
+    }
+}
+
+/* Pressurized Lunar / Deep-Space Habitat Base Module (Gold MLI + Airlock Porch + O2 Spheres + Windows) */
+static inline void sim_craft_add_hab_module(SimCraftMesh *m, float cx, float y0, float cz,
+                                            float r_bot, float r_top, float h) {
+    float r = fmaxf(r_bot, r_top);
+    /* Whipple micrometeoroid outer barrel wrapped in alternating gold MLI & white thermal blankets */
+    sim_craft_add_frustum(m, cx, y0, cz, r * 1.03f, r * 1.03f, 0.22f, 28, SIM_TILE_STEEL, true, true);
+    sim_craft_add_frustum(m, cx, y0 + 0.20f, cz, r, r, h * 0.28f, 28, SIM_TILE_ORANGE, true, true);
+    sim_craft_add_frustum(m, cx, y0 + 0.20f + h * 0.28f, cz, r * 1.015f, r * 1.015f, h * 0.42f, 28, SIM_TILE_HULL_WHITE, true, true);
+    sim_craft_add_frustum(m, cx, y0 + 0.20f + h * 0.70f, cz, r, r, h * 0.30f - 0.40f, 28, SIM_TILE_ORANGE, true, true);
+    sim_craft_add_frustum(m, cx, y0 + h - 0.22f, cz, r * 1.03f, r * 1.03f, 0.22f, 28, SIM_TILE_STEEL, true, true);
+
+    /* Forward Airlock Vestibule Hatch (+Z) + Twin Side Crew Observation Windows (+/-X) */
+    sim_craft_add_box(m, cx, y0 + h * 0.42f, cz + r * 1.02f, r * 0.72f, h * 0.46f, 0.42f, SIM_TILE_STEEL);
+    sim_craft_add_box(m, cx, y0 + h * 0.44f, cz + r * 1.24f, r * 0.50f, h * 0.34f, 0.08f, SIM_TILE_INTERSTAGE);
+    sim_craft_add_box(m, cx, y0 + h * 0.52f, cz + r * 1.28f, r * 0.22f, 0.26f, 0.05f, SIM_TILE_CAPSULE);
+    for (int s = -1; s <= 1; s += 2) {
+        sim_craft_add_box(m, cx + (float)s * (r * 0.98f), y0 + h * 0.54f, cz, 0.14f, 0.56f, 0.72f, SIM_TILE_STEEL);
+        sim_craft_add_box(m, cx + (float)s * (r * 1.04f), y0 + h * 0.54f, cz, 0.06f, 0.40f, 0.54f, SIM_TILE_CAPSULE);
+    }
+
+    /* 4 External Pressurized Oxygen / Water ECLSS Cryo Spheres tucked along aft bulkhead (-Z) */
+    for (int k = 0; k < 4; ++k) {
+        float sx = ((k & 1) ? 1.0f : -1.0f) * (r * 0.40f);
+        float sy = y0 + h * ((k < 2) ? 0.32f : 0.68f);
+        sim_craft_add_sphere(m, cx + sx, sy, cz - r * 1.04f, r * 0.24f, 6, 10, SIM_TILE_CRYO_TANK);
+    }
+}
+
+/* Ultra-Detailed Crew Capsules, Apollo LM Lander Cabins & Gold-MLI Autonomous Probe Cores */
+static inline void sim_craft_add_capsule_detailed(SimCraftMesh *m, float cx, float y0, float cz,
+                                                  float r_bot, float r_top, float h) {
+    /* Archetype 1: Compact Autonomous Satellite / Probe Core (OKTO / Voyager style) */
+    if (h < 0.85f) {
+        sim_craft_add_frustum(m, cx, y0, cz, r_bot * 1.02f, r_bot * 1.02f, h * 0.16f, 8, SIM_TILE_STEEL, true, true);
+        sim_craft_add_frustum(m, cx, y0 + h * 0.14f, cz, r_bot, r_top, h * 0.72f, 8, SIM_TILE_ORANGE, true, true);
+        sim_craft_add_frustum(m, cx, y0 + h * 0.84f, cz, r_top * 1.02f, r_top * 1.02f, h * 0.16f, 8, SIM_TILE_STEEL, true, true);
+        /* Star-tracker optical baffle + top mini HGA dish + 4 telemetry whip antennas */
+        sim_craft_add_frustum(m, cx, y0 + h, cz, r_top * 0.14f, r_top * 0.58f, 0.18f, 12, SIM_TILE_HULL_WHITE, true, true);
+        for (int k = 0; k < 4; ++k) {
+            double a = 0.25 * SIM_PI + 0.5 * SIM_PI * (double)k;
+            float ca = (float)cos(a), sa = (float)sin(a);
+            Vec3f p0 = { cx + r_top * 0.90f * ca, y0 + h * 0.85f, cz + r_top * 0.90f * sa };
+            Vec3f p1 = { cx + (r_top + 0.45f) * ca, y0 + h + 0.35f, cz + (r_top + 0.45f) * sa };
+            sim_craft_add_strut(m, p0, p1, 0.015f, 4, SIM_TILE_STEEL);
+        }
+        return;
+    }
+
+    /* Archetype 2: Wide-Top Apollo LM-Style Lunar Lander Cabin (Mk2 Lander Can) */
+    if (r_top > r_bot * 0.70f) {
+        sim_craft_add_frustum(m, cx, y0, cz, r_bot, r_bot * 0.98f, h * 0.28f, 12, SIM_TILE_ORANGE, true, true);
+        sim_craft_add_frustum(m, cx, y0 + h * 0.28f, cz, r_bot * 0.98f, r_top, h * 0.58f, 12, SIM_TILE_HULL_WHITE, true, true);
+        sim_craft_add_docking_port(m, cx, y0 + h * 0.84f, cz, r_top * 0.65f, r_top * 0.58f, h * 0.18f);
+        /* Twin slanted Apollo LM forward observation windows + crew hatch + porch rail */
+        for (int s = -1; s <= 1; s += 2) {
+            sim_craft_add_box(m, cx + (float)s * (r_bot * 0.36f), y0 + h * 0.64f, cz + r_bot * 0.92f,
+                              r_bot * 0.28f, h * 0.18f, 0.10f, SIM_TILE_CAPSULE);
+        }
+        sim_craft_add_box(m, cx, y0 + h * 0.38f, cz + r_bot * 0.95f, r_bot * 0.46f, h * 0.32f, 0.14f, SIM_TILE_INTERSTAGE);
+        /* 4 Authentic 4-Nozzle Apollo LM RCS Quads on outer corners */
+        for (int q = 0; q < 4; ++q) {
+            double qa = 0.25 * SIM_PI + 0.5 * SIM_PI * (double)q;
+            float ca = (float)cos(qa), sa = (float)sin(qa);
+            sim_craft_add_rcs_quad(m, cx + r_bot * 0.96f * ca, y0 + h * 0.56f, cz + r_bot * 0.96f * sa,
+                                   ca, sa, sim_clampf(r_bot * 0.14f, 0.12f, 0.22f));
+        }
+        return;
+    }
+
+    /* Archetype 3: Conical Orion / Crew Dragon / Apollo Command Module */
+    float sm_h   = h * 0.20f;
+    float cap_h  = h * 0.68f;
+    float dock_h = h * 0.12f;
+    float r_mid  = r_bot * 0.97f;
+    float r_neck = fmaxf(r_top * 1.25f, r_bot * 0.32f);
+
+    /* 1. Service Module Adapter Collar + Umbilical Panel + 4 True 4-Nozzle RCS Thruster Quads */
+    sim_craft_add_frustum(m, cx, y0, cz, r_bot, r_mid, sm_h, 32, SIM_TILE_INTERSTAGE, true, true);
+    sim_craft_add_frustum(m, cx, y0 + sm_h - 0.08f, cz, r_mid * 1.02f, r_mid * 1.02f, 0.10f, 32, SIM_TILE_STEEL, true, true);
+    sim_craft_add_box(m, cx, y0 + sm_h * 0.52f, cz - r_mid * 0.98f, r_mid * 0.34f, sm_h * 0.62f, 0.12f, SIM_TILE_STEEL);
+    for (int q = 0; q < 4; ++q) {
+        double qa = 0.25 * SIM_PI + 0.5 * SIM_PI * (double)q;
+        float ca = (float)cos(qa), sa = (float)sin(qa);
+        sim_craft_add_rcs_quad(m, cx + r_mid * 0.96f * ca, y0 + sm_h * 0.52f, cz + r_mid * 0.96f * sa,
+                               ca, sa, sim_clampf(r_bot * 0.12f, 0.09f, 0.24f));
+    }
+
+    /* 2. Conical Crew Pressure Vessel (32-seg smooth hull) */
+    sim_craft_add_frustum(m, cx, y0 + sm_h, cz, r_mid, r_neck, cap_h, 32, SIM_TILE_CAPSULE, true, true);
+
+    /* 3. Beveled Cockpit Observation Windows (Front Pilot Pair + 2 Side Viewports) & Recessed Crew Hatch! */
+    float slope_r = r_mid - r_neck;
+    float sl_len  = sqrtf(slope_r * slope_r + cap_h * cap_h + 1e-6f);
+    float sin_s   = slope_r / sl_len;
+    float cos_s   = cap_h   / sl_len;
+
+    /* Forward pilot windows at +Z (y = 60% of cabin) + 2 side windows at +/-70 deg */
+    static const float win_ang[3] = { 0.0f, 1.22f, -1.22f };
+    for (int w = 0; w < 3; ++w) {
+        float sa = sinf(win_ang[w]), ca = cosf(win_ang[w]);
+        float wt = (w == 0) ? 0.56f : 0.46f;
+        float rw = sim_lerpf(r_mid, r_neck, wt);
+        float yw = y0 + sm_h + cap_h * wt;
+        Vec3f w_nrm = { sa * cos_s, sin_s, ca * cos_s };
+        Vec3f w_up  = { -sa * sin_s, cos_s, -ca * sin_s };
+        Vec3f w_tan = { ca, 0.0f, -sa };
+        Vec3f wc    = { cx + sa * (rw + 0.015f), yw, cz + ca * (rw + 0.015f) };
+        float ww = r_bot * ((w == 0) ? 0.26f : 0.18f);
+        float wh = cap_h * 0.13f;
+        sim_craft_add_obox(m, wc, w_nrm, w_up, w_tan, 0.045f, wh * 1.18f, ww * 1.18f, SIM_TILE_STEEL);
+        Vec3f wg = { wc.x + w_nrm.x * 0.025f, wc.y + w_nrm.y * 0.025f, wc.z + w_nrm.z * 0.025f };
+        sim_craft_add_obox(m, wg, w_nrm, w_up, w_tan, 0.028f, wh * 0.88f, ww * 0.88f, SIM_TILE_INTERSTAGE);
+    }
+
+    /* Side Crew Ingress Hatch at +180 deg (-Z) with titanium perimeter frame & handle */
+    {
+        float ht = 0.38f;
+        float rh = sim_lerpf(r_mid, r_neck, ht);
+        float yh = y0 + sm_h + cap_h * ht;
+        Vec3f h_nrm = { 0.0f, sin_s, -cos_s };
+        Vec3f h_up  = { 0.0f, cos_s,  sin_s };
+        Vec3f h_tan = { -1.0f, 0.0f,  0.0f };
+        Vec3f hc    = { cx, yh, cz - (rh + 0.018f) };
+        sim_craft_add_obox(m, hc, h_nrm, h_up, h_tan, 0.05f, cap_h * 0.24f, r_bot * 0.26f, SIM_TILE_STEEL);
+        Vec3f hi = { hc.x + h_nrm.x * 0.026f, hc.y + h_nrm.y * 0.026f, hc.z + h_nrm.z * 0.026f };
+        sim_craft_add_obox(m, hi, h_nrm, h_up, h_tan, 0.03f, cap_h * 0.19f, r_bot * 0.21f, SIM_TILE_HULL_WHITE);
+    }
+
+    /* 4. Top NASA IDSS Docking Collar + S-Band Telemetry Whip Antenna */
+    sim_craft_add_docking_port(m, cx, y0 + sm_h + cap_h, cz, r_neck * 0.96f, r_top * 0.95f, dock_h);
+    Vec3f ant0 = { cx + r_neck * 0.88f, y0 + sm_h + cap_h * 0.92f, cz };
+    Vec3f ant1 = { cx + r_neck * 1.18f, y0 + h + 0.35f,            cz };
+    sim_craft_add_strut(m, ant0, ant1, 0.018f, 4, SIM_TILE_STEEL);
+}
+
+/* Authentic NERVA / DRACO Nuclear Thermal Rocket Engine (Reactor Drum + Shadow Shield + Long Carbon Bell) */
+static inline void sim_craft_add_nuclear_engine(SimCraftMesh *m, float cx, float y0, float cz,
+                                                float r_bot, float r_top, float h,
+                                                float gp, float gy) {
+    /* 1. Tungsten Shadow Radiation Shield Disc + Reactor Pressure Vessel Drum */
+    float h_shield = h * 0.14f;
+    float h_react  = h * 0.32f;
+    float h_bell   = h * 0.56f;
+    float y_react  = y0 + h_bell;
+    float y_shield = y_react + h_react - 0.04f;
+    float r_react  = r_top * 0.78f;
+
+    sim_craft_add_frustum(m, cx, y_shield, cz, r_top * 0.98f, r_top, h_shield, 24, SIM_TILE_INTERSTAGE, true, true);
+    sim_craft_add_frustum(m, cx, y_react,  cz, r_react, r_react * 1.04f, h_react, 24, SIM_TILE_STEEL, true, true);
+    /* Yellow-gold nuclear warning band + 8 external control-drum actuator housings around reactor */
+    sim_craft_add_frustum(m, cx, y_react + h_react * 0.42f, cz, r_react * 1.045f, r_react * 1.045f, h_react * 0.16f, 24, SIM_TILE_ORANGE, true, true);
+    for (int k = 0; k < 8; ++k) {
+        double a = 2.0 * SIM_PI * (double)k / 8.0;
+        float ca = (float)cos(a), sa = (float)sin(a);
+        sim_craft_add_frustum(m, cx + r_react * 1.02f * ca, y_react + 0.06f, cz + r_react * 1.02f * sa,
+                              r_react * 0.11f, r_react * 0.11f, h_react * 0.88f, 6, SIM_TILE_INTERSTAGE, true, true);
+    }
+
+    /* 2. Extra-Long High-Expansion Liquid-Hydrogen Carbon-Carbon Nozzle + Turbopump Loop */
+    sim_craft_add_parabolic_nozzle_tvc(m, cx, y0, cz, r_bot * 0.82f, h_bell, 20, gp, gy);
+    sim_craft_add_engine_plumbing(m, cx, y0, cz, r_bot * 0.82f, h_bell, r_react, true, false);
+}
+
+/* Authentic Dawn / Hall-Effect Deep-Space Ion Thruster (Xenon Collar + Ceramic Channel + Cathode) */
+static inline void sim_craft_add_ion_engine(SimCraftMesh *m, float cx, float y0, float cz,
+                                            float r_bot, float r_top, float h) {
+    float r = fmaxf(r_bot, r_top);
+    /* Power-processing unit collar + xenon feed manifold */
+    sim_craft_add_frustum(m, cx, y0 + h * 0.44f, cz, r * 0.96f, r, h * 0.56f, 20, SIM_TILE_STEEL, true, true);
+    /* Concentric magnetic keeper outer shroud + glowing ceramic Hall discharge channel */
+    sim_craft_add_frustum(m, cx, y0 + h * 0.06f, cz, r * 0.92f, r * 0.96f, h * 0.38f, 20, SIM_TILE_INTERSTAGE, true, true);
+    sim_craft_add_frustum(m, cx, y0,             cz, r * 0.72f, r * 0.78f, h * 0.14f, 20, SIM_TILE_SOLAR_CELL, true, true);
+    /* Central hollow cathode neutralizer + 6 radial magnetic pole radiator fins */
+    sim_craft_add_frustum(m, cx, y0 - 0.04f, cz, r * 0.18f, r * 0.24f, h * 0.36f, 10, SIM_TILE_ORANGE, true, true);
+    for (int k = 0; k < 6; ++k) {
+        double a = 2.0 * SIM_PI * (double)k / 6.0;
+        float ca = (float)cos(a), sa = (float)sin(a);
+        Vec3f fr = { ca, 0.0f, sa };
+        Vec3f ft = { -sa, 0.0f, ca };
+        Vec3f up = { 0.0f, 1.0f, 0.0f };
+        Vec3f fc = { cx + ca * (r * 1.02f), y0 + h * 0.52f, cz + sa * (r * 1.02f) };
+        sim_craft_add_obox(m, fc, fr, up, ft, r * 0.16f, h * 0.34f, 0.025f, SIM_TILE_STEEL);
+    }
+}
 
 /* Faceted angular 3D planetary rock / cryo-ice / volcanic boulder (tagged tangent.w = -4.5 - surfType) */
 static inline void sim_craft_add_rock_boulder(SimCraftMesh *m, float cx, float cy, float cz,
@@ -1783,64 +2297,145 @@ static inline void sim_craft_add_rover_mesh(SimCraftMesh *m, const SimVessel *v)
     }
 }
 
-/* Detailed Modular Orbital Space Stations (0 = ISS 38m, 1 = Lunar Gateway 24m) */
+/* Ultra-Detailed Modular Orbital Space Stations (0 = ISS 38m, 1 = Lunar Gateway 24m)
+ * Features: open X-braced steel space-frame truss, Canadarm2/3 robotic arm, NASA IDSS ports,
+ * berthed visiting crew spacecraft, 7-window Cupola & ribbed articulated solar wings! */
 static inline void sim_craft_add_station_mesh(SimCraftMesh *m, const SimVessel *v) {
     float sol_f = sim_clampf((float)v->solar_deploy, 0.05f, 1.0f);
 
     if (v->station_variant == 1U) {
-        sim_craft_add_frustum(m, 0.0f, 0.0f, 0.0f, 1.55f, 1.65f, 4.4f, 20, SIM_TILE_ORANGE, true, true);
-        sim_craft_add_parabolic_nozzle(m,  0.55f, -0.75f,  0.0f, 0.35f, 0.80f, 10);
-        sim_craft_add_parabolic_nozzle(m, -0.55f, -0.75f,  0.0f, 0.35f, 0.80f, 10);
-        sim_craft_add_frustum(m, 0.0f, 4.4f, 0.0f, 1.65f, 1.65f, 5.8f, 24, SIM_TILE_HULL_WHITE, true, true);
-        sim_craft_add_frustum(m, 0.0f, 4.4f, 0.0f, 1.72f, 1.72f, 0.35f, 24, SIM_TILE_STEEL, true, true);
-        sim_craft_add_frustum(m, 0.0f, 9.8f, 0.0f, 1.72f, 1.72f, 0.35f, 24, SIM_TILE_STEEL, true, true);
-        sim_craft_add_box(m, 0.0f, 7.2f,  2.4f, 1.35f, 1.35f, 1.9f, SIM_TILE_STEEL);
-        sim_craft_add_box(m, 0.0f, 7.2f, -2.2f, 1.20f, 1.20f, 1.6f, SIM_TILE_INTERSTAGE);
-        sim_craft_add_frustum(m, 0.0f, 10.2f, 0.0f, 1.75f, 1.75f, 4.6f, 24, SIM_TILE_HULL_WHITE, true, true);
-        sim_craft_add_frustum(m, 0.0f, 14.8f, 0.0f, 1.15f, 0.82f, 1.1f, 20, SIM_TILE_STEEL, true, true);
-        float wing_len = 11.2f * sol_f;
+        /* ==================== LUNAR GATEWAY (DEEP-SPACE LUNAR STATION) ==================== */
+        sim_craft_add_frustum(m, 0.0f, 0.0f, 0.0f, 1.55f, 1.68f, 4.4f, 24, SIM_TILE_ORANGE, true, true);
+        sim_craft_add_frustum(m, 0.0f, 0.0f, 0.0f, 1.62f, 1.62f, 0.25f, 24, SIM_TILE_STEEL, true, true);
+        for (int ie = 0; ie < 4; ++ie) {
+            double ea = 0.25 * SIM_PI + 0.5 * SIM_PI * (double)ie;
+            sim_craft_add_ion_engine(m, 0.85f * (float)cos(ea), -0.68f, 0.85f * (float)sin(ea), 0.34f, 0.38f, 0.72f);
+        }
+
+        sim_craft_add_frustum(m, 0.0f, 4.4f, 0.0f, 1.68f, 1.68f, 5.8f, 28, SIM_TILE_HULL_WHITE, true, true);
+        sim_craft_add_frustum(m, 0.0f, 4.4f, 0.0f, 1.76f, 1.76f, 0.34f, 28, SIM_TILE_STEEL, true, true);
+        sim_craft_add_frustum(m, 0.0f, 9.85f, 0.0f, 1.76f, 1.76f, 0.34f, 28, SIM_TILE_STEEL, true, true);
+        sim_craft_add_box(m, 0.0f, 7.2f,  2.35f, 1.40f, 1.40f, 1.75f, SIM_TILE_STEEL);
+        sim_craft_add_box(m, 0.0f, 7.2f, -2.15f, 1.25f, 1.25f, 1.50f, SIM_TILE_INTERSTAGE);
+        for (int s = -1; s <= 1; s += 2) {
+            float sx = (float)s;
+            sim_craft_add_box(m, sx * 3.8f, 8.2f, 0.0f, 4.0f, 0.06f, 1.75f, SIM_TILE_TOWER_WHT);
+            sim_craft_add_box(m, sx * 3.8f, 8.2f, 0.0f, 4.0f, 0.11f, 0.14f, SIM_TILE_STEEL);
+        }
+
+        sim_craft_add_frustum(m, 0.0f, 10.2f, 0.0f, 1.78f, 1.78f, 4.6f, 28, SIM_TILE_HULL_WHITE, true, true);
+        sim_craft_add_box(m, 0.0f, 12.4f, 1.78f, 0.72f, 0.56f, 0.16f, SIM_TILE_STEEL);
+        sim_craft_add_box(m, 0.0f, 12.4f, 1.85f, 0.52f, 0.38f, 0.08f, SIM_TILE_CAPSULE);
+        /* Canadarm3 articulated robotic arm along +X side of I-HAB */
+        Vec3f g_sh = { 1.82f, 11.4f, 0.4f };
+        Vec3f g_el = { 3.65f, 13.8f, 1.8f };
+        Vec3f g_wr = { 2.45f, 16.0f, 2.2f };
+        sim_craft_add_strut(m, g_sh, g_el, 0.12f, 8, SIM_TILE_HULL_WHITE);
+        sim_craft_add_strut(m, g_el, g_wr, 0.11f, 8, SIM_TILE_HULL_WHITE);
+        sim_craft_add_sphere(m, g_el.x, g_el.y, g_el.z, 0.19f, 6, 8, SIM_TILE_ORANGE);
+        sim_craft_add_sphere(m, g_wr.x, g_wr.y, g_wr.z, 0.16f, 6, 8, SIM_TILE_STEEL);
+
+        /* Forward NASA IDSS Docking Adapter + Berthed Visiting Orion Crew Capsule! */
+        sim_craft_add_docking_port(m, 0.0f, 14.8f, 0.0f, 1.20f, 0.92f, 0.95f);
+        sim_craft_add_frustum(m, 0.0f, 15.75f, 0.0f, 0.85f, 1.78f, 2.25f, 24, SIM_TILE_CAPSULE, true, true);
+        sim_craft_add_frustum(m, 0.0f, 18.00f, 0.0f, 1.78f, 1.74f, 1.95f, 24, SIM_TILE_INTERSTAGE, true, true);
+        for (int ow = 0; ow < 4; ++ow) {
+            double a = 0.25 * SIM_PI + 0.5 * SIM_PI * (double)ow;
+            float ca = (float)cos(a), sa = (float)sin(a);
+            Vec3f r0 = { ca, 0.0f, sa }, t0 = { -sa, 0.0f, ca }, u0 = { 0.0f, 1.0f, 0.0f };
+            Vec3f wc = { ca * (1.85f + 1.8f * sol_f), 19.0f, sa * (1.85f + 1.8f * sol_f) };
+            sim_craft_add_obox(m, wc, r0, u0, t0, 1.8f * sol_f, 0.42f, 0.05f, SIM_TILE_SOLAR_CELL);
+        }
+
+        /* Twin Giant Roll-Out Solar Arrays (ROSA, 26m span with tensioned ribs & gold gimbals) */
+        float wing_len = 11.4f * sol_f;
         for (int sg = -1; sg <= 1; sg += 2) {
             float sx = (float)sg;
-            sim_craft_add_box(m, sx * 2.2f, 2.6f, 0.0f, 1.6f, 0.42f, 0.42f, SIM_TILE_STEEL);
-            sim_craft_add_box(m, sx * (2.6f + wing_len * 0.5f), 2.6f, 0.0f, wing_len, 0.08f, 3.2f, SIM_TILE_SOLAR_CELL);
-            sim_craft_add_box(m, sx * (2.6f + wing_len * 0.5f), 2.6f, 0.0f, wing_len, 0.14f, 0.18f, SIM_TILE_STEEL);
+            sim_craft_add_box(m, sx * 2.25f, 2.6f, 0.0f, 1.5f, 0.55f, 0.55f, SIM_TILE_ORANGE);
+            sim_craft_add_box(m, sx * (2.65f + wing_len * 0.5f), 2.6f, 0.0f, wing_len, 0.07f, 3.35f, SIM_TILE_SOLAR_CELL);
+            sim_craft_add_box(m, sx * (2.65f + wing_len * 0.5f), 2.6f,  1.62f, wing_len, 0.14f, 0.14f, SIM_TILE_STEEL);
+            sim_craft_add_box(m, sx * (2.65f + wing_len * 0.5f), 2.6f, -1.62f, wing_len, 0.14f, 0.14f, SIM_TILE_STEEL);
+            for (int rib = 1; rib <= 4; ++rib) {
+                float rx = sx * (2.65f + wing_len * ((float)rib / 4.0f));
+                sim_craft_add_box(m, rx, 2.6f, 0.0f, 0.14f, 0.14f, 3.45f, SIM_TILE_ORANGE);
+            }
         }
-        sim_craft_add_frustum(m, 0.0f, 3.2f, 2.3f, 0.10f, 0.95f, 0.35f, 16, SIM_TILE_HULL_WHITE, true, true);
-        sim_craft_add_box(m,  3.4f, 8.2f, 0.0f, 3.6f, 0.06f, 1.6f, SIM_TILE_TOWER_WHT);
-        sim_craft_add_box(m, -3.4f, 8.2f, 0.0f, 3.6f, 0.06f, 1.6f, SIM_TILE_TOWER_WHT);
+        sim_craft_add_frustum(m, 0.0f, 3.2f, 2.3f, 0.10f, 0.98f, 0.36f, 16, SIM_TILE_HULL_WHITE, true, true);
         return;
     }
 
-    sim_craft_add_frustum(m, 0.0f,  0.0f, 0.0f, 1.55f, 1.85f, 5.2f, 22, SIM_TILE_HULL_WHITE, true, true);
-    sim_craft_add_frustum(m, 0.0f,  5.2f, 0.0f, 1.75f, 1.75f, 4.6f, 22, SIM_TILE_STEEL,      true, true);
-    sim_craft_add_sphere(m,  0.0f, 11.2f, 0.0f, 2.15f, 10, 14, SIM_TILE_HULL_WHITE);
-    sim_craft_add_frustum(m, 0.0f, 12.6f, 0.0f, 1.95f, 1.95f, 5.4f, 24, SIM_TILE_HULL_WHITE, true, true);
-    sim_craft_add_frustum(m, 0.0f, 18.0f, 0.0f, 1.90f, 1.90f, 3.4f, 24, SIM_TILE_STEEL,      true, true);
-    sim_craft_add_frustum(m, 0.0f, 21.4f, 0.0f, 1.25f, 0.85f, 1.2f, 18, SIM_TILE_INTERSTAGE, true, true);
-    sim_craft_add_box(m,  3.8f, 19.6f, 0.0f, 4.6f, 2.4f, 2.4f, SIM_TILE_HULL_WHITE);
-    sim_craft_add_box(m, -4.4f, 19.6f, 0.0f, 5.8f, 2.6f, 2.6f, SIM_TILE_HULL_WHITE);
-    sim_craft_add_frustum(m, 0.0f, 11.2f, -2.5f, 1.05f, 0.72f, 0.85f, 12, SIM_TILE_CAPSULE, true, true);
-
-    sim_craft_add_box(m, 0.0f, 13.8f, 1.85f, 36.0f, 1.45f, 1.45f, SIM_TILE_STEEL);
-    for (int t = -3; t <= 3; ++t) {
-        sim_craft_add_box(m, (float)t * 5.2f, 13.8f, 1.85f, 0.45f, 1.95f, 1.95f, SIM_TILE_INTERSTAGE);
+    /* ==================== INTERNATIONAL SPACE STATION (ISS — 38m ULTRA-DETAIL) ==================== */
+    /* Berthed Soyuz-MS Crew Spacecraft docked to Zvezda aft port */
+    sim_craft_add_frustum(m, 0.0f, -4.1f, 0.0f, 0.85f, 0.95f, 1.5f, 18, SIM_TILE_INTERSTAGE, true, true);
+    sim_craft_add_frustum(m, 0.0f, -2.6f, 0.0f, 0.95f, 0.65f, 1.3f, 18, SIM_TILE_CAPSULE,    true, true);
+    sim_craft_add_sphere(m,  0.0f, -0.7f, 0.0f, 0.82f, 8, 12, SIM_TILE_HULL_WHITE);
+    for (int sg = -1; sg <= 1; sg += 2) {
+        sim_craft_add_box(m, (float)sg * (1.0f + 1.85f * sol_f), -3.3f, 0.0f, 3.5f * sol_f, 0.85f, 0.05f, SIM_TILE_SOLAR_CELL);
     }
 
+    sim_craft_add_frustum(m, 0.0f,  0.0f, 0.0f, 1.55f, 1.85f, 5.2f, 24, SIM_TILE_HULL_WHITE, true, true);
+    sim_craft_add_frustum(m, 0.0f,  5.2f, 0.0f, 1.75f, 1.75f, 4.6f, 24, SIM_TILE_STEEL,      true, true);
+    sim_craft_add_sphere(m,  0.0f, 11.2f, 0.0f, 2.15f, 10, 16, SIM_TILE_HULL_WHITE);
+    sim_craft_add_frustum(m, 0.0f, 12.6f, 0.0f, 1.95f, 1.95f, 5.4f, 28, SIM_TILE_HULL_WHITE, true, true);
+    sim_craft_add_frustum(m, 0.0f, 18.0f, 0.0f, 1.90f, 1.90f, 3.4f, 28, SIM_TILE_STEEL,      true, true);
+    sim_craft_add_docking_port(m, 0.0f, 21.4f, 0.0f, 1.35f, 0.95f, 1.15f);
+
+    sim_craft_add_box(m,  4.0f, 19.6f, 0.0f, 4.8f, 2.5f, 2.5f, SIM_TILE_HULL_WHITE);
+    sim_craft_add_box(m, -4.6f, 19.6f, 0.0f, 6.0f, 2.7f, 2.7f, SIM_TILE_HULL_WHITE);
+    sim_craft_add_box(m, -8.5f, 19.6f, -0.3f, 2.2f, 1.9f, 1.2f, SIM_TILE_STEEL);
+    sim_craft_add_frustum(m, 0.0f, 11.2f, -2.55f, 1.10f, 0.72f, 0.85f, 12, SIM_TILE_STEEL, true, true);
+    sim_craft_add_frustum(m, 0.0f, 11.2f, -2.70f, 0.82f, 0.54f, 0.65f, 12, SIM_TILE_CAPSULE, true, true);
+
+    /* Canadarm2 Articulated 17m Robotic Arm mounted on Destiny Lab */
+    Vec3f c_sh = { 1.6f, 14.8f, -1.8f };
+    Vec3f c_el = { 5.4f, 16.4f, -3.6f };
+    Vec3f c_wr = { 3.2f, 19.8f, -2.8f };
+    sim_craft_add_strut(m, c_sh, c_el, 0.16f, 8, SIM_TILE_HULL_WHITE);
+    sim_craft_add_strut(m, c_el, c_wr, 0.15f, 8, SIM_TILE_HULL_WHITE);
+    sim_craft_add_sphere(m, c_el.x, c_el.y, c_el.z, 0.28f, 6, 8, SIM_TILE_ORANGE);
+    sim_craft_add_sphere(m, c_wr.x, c_wr.y, c_wr.z, 0.24f, 6, 8, SIM_TILE_STEEL);
+
+    /* Open 3D X-Braced Integrated Steel Space-Frame Truss (36m span, 10 structural bays!) */
+    const float ty = 13.8f, tz = 1.90f, th = 0.78f;
+    const float bay_w = 3.6f;
+    for (int iy = -1; iy <= 1; iy += 2) {
+        for (int iz = -1; iz <= 1; iz += 2) {
+            Vec3f p0 = { -18.0f, ty + (float)iy * th, tz + (float)iz * th };
+            Vec3f p1 = {  18.0f, ty + (float)iy * th, tz + (float)iz * th };
+            sim_craft_add_strut(m, p0, p1, 0.11f, 6, SIM_TILE_STEEL);
+        }
+    }
+    for (int b = 0; b < 10; ++b) {
+        float x0 = -18.0f + (float)b * bay_w;
+        float x1 = x0 + bay_w;
+        sim_craft_add_box(m, x0, ty, tz, 0.16f, th * 2.15f, th * 2.15f, SIM_TILE_INTERSTAGE);
+        Vec3f a0 = { x0, ty - th, tz + th }, a1 = { x1, ty + th, tz + th };
+        Vec3f b0 = { x0, ty + th, tz - th }, b1 = { x1, ty - th, tz - th };
+        sim_craft_add_strut(m, a0, a1, 0.065f, 4, SIM_TILE_STEEL);
+        sim_craft_add_strut(m, b0, b1, 0.065f, 4, SIM_TILE_STEEL);
+    }
+    sim_craft_add_box(m, 0.0f, ty, tz - 0.55f, 3.2f, 2.2f, 1.4f, SIM_TILE_STEEL);
+    sim_craft_add_frustum(m, -9.2f, ty - 1.15f, tz, 1.25f, 1.25f, 2.3f, 14, SIM_TILE_ORANGE, true, true);
+    sim_craft_add_frustum(m,  9.2f, ty - 1.15f, tz, 1.25f, 1.25f, 2.3f, 14, SIM_TILE_ORANGE, true, true);
+
+    /* Eight Massive ISS Double-Wing Photovoltaic Arrays */
     const float array_x[4] = { -16.8f, -12.6f, 12.6f, 16.8f };
-    float wing_h = 10.8f * sol_f;
+    float wing_h = 11.2f * sol_f;
     for (int a = 0; a < 4; ++a) {
         float ax = array_x[a];
-        sim_craft_add_box(m, ax, 13.8f, 1.85f, 0.85f, 2.1f, 2.1f, SIM_TILE_ORANGE);
-        sim_craft_add_box(m, ax, 13.8f + 1.2f + wing_h * 0.5f, 1.85f, 2.55f, wing_h, 0.09f, SIM_TILE_SOLAR_CELL);
-        sim_craft_add_box(m, ax, 13.8f - 1.2f - wing_h * 0.5f, 1.85f, 2.55f, wing_h, 0.09f, SIM_TILE_SOLAR_CELL);
-        sim_craft_add_box(m, ax, 13.8f + 1.2f + wing_h * 0.5f, 1.85f, 0.22f, wing_h, 0.16f, SIM_TILE_STEEL);
-        sim_craft_add_box(m, ax, 13.8f - 1.2f - wing_h * 0.5f, 1.85f, 0.22f, wing_h, 0.16f, SIM_TILE_STEEL);
+        sim_craft_add_box(m, ax, ty, tz, 0.92f, 2.3f, 2.3f, SIM_TILE_ORANGE);
+        for (int dir = -1; dir <= 1; dir += 2) {
+            float cy_w = ty + (float)dir * (1.25f + wing_h * 0.5f);
+            sim_craft_add_box(m, ax, cy_w, tz, 2.65f, wing_h, 0.08f, SIM_TILE_SOLAR_CELL);
+            sim_craft_add_box(m, ax, cy_w, tz, 0.22f, wing_h, 0.16f, SIM_TILE_STEEL);
+            sim_craft_add_box(m, ax, ty + (float)dir * (1.25f + wing_h), tz, 2.80f, 0.18f, 0.18f, SIM_TILE_ORANGE);
+        }
     }
 
     const float rad_x[2] = { -5.8f, 5.8f };
     for (int r = 0; r < 2; ++r) {
-        sim_craft_add_box(m, rad_x[r], 13.8f - 4.4f, 2.15f, 2.4f, 6.2f, 0.07f, SIM_TILE_TOWER_WHT);
-        sim_craft_add_box(m, rad_x[r], 13.8f + 4.4f, 2.15f, 2.4f, 5.0f, 0.07f, SIM_TILE_TOWER_WHT);
+        sim_craft_add_box(m, rad_x[r], ty - 4.4f, tz + 0.35f, 2.5f, 6.2f, 0.07f, SIM_TILE_TOWER_WHT);
+        sim_craft_add_box(m, rad_x[r], ty + 4.4f, tz + 0.35f, 2.5f, 5.0f, 0.07f, SIM_TILE_TOWER_WHT);
     }
 
     float rus_w = 4.6f * sol_f;
@@ -1864,7 +2459,7 @@ static inline bool sim_craft_build_vessel_mesh_tvc(const SimVessel *v, const Sim
         return (out->index_count > 0);
     }
     if (v->is_station) {
-        if (!sim_craft_mesh_reserve(out, 3072U, 6144U)) return false;
+        if (!sim_craft_mesh_reserve(out, 8192U, 18432U)) return false;
         sim_craft_add_station_mesh(out, v);
         return (out->index_count > 0);
     }
@@ -1894,7 +2489,6 @@ static inline bool sim_craft_build_vessel_mesh_tvc(const SimVessel *v, const Sim
                 continue;
             } else if (p->type == SIM_PART_ENGINE) {
                 bool active_eng = (p->stage_idx == v->current_stage);
-                /* Check if an interstage decoupler below fully shrouds this upper-stage engine */
                 bool shrouded = false;
                 if (!active_eng) {
                     for (int j = 0; j < v->bp.part_count; ++j) {
@@ -1905,16 +2499,15 @@ static inline bool sim_craft_build_vessel_mesh_tvc(const SimVessel *v, const Sim
                         }
                     }
                 }
-                if (shrouded) {
-                    /* Hidden inside solid interstage skirt until staging -> zero wasted shadow/vertex cost */
-                    continue;
-                }
+                if (shrouded) continue;
 
-                /* Octaweb / thrust structure bulkhead */
+                /* Detailed Thrust Structure Bulkhead + Recessed Dark Thermal Base Heatshield */
                 float r_bulk = p->top_radius_m;
                 float h_bulk = p->height_m * 0.34f;
-                sim_craft_add_frustum(out, cx, y0 + p->height_m - h_bulk, cz,
-                                      r_bulk * 0.94f, r_bulk, h_bulk, 20, SIM_TILE_INTERSTAGE, true, true);
+                float y_bulk = y0 + p->height_m - h_bulk;
+                sim_craft_add_frustum(out, cx, y_bulk, cz, r_bulk * 0.94f, r_bulk, h_bulk, 28, SIM_TILE_INTERSTAGE, true, true);
+                sim_craft_add_frustum(out, cx, y_bulk + h_bulk - 0.18f, cz, r_bulk * 1.028f, r_bulk * 1.028f, 0.18f, 28, SIM_TILE_STEEL, true, true);
+                sim_craft_add_frustum(out, cx, y_bulk - 0.08f, cz, r_bulk * 0.90f, r_bulk * 0.94f, 0.12f, 24, SIM_TILE_NOZZLE, true, true);
 
                 float bell_h = p->height_m * 0.78f;
                 float gp = active_eng ? gp_base : 0.0f;
@@ -1925,9 +2518,60 @@ static inline bool sim_craft_build_vessel_mesh_tvc(const SimVessel *v, const Sim
                     out->nozzle_first_index = out->index_count;
                     out->nozzle_pivot_y = y0 + bell_h * 0.86f;
                 }
-                if (p->stage_idx == 0 && v->preset_idx == 0) {
-                    /* Orbital-9: 9-engine Octaweb parabolic bell cluster with differential roll TVC */
-                    float r_bell = r_bulk * 0.25f;
+
+                if (p->isp_vac_s >= 1500.0) {
+                    /* Deep-Space Hall / Dawn Ion Thruster (always checked FIRST so VAB builds never misfire!) */
+                    sim_craft_add_ion_engine(out, cx, y0, cz, p->radius_m, p->top_radius_m, p->height_m);
+                } else if (p->isp_vac_s >= 700.0) {
+                    /* NERVA / DRACO Nuclear Thermal Engine */
+                    sim_craft_add_nuclear_engine(out, cx, y0, cz, p->radius_m, p->top_radius_m, p->height_m, gp, gy);
+                } else if (v->preset_idx == 9 && p->stage_idx == 0) {
+                    /* Starship Super Heavy: 13-bell Raptor Sea-Level Ring (3 inner TVC + 10 outer perimeter!) */
+                    float r_bell = r_bulk * 0.165f;
+                    for (int e = 0; e < 3; ++e) {
+                        double ea = 2.0 * SIM_PI * (double)e / 3.0;
+                        float ca = (float)cos(ea), sa = (float)sin(ea);
+                        sim_craft_add_parabolic_nozzle_tvc(out, cx + r_bulk * 0.24f * ca, y0, cz + r_bulk * 0.24f * sa,
+                                                           r_bell, bell_h, 10, gp, gy);
+                    }
+                    for (int e = 0; e < 10; ++e) {
+                        double ea = 2.0 * SIM_PI * (double)e / 10.0;
+                        float ca = (float)cos(ea), sa = (float)sin(ea);
+                        sim_craft_add_parabolic_nozzle_tvc(out, cx + r_bulk * 0.72f * ca, y0, cz + r_bulk * 0.72f * sa,
+                                                           r_bell * 0.96f, bell_h, 10,
+                                                           gp + gr * ca * 0.55f, gy - gr * sa * 0.55f);
+                    }
+                } else if (v->preset_idx == 9 && p->stage_idx == 1) {
+                    /* Starship Upper Stage: 3 Inner Sea-Level TVC Raptors + 3 Massive Outer Raptor Vacuum Bells! */
+                    float r_sl  = r_bulk * 0.18f;
+                    float r_vac = r_bulk * 0.30f;
+                    for (int e = 0; e < 3; ++e) {
+                        double ea = 2.0 * SIM_PI * (double)e / 3.0;
+                        float ca = (float)cos(ea), sa = (float)sin(ea);
+                        sim_craft_add_parabolic_nozzle_tvc(out, cx + r_bulk * 0.22f * ca, y0 + 0.35f, cz + r_bulk * 0.22f * sa,
+                                                           r_sl, bell_h * 0.85f, 12, gp, gy);
+                        double ev = ea + SIM_PI / 3.0;
+                        sim_craft_add_parabolic_nozzle_tvc(out, cx + r_bulk * 0.58f * (float)cos(ev), y0, cz + r_bulk * 0.58f * (float)sin(ev),
+                                                           r_vac, bell_h * 1.05f, 14, 0.0f, 0.0f);
+                    }
+                } else if (v->preset_idx == 10 && p->stage_idx <= 1) {
+                    /* Soyuz-MS: Classic 4-Chamber RD-108 (Blok A) & RD-0110 (Blok I) + 4 Vernier Nozzles! */
+                    float r_bell = r_bulk * 0.26f;
+                    float ring_r = r_bulk * 0.48f;
+                    for (int e = 0; e < 4; ++e) {
+                        double ea = 0.25 * SIM_PI + 0.5 * SIM_PI * (double)e;
+                        float ca = (float)cos(ea), sa = (float)sin(ea);
+                        sim_craft_add_parabolic_nozzle_tvc(out, cx + ring_r * ca, y0, cz + ring_r * sa,
+                                                           r_bell, bell_h, 12, 0.0f, 0.0f);
+                        double va = 0.5 * SIM_PI * (double)e;
+                        float vca = (float)cos(va), vsa = (float)sin(va);
+                        sim_craft_add_parabolic_nozzle_tvc(out, cx + r_bulk * 0.86f * vca, y0 + bell_h * 0.25f, cz + r_bulk * 0.86f * vsa,
+                                                           r_bell * 0.38f, bell_h * 0.55f, 8, gp, gy);
+                    }
+                } else if (p->stage_idx == 0 && p->thrust_vac_n > 6.5e6 && r_bulk >= 1.65f &&
+                           v->preset_idx != 1 && v->preset_idx != 3) {
+                    /* Falcon-9 / Octa-9 Heavy Cluster (works in BOTH Orbital-9 preset AND VAB eng_cluster9!) */
+                    float r_bell = r_bulk * 0.245f;
                     sim_craft_add_parabolic_nozzle_tvc(out, cx, y0, cz, r_bell, bell_h, 12, gp, gy);
                     float ring_r = r_bulk * 0.62f;
                     for (int e = 0; e < 8; ++e) {
@@ -1936,22 +2580,31 @@ static inline bool sim_craft_build_vessel_mesh_tvc(const SimVessel *v, const Sim
                         sim_craft_add_parabolic_nozzle_tvc(out, cx + ring_r * ca, y0, cz + ring_r * sa,
                                                            r_bell, bell_h, 12,
                                                            gp + gr * ca * 0.65f, gy - gr * sa * 0.65f);
+                        Vec3f p0 = { cx + r_bell * 0.8f * ca, y_bulk + 0.05f, cz + r_bell * 0.8f * sa };
+                        Vec3f p1 = { cx + r_bulk * 0.95f * ca, y_bulk + 0.05f, cz + r_bulk * 0.95f * sa };
+                        sim_craft_add_strut(out, p0, p1, 0.06f, 4, SIM_TILE_STEEL);
                     }
+                    sim_craft_add_engine_plumbing(out, cx, y0, cz, r_bell, bell_h, r_bulk, false, false);
                 } else if (p->stage_idx <= 1 && v->preset_idx == 1) {
-                    /* Lunar-V: 5-engine F-1 / J-2 parabolic cluster (outer 4 gimbal + roll) */
-                    float r_bell = r_bulk * 0.30f;
+                    /* Saturn V (Lunar-V S-IC / S-II): 5-engine F-1 / J-2 cluster + F-1 aerodynamic turbine shrouds! */
+                    float r_bell = r_bulk * 0.295f;
                     sim_craft_add_parabolic_nozzle_tvc(out, cx, y0, cz, r_bell, bell_h, 14, 0.0f, 0.0f);
                     float ring_r = r_bulk * 0.68f;
                     for (int e = 0; e < 4; ++e) {
                         double ea = 0.25 * SIM_PI + 0.5 * SIM_PI * (double)e;
                         float ca = (float)cos(ea), sa = (float)sin(ea);
-                        sim_craft_add_parabolic_nozzle_tvc(out, cx + ring_r * ca, y0, cz + ring_r * sa,
-                                                           r_bell, bell_h, 14,
+                        float ex = cx + ring_r * ca, ez = cz + ring_r * sa;
+                        sim_craft_add_parabolic_nozzle_tvc(out, ex, y0, ez, r_bell, bell_h, 14,
                                                            gp + gr * ca * 0.70f, gy - gr * sa * 0.70f);
+                        if (p->stage_idx == 0) {
+                            sim_craft_add_frustum(out, cx + (r_bulk * 0.96f) * ca, y_bulk - 0.15f, cz + (r_bulk * 0.96f) * sa,
+                                                  r_bell * 0.95f, r_bell * 0.28f, h_bulk * 2.8f, 10, SIM_TILE_HULL_WHITE, true, true);
+                        }
                     }
+                    sim_craft_add_engine_plumbing(out, cx, y0, cz, r_bell, bell_h, r_bulk, p->stage_idx > 0, true);
                 } else if (p->stage_idx == 0 && v->preset_idx == 2) {
-                    /* Aero-X1: 3-engine triangular TVC cluster */
-                    float r_bell = r_bulk * 0.36f;
+                    /* Aero-X1: 3-engine triangular TVC cluster + central turbopump manifold */
+                    float r_bell = r_bulk * 0.35f;
                     float ring_r = r_bulk * 0.44f;
                     for (int e = 0; e < 3; ++e) {
                         double ea = 2.0 * SIM_PI * (double)e / 3.0;
@@ -1960,76 +2613,186 @@ static inline bool sim_craft_build_vessel_mesh_tvc(const SimVessel *v, const Sim
                                                            r_bell, bell_h, 14,
                                                            gp + gr * ca * 0.70f, gy - gr * sa * 0.70f);
                     }
+                    sim_craft_add_engine_plumbing(out, cx, y0, cz, r_bell, bell_h, r_bulk, false, false);
                 } else {
-                    /* Single large high-expansion vacuum parabolic nozzle */
-                    sim_craft_add_parabolic_nozzle_tvc(out, cx, y0, cz, p->radius_m * 0.85f,
-                                                       p->height_m * 0.90f, 18, gp, gy);
+                    /* Single Large Vacuum / Core Engine: 7-ring Rao bell + full turbopump, TVC actuators & COPVs! */
+                    float r_bell = p->radius_m * 0.85f;
+                    float h_vac  = p->height_m * 0.90f;
+                    sim_craft_add_parabolic_nozzle_tvc(out, cx, y0, cz, r_bell, h_vac, 20, gp, gy);
+                    sim_craft_add_engine_plumbing(out, cx, y0, cz, r_bell, h_vac, r_bulk, p->stage_idx > 0, p->stage_idx > 0);
                 }
                 sim_craft_tag_stage_nozzle(out, noz_v0, p->stage_idx, active_eng);
                 if (active_eng) {
                     out->nozzle_index_count = out->index_count - out->nozzle_first_index;
                 }
             } else if (p->type == SIM_PART_TANK) {
-                /* Main propellant tank + structural ring flanges + external raceway feedline pipes */
-                sim_craft_add_frustum(out, cx, y0, cz, p->radius_m, p->top_radius_m, p->height_m, 28, tile, true, true);
-                sim_craft_add_frustum(out, cx, y0 + 0.05f, cz, p->radius_m * 1.03f, p->radius_m * 1.03f, 0.32f, 28, SIM_TILE_STEEL, true, true);
-                sim_craft_add_frustum(out, cx, y0 + p->height_m - 0.36f, cz, p->top_radius_m * 1.03f, p->top_radius_m * 1.03f, 0.32f, 28, SIM_TILE_STEEL, true, true);
+                /* Ultra-Detailed Cryogenic Propellant Tank (32-seg barrel + welded seam rings + insulated raceways) */
+                sim_craft_add_frustum(out, cx, y0, cz, p->radius_m, p->top_radius_m, p->height_m, 32, tile, true, true);
+                /* Bolted bottom & top dome interstage adapter flanges */
+                float fl_h = sim_clampf(p->height_m * 0.035f, 0.14f, 0.34f);
+                sim_craft_add_frustum(out, cx, y0 + 0.03f, cz, p->radius_m * 1.028f, p->radius_m * 1.028f, fl_h, 32, SIM_TILE_STEEL, true, true);
+                sim_craft_add_frustum(out, cx, y0 + p->height_m - fl_h - 0.03f, cz, p->top_radius_m * 1.028f, p->top_radius_m * 1.028f, fl_h, 32, SIM_TILE_STEEL, true, true);
 
-                /* 2 opposing LOX/fuel downcomer pipes + clamp brackets along tank exterior */
-                float pipe_r = sim_clampf(p->radius_m * 0.055f, 0.08f, 0.22f);
-                for (int pp = 0; pp < 2; ++pp) {
-                    float sgn = (pp == 0) ? 1.0f : -1.0f;
-                    float px = cx + sgn * (p->radius_m + pipe_r * 0.85f);
-                    sim_craft_add_frustum(out, px, y0 + 0.2f, cz, pipe_r, pipe_r, p->height_m - 0.4f, 8, SIM_TILE_STEEL, true, true);
-                    int clamps = (p->height_m > 18.0f) ? 4 : 2;
-                    for (int cl = 1; cl <= clamps; ++cl) {
-                        float cy = y0 + p->height_m * ((float)cl / (float)(clamps + 1));
-                        sim_craft_add_box(out, cx + sgn * (p->radius_m + pipe_r * 0.3f), cy, cz,
-                                          pipe_r * 2.2f, 0.26f, pipe_r * 2.6f, SIM_TILE_INTERSTAGE);
-                    }
+                /* Friction-stir welded intermediate barrel seam rings (every ~7m on tall tanks) */
+                int n_seams = (int)(p->height_m / 7.2f);
+                if (n_seams > 4) n_seams = 4;
+                for (int sm = 1; sm <= n_seams; ++sm) {
+                    float f = (float)sm / (float)(n_seams + 1);
+                    float r_s = sim_lerpf(p->radius_m, p->top_radius_m, f) * 1.014f;
+                    sim_craft_add_frustum(out, cx, y0 + p->height_m * f - 0.06f, cz, r_s, r_s, 0.12f, 28, SIM_TILE_INTERSTAGE, true, true);
                 }
 
-                /* Deployed Titanium Grid Fins near top of Stage 0 booster */
-                if (p->stage_idx == 0 && p->height_m > 15.0f) {
+                /* Twin Opposing Insulated LOX/Fuel Raceway Tunnels + Clamp Brackets + 90-deg Avionics Conduit */
+                float pipe_r = sim_clampf(p->radius_m * 0.058f, 0.055f, 0.20f);
+                for (int pp = 0; pp < 2; ++pp) {
+                    float sgn = (pp == 0) ? 1.0f : -1.0f;
+                    float px = cx + sgn * (p->radius_m + pipe_r * 0.72f);
+                    /* Aerodynamic rectangular raceway shroud + round feed pipe core */
+                    sim_craft_add_box(out, cx + sgn * (p->radius_m + pipe_r * 0.38f), y0 + p->height_m * 0.5f, cz,
+                                      pipe_r * 1.35f, p->height_m - fl_h * 2.4f, pipe_r * 1.95f,
+                                      (pp == 0) ? SIM_TILE_HULL_WHITE : SIM_TILE_STEEL);
+                    sim_craft_add_frustum(out, px, y0 + fl_h, cz, pipe_r * 0.72f, pipe_r * 0.72f, p->height_m - fl_h * 2.0f, 8, SIM_TILE_STEEL, true, true);
+                    int clamps = (p->height_m > 16.0f) ? 5 : 3;
+                    for (int cl = 1; cl <= clamps; ++cl) {
+                        float cy = y0 + p->height_m * ((float)cl / (float)(clamps + 1));
+                        sim_craft_add_box(out, cx + sgn * (p->radius_m + pipe_r * 0.48f), cy, cz,
+                                          pipe_r * 2.25f, 0.22f, pipe_r * 2.65f, SIM_TILE_INTERSTAGE);
+                    }
+                }
+                /* Dorsal (+Z) Avionics Cable Conduit + Cryo Quick-Disconnect Umbilical Panel at base */
+                float av_r = pipe_r * 0.65f;
+                sim_craft_add_box(out, cx, y0 + p->height_m * 0.5f, cz + p->radius_m + av_r * 0.45f,
+                                  av_r * 1.8f, p->height_m - fl_h * 2.5f, av_r * 1.1f, SIM_TILE_INTERSTAGE);
+                sim_craft_add_box(out, cx, y0 + fl_h + 0.45f, cz - p->radius_m - av_r * 0.55f,
+                                  av_r * 4.2f, 0.62f, av_r * 1.8f, SIM_TILE_STEEL);
+
+                /* Deployed Titanium Grid Fins near top of Stage 0 booster (skip on Soyuz Blok A) */
+                if (p->stage_idx == 0 && p->height_m > 15.0f && v->preset_idx != 10) {
                     float gf_y = y0 + p->height_m - 1.4f;
                     for (int gf = 0; gf < 4; ++gf) {
                         sim_craft_add_gridfin(out, p->top_radius_m, gf_y, gf);
                     }
                 }
-            } else if (p->type == SIM_PART_BOOSTER) {
-                /* Radial booster + parabolic nozzle (active-stage tagged) + nosecone + attach struts */
-                uint32_t bnoz_v0 = out->vertex_count;
-                sim_craft_add_parabolic_nozzle_tvc(out, cx, y0 - 1.2f, cz, p->radius_m * 0.72f, 1.35f, 12,
-                                                   (p->stage_idx == v->current_stage) ? gp_base * 0.6f : 0.0f,
-                                                   (p->stage_idx == v->current_stage) ? gy_base * 0.6f : 0.0f);
-                sim_craft_tag_stage_nozzle(out, bnoz_v0, p->stage_idx, p->stage_idx == v->current_stage);
-                sim_craft_add_frustum(out, cx, y0, cz, p->radius_m, p->top_radius_m, p->height_m, 20, SIM_TILE_BOOSTER, true, true);
-                sim_craft_add_frustum(out, cx, y0 + p->height_m, cz, p->top_radius_m, 0.06f, p->radius_m * 2.3f, 20, SIM_TILE_HULL_WHITE, false, false);
-                /* Upper & lower decoupler struts to core */
-                Vec3f core_lo = { cx * 0.62f, y0 + 2.0f, cz * 0.62f };
-                Vec3f bst_lo  = { cx * 0.96f, y0 + 2.0f, cz * 0.96f };
-                Vec3f core_hi = { cx * 0.62f, y0 + p->height_m - 1.5f, cz * 0.62f };
-                Vec3f bst_hi  = { cx * 0.96f, y0 + p->height_m - 1.5f, cz * 0.96f };
-                sim_craft_add_strut(out, core_lo, bst_lo, 0.14f, 6, SIM_TILE_STEEL);
-                sim_craft_add_strut(out, core_hi, bst_hi, 0.14f, 6, SIM_TILE_STEEL);
-            } else if (p->type == SIM_PART_FIN) {
-                float sx = (fabsf((float)cos(ang)) > 0.5f) ? 1.85f : 0.20f;
-                float sz = (fabsf((float)sin(ang)) > 0.5f) ? 1.85f : 0.20f;
-                sim_craft_add_box(out, cx, y0 + p->height_m * 0.5f, cz, sx, p->height_m, sz, SIM_TILE_INTERSTAGE);
-            } else if (p->type == SIM_PART_CAPSULE) {
-                /* Service module adapter + tapered crew capsule + docking port + RCS pods */
-                float sm_h = p->height_m * 0.22f;
-                float cap_h = p->height_m * 0.68f;
-                float dock_h = p->height_m * 0.10f;
-                sim_craft_add_frustum(out, cx, y0, cz, p->radius_m, p->radius_m * 0.96f, sm_h, 28, SIM_TILE_INTERSTAGE, true, true);
-                sim_craft_add_frustum(out, cx, y0 + sm_h, cz, p->radius_m * 0.96f, p->top_radius_m * 1.45f, cap_h, 28, SIM_TILE_CAPSULE, true, true);
-                sim_craft_add_frustum(out, cx, y0 + sm_h + cap_h, cz, p->top_radius_m * 1.15f, p->top_radius_m * 0.85f, dock_h, 20, SIM_TILE_STEEL, true, true);
-                for (int q = 0; q < 4; ++q) {
-                    double qa = 0.25 * SIM_PI + 0.5 * SIM_PI * (double)q;
-                    float rx = cx + p->radius_m * 0.96f * (float)cos(qa);
-                    float rz = cz + p->radius_m * 0.96f * (float)sin(qa);
-                    sim_craft_add_box(out, rx, y0 + sm_h * 0.55f, rz, 0.24f, 0.42f, 0.24f, SIM_TILE_STEEL);
+                /* Starship Stage 1 signature: Black Ceramic TPS Belly Shield + Twin Massive Aft Aero Body-Flaps! */
+                if (v->preset_idx == 9 && p->stage_idx == 1) {
+                    sim_craft_add_box(out, cx, y0 + p->height_m * 0.50f, cz - p->radius_m * 0.86f,
+                                      p->radius_m * 1.42f, p->height_m * 0.96f, p->radius_m * 0.34f, SIM_TILE_INTERSTAGE);
+                    for (int sg = -1; sg <= 1; sg += 2) {
+                        float sx = (float)sg;
+                        sim_craft_add_box(out, sx * (p->radius_m + 1.85f), y0 + 5.8f, cz - 0.55f,
+                                          3.85f, 11.4f, 0.52f, SIM_TILE_INTERSTAGE);
+                        sim_craft_add_box(out, sx * (p->radius_m + 0.12f), y0 + 5.8f, cz - 0.55f,
+                                          0.65f, 11.8f, 0.88f, SIM_TILE_STEEL);
+                    }
                 }
+            } else if (p->type == SIM_PART_BOOSTER) {
+                float dx = (float)cos(ang), dz = (float)sin(ang);
+                Vec3f rad_b = { dx, 0.0f, dz };
+                Vec3f tan_b = { -dz, 0.0f, dx };
+                Vec3f up_b  = { 0.0f, 1.0f, 0.0f };
+
+                if (p->radius_m > p->top_radius_m * 1.35f) {
+                    /* Authentic Russian Soyuz Tapered Conical Strap-On Booster ("Морковка" — Blok B/V/G/D)! */
+                    uint32_t bnoz_v0 = out->vertex_count;
+                    float rb = p->radius_m * 0.28f;
+                    float rr = p->radius_m * 0.44f;
+                    for (int e = 0; e < 4; ++e) {
+                        double ea = 0.25 * SIM_PI + 0.5 * SIM_PI * (double)e;
+                        sim_craft_add_parabolic_nozzle_tvc(out, cx + rr * (float)cos(ea), y0 - 0.95f, cz + rr * (float)sin(ea),
+                                                           rb, 1.15f, 10, 0.0f, 0.0f);
+                    }
+                    sim_craft_tag_stage_nozzle(out, bnoz_v0, p->stage_idx, p->stage_idx == v->current_stage);
+
+                    sim_craft_add_frustum(out, cx, y0, cz, p->radius_m, p->radius_m * 0.90f, p->height_m * 0.14f, 22, SIM_TILE_BOOSTER, true, true);
+                    sim_craft_add_frustum(out, cx, y0 + p->height_m * 0.14f, cz,
+                                          p->radius_m * 0.90f, p->top_radius_m, p->height_m * 0.86f, 22, SIM_TILE_STEEL, true, true);
+                    sim_craft_add_frustum(out, cx - dx * 0.12f, y0 + p->height_m, cz - dz * 0.12f,
+                                          p->top_radius_m, 0.06f, 1.35f, 14, SIM_TILE_HULL_WHITE, false, false);
+                    Vec3f fin_c = { cx + dx * (p->radius_m + 0.36f), y0 + 1.05f, cz + dz * (p->radius_m + 0.36f) };
+                    sim_craft_add_obox(out, fin_c, rad_b, up_b, tan_b, 0.46f, 0.82f, 0.08f, SIM_TILE_BOOSTER);
+                    Vec3f core_lo = { cx * 0.48f, y0 + 1.2f, cz * 0.48f };
+                    Vec3f bst_lo  = { cx * 0.92f, y0 + 1.2f, cz * 0.92f };
+                    sim_craft_add_strut(out, core_lo, bst_lo, 0.11f, 6, SIM_TILE_INTERSTAGE);
+                } else {
+                    /* Ultra-Detailed SLS / Shuttle-Style Segmented Solid Rocket Booster (SRB) */
+                    uint32_t bnoz_v0 = out->vertex_count;
+                    sim_craft_add_parabolic_nozzle_tvc(out, cx, y0 - 1.25f, cz, p->radius_m * 0.72f, 1.40f, 14,
+                                                       (p->stage_idx == v->current_stage) ? gp_base * 0.6f : 0.0f,
+                                                       (p->stage_idx == v->current_stage) ? gy_base * 0.6f : 0.0f);
+                    sim_craft_tag_stage_nozzle(out, bnoz_v0, p->stage_idx, p->stage_idx == v->current_stage);
+                    sim_craft_add_frustum(out, cx, y0 - 0.42f, cz, p->radius_m * 1.18f, p->radius_m * 1.02f, 1.05f, 20, SIM_TILE_HULL_WHITE, true, true);
+
+                    sim_craft_add_frustum(out, cx, y0 + 0.55f, cz, p->radius_m, p->top_radius_m, p->height_m - 0.55f, 22, SIM_TILE_BOOSTER, true, true);
+                    for (int sg = 1; sg <= 4; ++sg) {
+                        float fy = y0 + p->height_m * ((float)sg / 5.0f);
+                        sim_craft_add_frustum(out, cx, fy - 0.11f, cz, p->radius_m * 1.036f, p->radius_m * 1.036f, 0.22f, 22, SIM_TILE_INTERSTAGE, true, true);
+                    }
+                    Vec3f tun_c = { cx + dx * (p->radius_m + 0.06f), y0 + p->height_m * 0.52f, cz + dz * (p->radius_m + 0.06f) };
+                    sim_craft_add_obox(out, tun_c, rad_b, up_b, tan_b, 0.12f, p->height_m * 0.46f, 0.18f, SIM_TILE_STEEL);
+
+                    float nc_h = p->radius_m * 2.45f;
+                    sim_craft_add_frustum(out, cx, y0 + p->height_m, cz, p->top_radius_m, p->top_radius_m * 0.45f, nc_h * 0.62f, 22, SIM_TILE_HULL_WHITE, true, true);
+                    sim_craft_add_frustum(out, cx, y0 + p->height_m + nc_h * 0.62f, cz, p->top_radius_m * 0.45f, 0.05f, nc_h * 0.38f, 18, SIM_TILE_INTERSTAGE, false, false);
+                    Vec3f bsm_hi = { cx + dx * (p->top_radius_m * 0.88f), y0 + p->height_m + nc_h * 0.24f, cz + dz * (p->top_radius_m * 0.88f) };
+                    Vec3f bsm_lo = { cx + dx * (p->radius_m * 1.12f),     y0 + 0.25f,                      cz + dz * (p->radius_m * 1.12f) };
+                    sim_craft_add_obox(out, bsm_hi, rad_b, up_b, tan_b, 0.22f, 0.46f, 0.34f, SIM_TILE_INTERSTAGE);
+                    sim_craft_add_obox(out, bsm_lo, rad_b, up_b, tan_b, 0.24f, 0.48f, 0.38f, SIM_TILE_INTERSTAGE);
+
+                    Vec3f core_hi = { cx * 0.56f, y0 + p->height_m - 1.2f, cz * 0.56f };
+                    Vec3f bst_hi  = { cx * 0.94f, y0 + p->height_m - 1.2f, cz * 0.94f };
+                    sim_craft_add_strut(out, core_hi, bst_hi, 0.16f, 8, SIM_TILE_STEEL);
+                    sim_craft_add_sphere(out, bst_hi.x, bst_hi.y, bst_hi.z, 0.22f, 6, 8, SIM_TILE_INTERSTAGE);
+
+                    Vec3f bst_lo  = { cx * 0.94f, y0 + 1.85f, cz * 0.94f };
+                    Vec3f core_lo = { cx * 0.56f, y0 + 1.85f, cz * 0.56f };
+                    Vec3f core_d1 = { cx * 0.56f + tan_b.x * 0.72f, y0 + 0.95f, cz * 0.56f + tan_b.z * 0.72f };
+                    Vec3f core_d2 = { cx * 0.56f - tan_b.x * 0.72f, y0 + 0.95f, cz * 0.56f - tan_b.z * 0.72f };
+                    sim_craft_add_strut(out, core_lo, bst_lo, 0.14f, 6, SIM_TILE_STEEL);
+                    sim_craft_add_strut(out, core_d1, bst_lo, 0.11f, 6, SIM_TILE_INTERSTAGE);
+                    sim_craft_add_strut(out, core_d2, bst_lo, 0.11f, 6, SIM_TILE_INTERSTAGE);
+                }
+            } else if (p->type == SIM_PART_FIN) {
+                float dx = (float)cos(ang), dz = (float)sin(ang);
+                float span = sim_clampf(p->height_m * 0.62f, 1.35f, 3.10f);
+                sim_craft_add_delta_fin(out, cx, y0, cz, dx, dz, p->height_m, span);
+            } else if (p->type == SIM_PART_CAPSULE) {
+                if (v->preset_idx == 9) {
+                    static const float st_t[5] = { 0.00f, 0.34f, 0.64f, 0.86f, 1.00f };
+                    static const float st_r[5] = { 1.00f, 0.89f, 0.64f, 0.32f, 0.06f };
+                    for (int k = 0; k < 4; ++k) {
+                        float ya = y0 + p->height_m * st_t[k];
+                        float hb = p->height_m * (st_t[k + 1] - st_t[k]);
+                        sim_craft_add_frustum(out, cx, ya, cz, p->radius_m * st_r[k], p->radius_m * st_r[k + 1], hb,
+                                              32, SIM_TILE_STEEL, (k == 3), (k == 0));
+                    }
+                    for (int w = -1; w <= 1; ++w) {
+                        sim_craft_add_box(out, (float)w * 1.35f, y0 + p->height_m * 0.24f, p->radius_m * 0.90f,
+                                          0.88f, 1.45f, 0.25f, SIM_TILE_INTERSTAGE);
+                    }
+                    for (int sg = -1; sg <= 1; sg += 2) {
+                        float sx = (float)sg;
+                        sim_craft_add_box(out, sx * (p->radius_m * 0.80f + 1.15f), y0 + p->height_m * 0.50f, cz - 0.45f,
+                                          2.55f, 5.40f, 0.42f, SIM_TILE_INTERSTAGE);
+                        sim_craft_add_box(out, sx * (p->radius_m * 0.78f), y0 + p->height_m * 0.50f, cz - 0.45f,
+                                          0.55f, 5.60f, 0.72f, SIM_TILE_STEEL);
+                    }
+                } else {
+                    sim_craft_add_capsule_detailed(out, cx, y0, cz, p->radius_m, p->top_radius_m, p->height_m);
+                }
+            } else if (p->type == SIM_PART_FAIRING) {
+                sim_craft_add_fairing(out, cx, y0, cz, p->radius_m, p->top_radius_m, p->height_m);
+            } else if (p->type == SIM_PART_DOCKING_PORT) {
+                sim_craft_add_docking_port(out, cx, y0, cz, p->radius_m, p->top_radius_m, p->height_m);
+            } else if (p->type == SIM_PART_SCIENCE_LAB) {
+                sim_craft_add_science_lab(out, cx, y0, cz, p->radius_m, p->top_radius_m, p->height_m);
+            } else if (p->type == SIM_PART_HAB_MODULE) {
+                sim_craft_add_hab_module(out, cx, y0, cz, p->radius_m, p->top_radius_m, p->height_m);
+            } else if (p->type == SIM_PART_RTG) {
+                float dx = (float)cos(ang), dz = (float)sin(ang);
+                sim_craft_add_rtg(out, cx, y0, cz, dx, dz, p->radius_m, p->height_m);
+            } else if (p->type == SIM_PART_RCS_BLOCK) {
+                float dx = (float)cos(ang), dz = (float)sin(ang);
+                sim_craft_add_rcs_quad(out, cx, y0 + p->height_m * 0.5f, cz, dx, dz, fmaxf(p->radius_m, 0.14f));
             } else if (p->type == SIM_PART_LANDING_LEG) {
                 float dx = (float)cos(ang), dz = (float)sin(ang);
                 sim_craft_add_landing_leg(out, cx, y0, cz, dx, dz,
@@ -2044,15 +2807,18 @@ static inline bool sim_craft_build_vessel_mesh_tvc(const SimVessel *v, const Sim
                 float dx = (float)cos(ang), dz = (float)sin(ang);
                 sim_craft_add_radial_decoupler(out, cx, y0, cz, dx, dz, p->radius_m, p->height_m);
             } else if (p->type == SIM_PART_PARACHUTE) {
-                /* Parachute canister cap + live inflating 3D canopy & shroud lines */
-                sim_craft_add_frustum(out, cx, y0, cz, p->radius_m, p->radius_m * 0.95f, p->height_m * 0.28f,
-                                      16, SIM_TILE_STEEL, true, true);
+                /* Detailed Parachute Recovery Canister (bolted flange + ribbed mortar cap + lanyard ring) */
+                sim_craft_add_frustum(out, cx, y0, cz, p->radius_m * 1.03f, p->radius_m * 0.96f, p->height_m * 0.30f,
+                                      20, SIM_TILE_STEEL, true, true);
                 sim_craft_add_frustum(out, cx, y0 + p->height_m * 0.28f, cz,
-                                      p->radius_m * 0.95f, p->top_radius_m, p->height_m * 0.72f,
-                                      16, SIM_TILE_TOWER_RED, true, false);
+                                      p->radius_m * 0.96f, p->top_radius_m, p->height_m * 0.64f,
+                                      20, SIM_TILE_TOWER_RED, true, false);
+                sim_craft_add_frustum(out, cx, y0 + p->height_m * 0.90f, cz,
+                                      p->top_radius_m * 0.72f, p->top_radius_m * 0.52f, p->height_m * 0.14f,
+                                      14, SIM_TILE_INTERSTAGE, true, false);
                 if ((v->chute_state == SIM_CHUTE_REEFED || v->chute_state == SIM_CHUTE_DEPLOYED) &&
                     v->chute_deploy > 0.01) {
-                    sim_craft_add_parachute_canopy(out, cx, y0 + p->height_m * 0.92f, cz,
+                    sim_craft_add_parachute_canopy(out, cx, y0 + p->height_m * 0.96f, cz,
                                                    p->radius_m, (float)v->chute_deploy,
                                                    v->chute_state == SIM_CHUTE_REEFED);
                 }
@@ -2073,24 +2839,56 @@ static inline bool sim_craft_build_vessel_mesh_tvc(const SimVessel *v, const Sim
                     }
                 }
 
+                /* Open-Lattice Steel Hot-Staging Truss for Soyuz-MS & Vented Hot-Stage Ring for Starship! */
+                if ((v->preset_idx == 10 && p->stage_idx == 0) || (v->preset_idx == 9 && p->stage_idx == 0)) {
+                    sim_craft_add_frustum(out, cx, y0, cz, r_bot * 1.02f, r_bot * 1.02f, 0.34f, 28, SIM_TILE_STEEL, true, true);
+                    sim_craft_add_frustum(out, cx, y0 + skirt_h - 0.34f, cz, r_top * 1.02f, r_top * 1.02f, 0.34f, 28, SIM_TILE_STEEL, true, true);
+                    int n_t = (v->preset_idx == 9) ? 16 : 12;
+                    for (int t = 0; t < n_t; ++t) {
+                        double a0 = 2.0 * SIM_PI * (double)t / (double)n_t;
+                        double a1 = 2.0 * SIM_PI * (double)(t + 1) / (double)n_t;
+                        Vec3f b0 = { cx + r_bot * 0.98f * (float)cos(a0), y0 + 0.30f, cz + r_bot * 0.98f * (float)sin(a0) };
+                        Vec3f t0 = { cx + r_top * 0.98f * (float)cos(a0), y0 + skirt_h - 0.30f, cz + r_top * 0.98f * (float)sin(a0) };
+                        Vec3f t1 = { cx + r_top * 0.98f * (float)cos(a1), y0 + skirt_h - 0.30f, cz + r_top * 0.98f * (float)sin(a1) };
+                        sim_craft_add_strut(out, b0, t0, sim_clampf(r_bot * 0.032f, 0.045f, 0.14f), 6, SIM_TILE_STEEL);
+                        if (v->preset_idx == 10) {
+                            sim_craft_add_strut(out, b0, t1, 0.042f, 4, SIM_TILE_INTERSTAGE);
+                        }
+                    }
+                    continue;
+                }
                 /* Solid smooth outer shell + heavy bottom/mid/top structural adapter rings */
                 sim_craft_add_frustum(out, cx, y0, cz, r_bot, r_top, skirt_h, 28, SIM_TILE_INTERSTAGE, true, true);
                 sim_craft_add_frustum(out, cx, y0, cz, r_bot * 1.028f, r_bot * 1.028f, 0.28f, 28, SIM_TILE_STEEL, true, true);
                 sim_craft_add_frustum(out, cx, y0 + skirt_h - 0.30f, cz, r_top * 1.028f, r_top * 1.028f, 0.30f, 28, SIM_TILE_STEEL, true, true);
 
-                /* 8 low-profile external structural stringers + 8 separation pyro latches */
-                float str_r = sim_clampf(r_bot * 0.022f, 0.045f, 0.11f);
-                for (int k = 0; k < 8; ++k) {
-                    double ka = 2.0 * SIM_PI * (double)k / 8.0;
+                /* Mid stiffening ring + 12 corrugated external stringers + 4 solid ullage retrorocket pods! */
+                float r_mid = 0.5f * (r_bot + r_top);
+                sim_craft_add_frustum(out, cx, y0 + skirt_h * 0.5f - 0.08f, cz,
+                                      r_mid * 1.022f, r_mid * 1.022f, 0.16f, 28, SIM_TILE_STEEL, true, true);
+                float str_r = sim_clampf(r_bot * 0.020f, 0.040f, 0.10f);
+                for (int k = 0; k < 12; ++k) {
+                    double ka = 2.0 * SIM_PI * (double)k / 12.0;
                     float ca = (float)cos(ka), sa = (float)sin(ka);
                     Vec3f p_lo = { cx + (r_bot + str_r * 0.45f) * ca, y0 + 0.26f, cz + (r_bot + str_r * 0.45f) * sa };
                     Vec3f p_hi = { cx + (r_top + str_r * 0.45f) * ca, y0 + skirt_h - 0.28f, cz + (r_top + str_r * 0.45f) * sa };
                     sim_craft_add_strut(out, p_lo, p_hi, str_r, 4, SIM_TILE_STEEL);
 
+                    if ((k % 3) == 0) {
+                        /* Solid Ullage / Retro-Rocket Blister Pod (Saturn V / Soyuz interstage detail!) */
+                        Vec3f ur = { ca, 0.0f, sa };
+                        Vec3f ut = { -sa, 0.0f, ca };
+                        Vec3f uu = { 0.0f, 1.0f, 0.0f };
+                        float pr = r_mid + str_r * 1.5f;
+                        Vec3f pc = { cx + pr * ca, y0 + skirt_h * 0.52f, cz + pr * sa };
+                        sim_craft_add_obox(out, pc, ur, uu, ut, str_r * 2.4f, fminf(skirt_h * 0.26f, 0.55f), str_r * 2.8f, SIM_TILE_HULL_WHITE);
+                        sim_craft_add_frustum(out, pc.x + ca * str_r * 0.4f, pc.y - fminf(skirt_h * 0.34f, 0.72f), pc.z + sa * str_r * 0.4f,
+                                              str_r * 1.35f, str_r * 0.75f, 0.24f, 8, SIM_TILE_NOZZLE, false, false);
+                    }
                     float lx = cx + (r_top + str_r * 0.8f) * ca;
                     float lz = cz + (r_top + str_r * 0.8f) * sa;
-                    sim_craft_add_box(out, lx, y0 + skirt_h - 0.42f, lz,
-                                      str_r * 3.0f, 0.44f, str_r * 3.0f, SIM_TILE_STEEL);
+                    sim_craft_add_box(out, lx, y0 + skirt_h - 0.38f, lz,
+                                      str_r * 2.8f, 0.36f, str_r * 2.8f, SIM_TILE_TOWER_RED);
                 }
             }
         }
@@ -2104,7 +2902,7 @@ static inline bool sim_craft_build_vessel_mesh_tvc(const SimVessel *v, const Sim
             const SimPartSpec *p = &v->bp.parts[i];
             if (p->stage_idx < v->current_stage) continue;
             if (p->radial_offset_m > 0.05f || p->symmetry > 1) continue;
-            if (p->type == SIM_PART_PARACHUTE) continue;
+            if (p->type == SIM_PART_PARACHUTE || p->type == SIM_PART_DOCKING_PORT || p->type == SIM_PART_FAIRING) continue;
             inline_idx[inline_cnt++] = i;
         }
         for (int a = 1; a < inline_cnt; ++a) {

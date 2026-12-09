@@ -17,8 +17,17 @@ static const char *si_part_type_name(SimPartType t) {
     case SIM_PART_DECOUPLER: return "DECOUPLER";
     case SIM_PART_FAIRING:   return "FAIRING";
     case SIM_PART_FIN:       return "AERO FIN";
-    case SIM_PART_PARACHUTE: return "PARACHUTE";
-    default:                 return "PART";
+    case SIM_PART_PARACHUTE:        return "PARACHUTE";
+    case SIM_PART_LANDING_LEG:      return "LANDING LEG";
+    case SIM_PART_SOLAR_PANEL:      return "SOLAR ARRAY";
+    case SIM_PART_HEAT_SHIELD:      return "HEAT SHIELD";
+    case SIM_PART_RADIAL_DECOUPLER: return "RADIAL PYLON";
+    case SIM_PART_DOCKING_PORT:     return "DOCKING PORT";
+    case SIM_PART_SCIENCE_LAB:      return "SCIENCE LAB";
+    case SIM_PART_HAB_MODULE:       return "HABITAT MODULE";
+    case SIM_PART_RTG:              return "NUCLEAR RTG";
+    case SIM_PART_RCS_BLOCK:        return "RCS THRUSTER";
+    default:                        return "PART";
     }
 }
 

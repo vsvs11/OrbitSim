@@ -514,7 +514,7 @@ void sim_menu_append_hud(const SimMenuState *m, const SimModManager *mods,
         sim_hud_gpu_text(batch, B.px + B.pw - back_w + 2.0f * s, B.py + 18.0f * s, 12.0f * s, 0.95f, 0.98f, 1.0f, 1.0f,
                          SIM_TR("BACK", "НАЗАД"));
 
-        static const char *m_title_en[8] = {
+        static const char *m_title_en[10] = {
             "LUNOKHOD-X1 (MOON)",
             "PERSEVERANCE (MARS)",
             "ISS STATION (EARTH)",
@@ -522,9 +522,11 @@ void sim_menu_append_hud(const SimMenuState *m, const SimModManager *mods,
             "APOLLO DESCENT (MOON)",
             "MARS CANYON FLYBY",
             "EUROPA CRYO-ROVER",
-            "EARTH SPACEPORT PAD"
+            "SELENA-2 LUNAR PAD",
+            "STARSHIP-HEAVY (PAD)",
+            "SOYUZ-MS -> ISS (PAD)"
         };
-        static const char *m_title_ru[8] = {
+        static const char *m_title_ru[10] = {
             "ЛУНОХОД-Х1 (ЛУНА)",
             "МАРСОХОД PERSEVERANCE",
             "СТАНЦИЯ МКС (ЗЕМЛЯ)",
@@ -532,31 +534,37 @@ void sim_menu_append_hud(const SimMenuState *m, const SimModManager *mods,
             "ПОСАДКА НА ЛУНУ",
             "ПРОЛЕТ МАРСА (25 КМ)",
             "КРИО-РОУВЕР (ЕВРОПА)",
-            "СТАРТ С ЗЕМЛИ"
+            "СТАРТ SELENA-2 (ЛУНА)",
+            "STARSHIP-HEAVY (СТАРТ)",
+            "СОЮЗ-МС -> МКС (СТАРТ)"
         };
-        static const char *m_desc_en[8] = {
+        static const char *m_desc_en[10] = {
             "6x6 Rover + Selena-2 Base (1.6 m/s2)",
             "Nuclear 6x6 Rover + Mars Lander (3.7)",
-            "38m ISS (408km) + Orion Ship (115m)",
-            "Moon Station (120km) + Selena Lander",
+            "38m ISS (408km) + Canadarm2 + Soyuz",
+            "Moon Station (120km) + Berthed Orion",
             "Selena-2 at 15km over sunlit craters",
             "Low 25km orbit above Mars canyons",
             "6x6 Ice Rover under giant Jupiter",
-            "Heavy Selena-2 rollout on Earth pad"
+            "Heavy 4-stage Selena-2 on Earth pad",
+            "Steel Super Heavy (13x) + Starship",
+            "R-7 Conical Boosters + ISS Target"
         };
-        static const char *m_desc_ru[8] = {
+        static const char *m_desc_ru[10] = {
             "Роувер 6x6 + База Selena-2 (1.6 м/с2)",
             "Ядерный марсоход + база (3.7 м/с2)",
-            "38м МКС (408км) + корабль Orion",
-            "Станция (120км) + посадочный модуль",
+            "38м МКС (408км) + Canadarm2 + Союз",
+            "Станция (120км) + Orion + Canadarm3",
             "Selena-2 на 15км над кратерами",
             "Низкий пролет 25км над каньонами",
             "Роувер на льду под гигантом Юпитером",
-            "Тяжелая Selena-2 на стартовом столе"
+            "Тяжелая Selena-2 на стартовом столе",
+            "Нержавеющий Super Heavy + Starship",
+            "Союз-МС с морковками + МКС на орбите"
         };
-        static const char *m_tag_en[8] = { "ROVER", "ROVER", "ISS", "STATION", "LAND", "ORBIT", "ICE 6x6", "LAUNCH" };
-        static const char *m_tag_ru[8] = { "ЛУНОХОД", "МАРСОХОД", "МКС", "СТАНЦИЯ", "ПОСАДКА", "ОРБИТА", "РОУВЕР", "СТАРТ" };
-        static const float m_col[8][3] = {
+        static const char *m_tag_en[10] = { "ROVER", "ROVER", "ISS", "GATEWAY", "LAND", "ORBIT", "ICE 6x6", "MOON", "HEAVY", "SOYUZ" };
+        static const char *m_tag_ru[10] = { "ЛУНОХОД", "МАРСОХОД", "МКС", "СТАНЦИЯ", "ПОСАДКА", "ОРБИТА", "РОУВЕР", "ЛУНА", "СТАРШИП", "СОЮЗ" };
+        static const float m_col[10][3] = {
             { 0.92f, 0.78f, 0.28f },
             { 0.94f, 0.44f, 0.18f },
             { 0.24f, 0.76f, 1.00f },
@@ -564,7 +572,9 @@ void sim_menu_append_hud(const SimMenuState *m, const SimModManager *mods,
             { 0.78f, 0.80f, 0.84f },
             { 0.88f, 0.36f, 0.16f },
             { 0.42f, 0.88f, 1.00f },
-            { 0.28f, 0.86f, 0.48f }
+            { 0.28f, 0.86f, 0.48f },
+            { 0.82f, 0.88f, 0.96f },
+            { 0.98f, 0.54f, 0.16f }
         };
 
         const char **titles = sim_lang_is_ru() ? m_title_ru : m_title_en;
@@ -572,12 +582,12 @@ void sim_menu_append_hud(const SimMenuState *m, const SimModManager *mods,
         const char **tags   = sim_lang_is_ru() ? m_tag_ru   : m_tag_en;
 
         float pad = 14.0f * s;
-        float top_y = B.py + 52.0f * s;
-        float grid_h = B.ph - 84.0f * s;
+        float top_y = B.py + 48.0f * s;
+        float grid_h = B.ph - 76.0f * s;
         float col_gap = 12.0f * s;
-        float row_gap = 10.0f * s;
+        float row_gap = 7.0f * s;
         float cw = (B.pw - pad * 2.0f - col_gap) * 0.5f;
-        float ch = (grid_h - row_gap * 3.0f) * 0.25f;
+        float ch = (grid_h - row_gap * 4.0f) * 0.20f;
 
         for (int i = 0; i < (int)SIM_MISSION_COUNT; ++i) {
             int col_i = i & 1;
@@ -594,10 +604,10 @@ void sim_menu_append_hud(const SimMenuState *m, const SimModManager *mods,
             sim_hud_gpu_rect(batch, cx + cw - bw - 8.0f * s, cy + 8.0f * s, bw, bh, r * 0.30f, g * 0.30f, bl * 0.30f, 0.95f);
             sim_hud_gpu_text(batch, cx + cw - bw - 2.0f * s, cy + 12.0f * s, 9.8f * s, r, g, bl, 1.0f, tags[i]);
 
-            sim_hud_gpu_text(batch, cx + 14.0f * s, cy + 11.0f * s, 13.0f * s, 0.97f, 0.99f, 1.00f, 1.0f, titles[i]);
-            sim_hud_gpu_text(batch, cx + 14.0f * s, cy + 34.0f * s, 10.6f * s, 0.74f, 0.85f, 0.95f, 0.96f, descs[i]);
+            sim_hud_gpu_text(batch, cx + 14.0f * s, cy + 8.0f * s, 12.2f * s, 0.97f, 0.99f, 1.00f, 1.0f, titles[i]);
+            sim_hud_gpu_text(batch, cx + 14.0f * s, cy + 28.0f * s, 10.0f * s, 0.74f, 0.85f, 0.95f, 0.96f, descs[i]);
 
-            sim_hud_gpu_text(batch, cx + 14.0f * s, cy + ch - 19.0f * s, 10.0f * s, r, g, bl, 0.92f,
+            sim_hud_gpu_text(batch, cx + 14.0f * s, cy + ch - 16.0f * s, 9.4f * s, r, g, bl, 0.92f,
                              (i == 0 || i == 1 || i == 6)
                                  ? SIM_TR("TAP TO DRIVE (WASD / STICK)", "НАЖМИ ДЛЯ ПОЕЗДКИ (WASD / СТИК)")
                                  : SIM_TR("TAP TO LAUNCH SCENARIO", "НАЖМИ ДЛЯ ЗАПУСКА МИССИИ"));
@@ -829,12 +839,12 @@ SimMenuAction sim_menu_handle_click(SimMenuState *m, SimModManager *mods, SimAud
         }
 
         float pad = 14.0f * s;
-        float top_y = B.py + 52.0f * s;
-        float grid_h = B.ph - 84.0f * s;
+        float top_y = B.py + 48.0f * s;
+        float grid_h = B.ph - 76.0f * s;
         float col_gap = 12.0f * s;
-        float row_gap = 10.0f * s;
+        float row_gap = 7.0f * s;
         float cw = (B.pw - pad * 2.0f - col_gap) * 0.5f;
-        float ch = (grid_h - row_gap * 3.0f) * 0.25f;
+        float ch = (grid_h - row_gap * 4.0f) * 0.20f;
 
         for (int i = 0; i < (int)SIM_MISSION_COUNT; ++i) {
             int col_i = i & 1;

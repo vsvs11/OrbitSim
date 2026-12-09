@@ -216,7 +216,7 @@ static int32_t sw_spawn_parked_lander(SimWorld *w, int32_t body_idx, double lat,
     Vec3d nl = vec3d_make(cl * sin(lon), sin(lat), cl * cos(lon));
     double lh = sim_terrain_height_dir_m(body_idx, b->surface_type, b->radius_m, nl);
     Vec3d up_w = quatd_rotate_vec3(b->rot_quat, nl);
-    le->vessel.rel_pos_m   = vec3d_scale(up_w, b->radius_m + lh + 1.55);
+    le->vessel.rel_pos_m   = vec3d_scale(up_w, b->radius_m + lh + 0.48);
     le->vessel.rel_vel_mps = vec3d_cross(sim_vessel_body_omega(b), le->vessel.rel_pos_m);
     Vec3d ee, nn, uu;
     sim_vessel_enu_basis(&le->vessel, &w->solar, &ee, &nn, &uu);
@@ -327,6 +327,18 @@ void sim_world_load_mission(SimWorld *w, SimMissionId mission) {
         int32_t r_slot = sim_world_spawn_rover(w, SIM_BODY_EUROPA, 2U, lat, lon, 0.70, "Europa Cryo-Rover", true);
         if (l_slot >= 0 && r_slot >= 0) w->target_idx = l_slot;
         sim_world_record_site(w, SIM_BODY_EUROPA, lat, lon + d_lon, 14.0f, false, "Europa Outpost");
+        break;
+    }
+    case SIM_MISSION_STARSHIP_PAD: {
+        sw_sanitize_name("Starship_Heavy", w->name, sizeof(w->name));
+        sim_world_spawn_on_pad(w, SIM_BODY_EARTH, 9, "Starship-Heavy", true);
+        break;
+    }
+    case SIM_MISSION_SOYUZ_ISS: {
+        sw_sanitize_name("Soyuz_to_ISS", w->name, sizeof(w->name));
+        int32_t s_slot = sim_world_spawn_station(w, SIM_BODY_EARTH, 408000.0, 0U, 0.0, "ISS Station", false);
+        int32_t r_slot = sim_world_spawn_on_pad(w, SIM_BODY_EARTH, 10, "Soyuz-MS", true);
+        if (s_slot >= 0 && r_slot >= 0) w->target_idx = s_slot;
         break;
     }
     case SIM_MISSION_EARTH_PAD:
