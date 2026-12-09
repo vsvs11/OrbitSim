@@ -806,7 +806,8 @@ int32_t sim_world_stage_active(SimWorld *w) {
     const int32_t old_stg = v->current_stage;
     const double old_bottom_y = sim_vessel_active_bottom_y(v);
     const double new_bottom_y = v->bp.stage_bottom_y_m[old_stg + 1];
-    const double stack_shift_y = fmax(new_bottom_y - old_bottom_y, 1.0);
+    const double raw_shift_y = new_bottom_y - old_bottom_y;
+    const double stack_shift_y = (raw_shift_y > 0.25) ? raw_shift_y : 0.0;
     const double old_fuel_kg = v->stage_fuel_kg[old_stg];
 
     SimPartSpec core_parts[SIM_MAX_PARTS];
@@ -838,8 +839,10 @@ int32_t sim_world_stage_active(SimWorld *w) {
                 Vec3d off_loc = vec3d_make((double)(p->radial_offset_m * ca),
                                            (double)p->y_bottom_m - old_bottom_y,
                                            (double)(p->radial_offset_m * sa));
-                Vec3d dv_loc = vec3d_make((double)(3.2f * ca), -2.4, (double)(3.2f * sa));
-                Vec3d spin = vec3d_make((double)(-0.22f * sa), 0.05, (double)(0.22f * ca));
+                bool is_conical = (p->radius_m > p->top_radius_m * 1.35f);
+                Vec3d dv_loc = vec3d_make((double)((is_conical ? 4.4f : 3.2f) * ca), is_conical ? -3.2 : -2.4, (double)((is_conical ? 4.4f : 3.2f) * sa));
+                float sp_k = is_conical ? 0.42f : 0.22f;
+                Vec3d spin = vec3d_make((double)(-sp_k * sa), 0.04, (double)(sp_k * ca));
                 int32_t bs = sw_spawn_debris_from_parts(w, ent, SIM_ENTITY_BOOSTER_DEBRIS, "Booster",
                                                         &single, 1, per_fuel, off_loc, dv_loc, spin);
                 if (bs >= 0) {
@@ -847,6 +850,8 @@ int32_t sim_world_stage_active(SimWorld *w) {
                     spawned++;
                 }
             }
+        } else if (p->type == SIM_PART_RADIAL_DECOUPLER) {
+            /* Radial decoupler pylons jettison cleanly with their attached boosters! */
         } else {
             core_parts[core_count++] = *p;
         }

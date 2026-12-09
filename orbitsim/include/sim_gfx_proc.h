@@ -522,9 +522,9 @@ static inline SimAtmoConfig sim_atmo_config_for_body(SimBodyId id) {
 
     case SIM_BODY_EARTH:
         c.enabled = true;
-        c.outer_radius_ratio = 1.032f;
+        c.outer_radius_ratio = 1.0165f; /* ~105 km Kármán line -> crisp blue limb well BELOW 200 km LEO! */
         c.rayleigh_rgb[0] = 0.11f; c.rayleigh_rgb[1] = 0.34f; c.rayleigh_rgb[2] = 1.00f;
-        c.scale_height = 0.22f;
+        c.scale_height = 0.20f;
         c.mie_rgb[0] = 1.00f; c.mie_rgb[1] = 0.72f; c.mie_rgb[2] = 0.42f;
         c.mie_g = 0.78f;
         c.intensity = 1.45f;

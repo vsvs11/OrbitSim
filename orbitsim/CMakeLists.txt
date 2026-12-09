@@ -1737,7 +1737,7 @@ void main() {
     /* Throat glow right under nozzle exit */
     float throatGlow = exp(-axial * 9.5) * (1.0 - layer * 0.5);
 
-    float headFade = smoothstep(0.0, 0.04, axial);
+    float headFade = 0.62 + 0.38 * smoothstep(0.0, 0.010, axial);
     float tailFade = pow(1.0 - axial, mix(1.15, 2.35, layer));
     float shape = headFade * tailFade * edge * (0.64 + 0.56 * turb);
 

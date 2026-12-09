@@ -1805,7 +1805,7 @@ static bool vk_app_init(VkApp *app, const SimSolarSystem *sys, SimVessel *vessel
     uint32_t wflags = SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_SHOWN |
                       (init_fs ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0U);
     app->window = SDL_CreateWindow(
-        "OrbitSim [7.0-UltraFleet] | 3D VAB/SPH Hangar, Mods, Texturepacks & Orbital Docking",
+        "OrbitSim [7.0.2-UltraEngines] | 3D VAB/SPH Hangar, Mods, Texturepacks & Orbital Docking",
         SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
         (init_w >= 640) ? init_w : 1280, (init_h >= 400) ? init_h : 720,
         wflags
@@ -2325,7 +2325,9 @@ static bool draw_frame(VkApp *app, const SimCamera *map_cam, SimWorld *world,
                                        sin(SIM_EARTH_PAD_LAT_RAD),
                                        cl * cos(SIM_EARTH_PAD_LON_RAD));
         pad_up = quatd_rotate_vec3(pb->rot_quat, pad_n_local);
-        Vec3d pad_base_m = vec3d_add(pb->pos_m, vec3d_scale(pad_up, pb->radius_m + 0.35));
+        /* Smoothly lift pad slightly at high altitude (120..1800 m) to prevent mobile depth-buffer Z-fighting */
+        double pad_lift_m = 0.35 + (double)sim_smoothstepf(120.0f, 1800.0f, (float)ref_alt_m) * 2.85;
+        Vec3d pad_base_m = vec3d_add(pb->pos_m, vec3d_scale(pad_up, pb->radius_m + pad_lift_m));
         double dist_to_pad_m = vec3d_len(vec3d_sub(ref_pos_m, pad_base_m));
         if (dist_to_pad_m > 6000.0) {
             pad_ground_active = false;
@@ -2923,8 +2925,8 @@ static bool draw_frame(VkApp *app, const SimCamera *map_cam, SimWorld *world,
 
         float local_near = (ref_alt_m > 50000.0) ? 6.00f
                          : ((ref_alt_m > 25000.0) ? 3.50f
-                         : ((ref_alt_m > 8000.0) ? 1.50f
-                         : ((ref_alt_m > 2000.0) ? 0.65f : 0.25f)));
+                         : ((ref_alt_m > 8000.0) ? 1.80f
+                         : ((ref_alt_m > 800.0)  ? 0.75f : 0.25f)));
         float local_far = (ref_alt_m > 30000.0) ? 560000.0f : 320000.0f;
         Mat4f proj_local = mat4f_perspective_vk((float)(fov_y_deg * SIM_DEG2RAD), aspect, local_near, local_far);
         vp_local = mat4f_mul(proj_local, view_mat);
@@ -2993,58 +2995,60 @@ static bool draw_frame(VkApp *app, const SimCamera *map_cam, SimWorld *world,
             float y_shift = (float)sim_vessel_active_bottom_y(vessel);
             bool plume_bound = false;
 
-            /* Render individual live volumetric plumes on EVERY active engine AND orange side SRB! */
+            /* Render individual supersonic volumetric plumes directly out of EVERY nozzle bell (ZERO gap!) */
+            const SimWorldEntity *act_pl = sim_world_active_const(world);
             for (int pi = 0; pi < vessel->bp.part_count; ++pi) {
                 const SimPartSpec *pp = &vessel->bp.parts[pi];
-                if (pp->stage_idx != vessel->current_stage) continue;
+                bool soyuz_core_lit = (vessel->preset_idx == 10 && vessel->current_stage == 0 &&
+                                       pp->stage_idx == 1 && pp->type == SIM_PART_ENGINE);
+                if (pp->stage_idx != vessel->current_stage && !soyuz_core_lit) continue;
                 if (pp->type != SIM_PART_ENGINE && pp->type != SIM_PART_BOOSTER) continue;
                 if (pp->thrust_vac_n <= 1.0) continue;
 
-                bool is_srb = (pp->type == SIM_PART_BOOSTER);
-                int sym = (pp->symmetry > 0) ? pp->symmetry : 1;
-                float y0 = pp->y_bottom_m - y_shift;
-                float y_exit = is_srb ? (y0 - 1.15f) : y0;
-                float base_r = is_srb ? (pp->radius_m * 0.78f) : fmaxf(pp->radius_m * 0.72f, 0.42f);
-                float sx = base_r * (0.48f + 0.52f * thr) * (is_srb ? (1.0f + (1.0f - p_atm_clamped) * 0.75f) : vac_flare);
-                float sy = (0.36f + 1.25f * thr) * (is_srb ? 1.45f : (vessel->current_stage == 0 ? 1.50f : 0.92f)) *
-                           (0.75f + 0.35f * fminf(pp->radius_m, 2.2f)) *
-                           (1.0f + (1.0f - p_atm_clamped) * 0.35f);
+                SimNozzlePlumePoint nozs[24];
+                int n_cnt = sim_craft_collect_part_nozzles(vessel, pp, y_shift, nozs, 24);
+                if (n_cnt <= 0) continue;
 
                 if (!plume_bound) {
                     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, app->pipeline_plume);
                     plume_bound = true;
                 }
+                float cluster_att = (n_cnt > 1) ? (1.0f / powf((float)n_cnt, 0.34f)) : 1.0f;
 
-                for (int s = 0; s < sym; ++s) {
-                    double ang = 2.0 * SIM_PI * (double)s / (double)sym;
-                    float cx = pp->radial_offset_m * (float)cos(ang);
-                    float cz = pp->radial_offset_m * (float)sin(ang);
-                    float phase = (float)(pi * 7 + s * 3) * 0.83f;
-                    float flicker = 0.93f + 0.08f * sinf(t_now * 58.0f + phase) +
-                                    0.05f * cosf(t_now * 103.0f - phase);
+                for (int ni = 0; ni < n_cnt; ++ni) {
+                    const SimNozzlePlumePoint *np = &nozs[ni];
+                    bool is_srb = np->is_srb;
+                    float sx = np->r_bell * (0.62f + 0.42f * thr) *
+                               (is_srb ? (1.0f + (1.0f - p_atm_clamped) * 0.72f) : vac_flare);
+                    float sy = (0.34f + 1.18f * thr) *
+                               (is_srb ? 1.40f : (vessel->current_stage == 0 ? 1.38f : 0.90f)) *
+                               (0.68f + 0.58f * fminf(np->r_bell * 1.45f, 1.9f)) *
+                               (1.0f + (1.0f - p_atm_clamped) * 0.32f);
+
+                    float phase = (float)(pi * 11 + ni * 5) * 0.79f;
+                    float flicker = 0.94f + 0.07f * sinf(t_now * 62.0f + phase) +
+                                    0.04f * cosf(t_now * 109.0f - phase);
                     float sy_i = sy * flicker;
 
-                    /* Live TVC Gimbal Rotation so supersonic flame swivels with nozzle bell! */
-                    const SimWorldEntity *act_pl = sim_world_active_const(world);
-                    float gp_p = (act_pl && !is_srb) ? act_pl->tvc.pitch_rad : 0.0f;
-                    float gy_p = (act_pl && !is_srb) ? act_pl->tvc.yaw_rad   : 0.0f;
+                    float gp_p = (act_pl && np->gimbal) ? act_pl->tvc.pitch_rad : 0.0f;
+                    float gy_p = (act_pl && np->gimbal) ? act_pl->tvc.yaw_rad   : 0.0f;
                     Quatd q_gmb = quatd_mul(quatd_from_axis_angle(vec3d_make(1.0, 0.0, 0.0), (double)gp_p),
                                             quatd_from_axis_angle(vec3d_make(0.0, 0.0, 1.0), (double)gy_p));
-                    Mat4f loc_m = mat4f_mul(mat4f_mul(mat4f_translate(cx, y_exit, cz),
+                    Mat4f loc_m = mat4f_mul(mat4f_mul(mat4f_translate(np->x, np->y, np->z),
                                                       sim_mat4f_from_quatd(q_gmb)),
                                             mat4f_scale(sx, sy_i, sx));
                     Mat4f p_mvp = mat4f_mul(v_mvp, loc_m);
 
                     Vec3d c_pl = quatd_rotate_vec3(sim_quatd_conj(q_gmb),
-                                                   vec3d_make(c_ves.x - (double)cx, c_ves.y - (double)y_exit, c_ves.z - (double)cz));
+                                                   vec3d_make(c_ves.x - (double)np->x, c_ves.y - (double)np->y, c_ves.z - (double)np->z));
                     SimPlumePush plpc = {0};
                     memcpy(plpc.mvp, p_mvp.m, sizeof(plpc.mvp));
                     plpc.cam_pos[0] = (float)(c_pl.x / fmax((double)sx, 0.05));
                     plpc.cam_pos[1] = (float)(c_pl.y / fmax((double)sy_i, 0.05));
                     plpc.cam_pos[2] = (float)(c_pl.z / fmax((double)sx, 0.05));
-                    plpc.cam_pos[3] = is_srb ? -sy_i : sy_i; /* Negative = blinding white-gold SRB fire */
+                    plpc.cam_pos[3] = is_srb ? -sy_i : sy_i;
                     plpc.plume_params[0] = t_now + phase;
-                    plpc.plume_params[1] = is_srb ? fminf(thr * 1.15f + 0.15f, 1.25f) : thr;
+                    plpc.plume_params[1] = (is_srb ? fminf(thr * 1.15f + 0.15f, 1.25f) : thr) * cluster_att;
                     plpc.plume_params[2] = is_srb ? fmaxf(p_atm_clamped, 0.72f) : p_atm_clamped;
                     plpc.plume_params[3] = vac_flare;
 
@@ -4239,7 +4243,7 @@ int main(int argc, char **argv) {
             act = sim_world_active(world);
             char title[256];
             snprintf(title, sizeof(title),
-                     "OrbitSim [7.0-UltraFleet] | %.0f FPS | %s (%u) | %s | %s | Shd:%s | Blm:%s",
+                     "OrbitSim [7.0.2-UltraEngines] | %.0f FPS | %s (%u) | %s | %s | Shd:%s | Blm:%s",
                      vstate.fps, world->name, sim_world_count_active(world),
                      in_menu ? "MENU" : (in_vab ? "VAB/SPH" : (act ? act->name : "CRATER")),
                      sim_cam_mode_name(interact.cam.mode),

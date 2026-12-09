@@ -403,40 +403,44 @@ static inline void sim_bp_build_preset(SimCraftBlueprint *bp, int32_t preset_idx
         return;
     }
     if (preset_idx == 10) {
-        /* Preset 10: Soyuz-MS (3-Stage Classic R-7 w/ 4 Tapered Conical Boosters "Морковки", ~11.2 km/s vac dV) */
+        /* Preset 10: Soyuz-MS (Authentic 4-Stage R-7 w/ Dedicated Korolev-Cross Booster Separation!) */
         bp->name = "Soyuz-MS";
-        /* Stage 0: Blok A Central Core + 4 Iconic Tapered Conical Strap-On Boosters (Blok B/V/G/D) */
-        sim_bp_add_part(bp, SIM_PART_ENGINE, 0, 1.05f, 1.18f, 2.0f, 0.0f, 0.0f, 1,
-                        0.20f, 0.22f, 0.25f, 1450.0, 0.0, 0.94e6, 1.15e6, 265.0, 320.0);
-        sim_bp_add_part(bp, SIM_PART_TANK,   0, 1.18f, 1.48f, 24.5f, 2.0f, 0.0f, 1,
-                        0.54f, 0.57f, 0.58f, 6400.0, 91000.0, 0.0, 0.0, 0.0, 0.0);
-        sim_bp_add_part(bp, SIM_PART_BOOSTER, 0, 1.34f, 0.34f, 19.6f, 0.5f, 2.38f, 4,
-                        0.84f, 0.42f, 0.16f, 3400.0, 39600.0, 0.96e6, 1.12e6, 263.0, 314.0);
-        sim_bp_add_part(bp, SIM_PART_DECOUPLER, 0, 1.48f, 1.34f, 1.85f, 26.5f, 0.0f, 1,
+        /* Stage 0: 4 Iconic Tapered Conical Boosters (Blok B/V/G/D "Морковки") + 4 Radial Decoupler Pylons! */
+        sim_bp_add_part(bp, SIM_PART_BOOSTER, 0, 1.24f, 0.30f, 19.6f, 0.95f, 2.04f, 4,
+                        0.84f, 0.42f, 0.16f, 3400.0, 41000.0, 1.18e6, 1.36e6, 266.0, 316.0);
+        sim_bp_add_part(bp, SIM_PART_RADIAL_DECOUPLER, 0, 0.28f, 0.28f, 1.85f, 2.40f, 1.30f, 4,
+                        0.66f, 0.68f, 0.72f, 95.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+
+        /* Stage 1: Blok A Central Sustainer Core (RD-108 + Open Diagonal Hot-Stage Lattice Interstage) */
+        sim_bp_add_part(bp, SIM_PART_ENGINE, 1, 1.05f, 1.18f, 2.0f, 0.0f, 0.0f, 1,
+                        0.20f, 0.22f, 0.25f, 1450.0, 0.0, 1.48e6, 1.82e6, 272.0, 326.0);
+        sim_bp_add_part(bp, SIM_PART_TANK,   1, 1.18f, 1.48f, 24.5f, 2.0f, 0.0f, 1,
+                        0.92f, 0.93f, 0.95f, 6400.0, 91000.0, 0.0, 0.0, 0.0, 0.0);
+        sim_bp_add_part(bp, SIM_PART_DECOUPLER, 1, 1.48f, 1.34f, 1.85f, 26.5f, 0.0f, 1,
                         0.18f, 0.19f, 0.22f, 420.0, 0.0, 0.0, 0.0, 0.0, 0.0);
 
-        /* Stage 1: Blok I Third Stage (RD-0110 4-nozzle vacuum stage) */
-        sim_bp_add_part(bp, SIM_PART_ENGINE, 1, 1.08f, 1.34f, 1.65f, 28.35f, 0.0f, 1,
+        /* Stage 2: Blok I Third Stage (RD-0110 4-nozzle vacuum engine visible INSIDE open hot-stage truss!) */
+        sim_bp_add_part(bp, SIM_PART_ENGINE, 2, 1.08f, 1.34f, 1.65f, 28.35f, 0.0f, 1,
                         0.24f, 0.25f, 0.28f, 520.0, 0.0, 260.0e3, 395.0e3, 275.0, 336.0);
-        sim_bp_add_part(bp, SIM_PART_TANK,   1, 1.34f, 1.34f, 6.80f, 30.00f, 0.0f, 1,
+        sim_bp_add_part(bp, SIM_PART_TANK,   2, 1.34f, 1.34f, 6.80f, 30.00f, 0.0f, 1,
                         0.92f, 0.93f, 0.95f, 1950.0, 24800.0, 0.0, 0.0, 0.0, 0.0);
-        sim_bp_add_part(bp, SIM_PART_DECOUPLER, 1, 1.34f, 1.15f, 0.72f, 36.80f, 0.0f, 1,
+        sim_bp_add_part(bp, SIM_PART_DECOUPLER, 2, 1.34f, 1.15f, 0.72f, 36.80f, 0.0f, 1,
                         0.18f, 0.19f, 0.22f, 180.0, 0.0, 0.0, 0.0, 0.0, 0.0);
 
-        /* Stage 2: Soyuz-MS Crew Spacecraft (PAO Service + Heat Shield + SA Descent + IDSS + Solar + Chute) */
-        sim_bp_add_part(bp, SIM_PART_ENGINE, 2, 0.52f, 0.85f, 0.95f, 37.52f, 0.0f, 1,
+        /* Stage 3: Soyuz-MS Crew Spacecraft (PAO Service + Heat Shield + SA Descent + IDSS + Solar + Chute) */
+        sim_bp_add_part(bp, SIM_PART_ENGINE, 3, 0.52f, 0.85f, 0.95f, 37.52f, 0.0f, 1,
                         0.22f, 0.24f, 0.27f, 260.0, 0.0, 32.0e3, 68.0e3, 250.0, 325.0);
-        sim_bp_add_part(bp, SIM_PART_TANK,   2, 1.12f, 1.12f, 2.35f, 38.47f, 0.0f, 1,
+        sim_bp_add_part(bp, SIM_PART_TANK,   3, 1.12f, 1.12f, 2.35f, 38.47f, 0.0f, 1,
                         0.24f, 0.26f, 0.28f, 1650.0, 2200.0, 0.0, 0.0, 0.0, 0.0);
-        sim_bp_add_part(bp, SIM_PART_HEAT_SHIELD, 2, 1.14f, 1.10f, 0.34f, 40.82f, 0.0f, 1,
+        sim_bp_add_part(bp, SIM_PART_HEAT_SHIELD, 3, 1.14f, 1.10f, 0.34f, 40.82f, 0.0f, 1,
                         0.32f, 0.22f, 0.14f, 240.0, 0.0, 0.0, 0.0, 0.0, 0.0);
-        sim_bp_add_part(bp, SIM_PART_CAPSULE, 2, 1.10f, 0.56f, 2.15f, 41.16f, 0.0f, 1,
+        sim_bp_add_part(bp, SIM_PART_CAPSULE, 3, 1.10f, 0.56f, 2.15f, 41.16f, 0.0f, 1,
                         0.92f, 0.93f, 0.95f, 2400.0, 0.0, 0.0, 0.0, 0.0, 0.0);
-        sim_bp_add_part(bp, SIM_PART_DOCKING_PORT, 2, 0.58f, 0.52f, 0.44f, 43.31f, 0.0f, 1,
+        sim_bp_add_part(bp, SIM_PART_DOCKING_PORT, 3, 0.58f, 0.52f, 0.44f, 43.31f, 0.0f, 1,
                         0.66f, 0.68f, 0.72f, 160.0, 0.0, 0.0, 0.0, 0.0, 0.0);
-        sim_bp_add_part(bp, SIM_PART_PARACHUTE, 2, 0.42f, 0.26f, 0.52f, 43.75f, 0.0f, 1,
+        sim_bp_add_part(bp, SIM_PART_PARACHUTE, 3, 0.42f, 0.26f, 0.52f, 43.75f, 0.0f, 1,
                         0.84f, 0.42f, 0.16f, 140.0, 0.0, 0.0, 0.0, 0.0, 0.0);
-        sim_bp_add_part(bp, SIM_PART_SOLAR_PANEL, 2, 0.20f, 0.20f, 2.15f, 38.95f, 1.14f, 2,
+        sim_bp_add_part(bp, SIM_PART_SOLAR_PANEL, 3, 0.20f, 0.20f, 2.15f, 38.95f, 1.14f, 2,
                         0.12f, 0.24f, 0.56f, 110.0, 0.0, 0.0, 0.0, 0.0, 0.0);
         sim_bp_finalize(bp);
         return;
@@ -782,10 +786,16 @@ static inline double sim_vessel_stage_dv(const SimVessel *v, int32_t stage_idx, 
 }
 
 static inline double sim_vessel_active_bottom_y(const SimVessel *v) {
-    if (v->current_stage >= 0 && v->current_stage < v->bp.stage_count) {
-        return v->bp.stage_bottom_y_m[v->current_stage];
+    if (!v || v->current_stage < 0 || v->current_stage >= v->bp.stage_count) return 0.0;
+    float y_min = v->bp.stage_bottom_y_m[v->current_stage];
+    /* Handle parallel booster staging (e.g. Soyuz Blok B/V/G/D on Stage 0 beside Blok A on Stage 1!) */
+    for (int i = 0; i < v->bp.part_count; ++i) {
+        const SimPartSpec *p = &v->bp.parts[i];
+        if (p->stage_idx >= v->current_stage && p->type != SIM_PART_LANDING_LEG && p->y_bottom_m < y_min) {
+            y_min = p->y_bottom_m;
+        }
     }
-    return 0.0;
+    return (double)y_min;
 }
 
 static inline Vec3d sim_vessel_body_omega(const SimCelestialBody *b) {
