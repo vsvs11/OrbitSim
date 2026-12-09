@@ -28,6 +28,25 @@
 #define SIM_TERRAIN_MAX_INDICES    22528U
 #define SIM_TERRAIN_WRAP_PERIOD_M  32768.0
 #define SIM_TERRAIN_DETAIL_SIZE    512U
+#define SIM_MAX_IMPACT_CRATERS     32U
+
+/* Dynamic player/vessel impact crater physically carved into 3D CDLOD terrain & 6-DOF physics */
+typedef struct {
+    bool active;
+    int32_t body_idx;
+    SimSurfaceType surf_type;
+    Vec3d dir_local;      /* Unit vector in body-local space at crater center */
+    double radius_m;      /* Rim-to-center crater radius (m) */
+    double depth_m;       /* Parabolic bowl depth below original terrain (m) */
+    double rim_h_m;       /* Raised ejecta rim crest height (m) */
+    double cos_cutoff;    /* Precomputed cos(1.75 * radius_m / body_radius_m) for 1-dot reject */
+} SimImpactCrater;
+
+extern SimImpactCrater g_sim_impact_craters[SIM_MAX_IMPACT_CRATERS];
+extern uint32_t g_sim_impact_crater_count;
+extern uint32_t g_sim_impact_crater_version;
+
+void sim_terrain_set_impact_craters(const SimImpactCrater *craters, uint32_t count);
 
 /* 48-byte PBR vertex layout matching SimCraftVertex 1:1:
  *   tangent.xy = planet-fixed equal-angle (u, v) meters wrapped mod 32768 m (ZERO swim & ZERO 45-deg stretch!)
@@ -96,6 +115,7 @@ typedef struct {
     uint32_t level_count;       /* Active nested clipmap levels [4..10] */
     Vec3d cached_sun_dir_local; /* Sun dir when level caches were shadowed */
     double wrap_origin_uv[2];   /* Double-precision 32768m periodic (u,v) anchor */
+    uint32_t crater_version;    /* Tracks g_sim_impact_crater_version to force instant 3D carving */
     SimTerrainLevelCache *cache;/* Heap-allocated cache[SIM_TERRAIN_MAX_LEVELS] (zero frame alloc) */
 } SimTerrainPatch;
 
@@ -203,9 +223,53 @@ static inline float sim_craters3d_apollo(float x, float y, float z, float scale,
  * grid_step_m: cell spacing in meters (0.0f = full physics resolution, >0 = CDLOD level step)
  * ============================================================================ */
 
-static inline void sim_terrain_sample_dir_step(int32_t body_id, SimSurfaceType surf,
-                                               double radius_m, Vec3d unit_dir_local,
-                                               float grid_step_m, SimTerrainSample *out) {
+/* Applies real 3D physical carving of dynamic crash craters (1-dot-product fast reject!) */
+static inline void sim_terrain_apply_dynamic_craters(int32_t body_id, double radius_m,
+                                                     Vec3d unit_dir_local, SimTerrainSample *out) {
+    uint32_t cnt = g_sim_impact_crater_count;
+    if (cnt == 0U || !out || out->is_water) return;
+    /* Keep reinforced concrete launchpad deck on Earth intact */
+    if (body_id == SIM_BODY_EARTH) {
+        double clp = cos(SIM_EARTH_PAD_LAT_RAD);
+        Vec3d pad_d = vec3d_make(clp * sin(SIM_EARTH_PAD_LON_RAD), sin(SIM_EARTH_PAD_LAT_RAD), clp * cos(SIM_EARTH_PAD_LON_RAD));
+        if (vec3d_len(vec3d_sub(unit_dir_local, pad_d)) * radius_m < 95.0) return;
+    }
+    if (cnt > SIM_MAX_IMPACT_CRATERS) cnt = SIM_MAX_IMPACT_CRATERS;
+
+    for (uint32_t i = 0; i < cnt; ++i) {
+        const SimImpactCrater *cr = &g_sim_impact_craters[i];
+        if (!cr->active || cr->body_idx != body_id) continue;
+        double dot = vec3d_dot(unit_dir_local, cr->dir_local);
+        if (dot < cr->cos_cutoff) continue;
+
+        double ang = (dot >= 1.0) ? 0.0 : acos(dot);
+        double dist_m = ang * radius_m;
+        double r = dist_m / fmax(cr->radius_m, 1.0);
+        if (r >= 1.70) continue;
+
+        if (r < 1.0) {
+            /* Deep parabolic excavated crater bowl + sharp lip at r -> 1.0 */
+            double r2 = r * r;
+            double bowl = -cr->depth_m * (1.0 - r2);
+            double lip  = cr->rim_h_m * (double)sim_smoothstepf(0.68f, 1.00f, (float)r);
+            out->height_m += bowl + lip;
+            /* Expose fresh sub-surface rock/regolith biome inside pit */
+            float pit_b = (cr->surf_type == SIM_SURF_MARS_LIKE) ? 0.14f
+                        : ((cr->surf_type == SIM_SURF_ICE_EUROPA) ? 0.88f
+                        : ((cr->surf_type == SIM_SURF_VOLCANIC_IO) ? 0.96f : 0.78f));
+            out->biome_param = sim_lerpf(out->biome_param, pit_b, (float)(1.0 - r2) * 0.72f);
+        } else {
+            /* Raised hummocky ejecta rim sloping back into native bedrock */
+            double t = (r - 1.0) / 0.70;
+            double omt = 1.0 - t;
+            out->height_m += cr->rim_h_m * (omt * omt * omt);
+        }
+    }
+}
+
+static inline void sim_terrain_sample_dir_base_step(int32_t body_id, SimSurfaceType surf,
+                                                    double radius_m, Vec3d unit_dir_local,
+                                                    float grid_step_m, SimTerrainSample *out) {
     memset(out, 0, sizeof(*out));
     double len = vec3d_len(unit_dir_local);
     if (len < 1.0e-9) return;
@@ -460,6 +524,25 @@ static inline void sim_terrain_sample_dir_step(int32_t body_id, SimSurfaceType s
         return;
     }
     }
+}
+
+static inline void sim_terrain_sample_dir_step(int32_t body_id, SimSurfaceType surf,
+                                               double radius_m, Vec3d unit_dir_local,
+                                               float grid_step_m, SimTerrainSample *out) {
+    sim_terrain_sample_dir_base_step(body_id, surf, radius_m, unit_dir_local, grid_step_m, out);
+    if (g_sim_impact_crater_count > 0U) {
+        double len = vec3d_len(unit_dir_local);
+        if (len > 1.0e-9) {
+            sim_terrain_apply_dynamic_craters(body_id, radius_m, vec3d_scale(unit_dir_local, 1.0 / len), out);
+        }
+    }
+}
+
+static inline double sim_terrain_height_dir_base_m(int32_t body_id, SimSurfaceType surf,
+                                                   double radius_m, Vec3d unit_dir_local) {
+    SimTerrainSample s;
+    sim_terrain_sample_dir_base_step(body_id, surf, radius_m, unit_dir_local, 0.0f, &s);
+    return s.height_m;
 }
 
 static inline void sim_terrain_sample_dir(int32_t body_id, SimSurfaceType surf,

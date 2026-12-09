@@ -1805,7 +1805,7 @@ static bool vk_app_init(VkApp *app, const SimSolarSystem *sys, SimVessel *vessel
     uint32_t wflags = SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_SHOWN |
                       (init_fs ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0U);
     app->window = SDL_CreateWindow(
-        "OrbitSim [6.5-Phys6DOF] | 3D VAB/SPH Hangar, Mods, Texturepacks & Orbital Docking",
+        "OrbitSim [6.9-Missions] | 3D VAB/SPH Hangar, Mods, Texturepacks & Orbital Docking",
         SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
         (init_w >= 640) ? init_w : 1280, (init_h >= 400) ? init_h : 720,
         wflags
@@ -2339,8 +2339,11 @@ static bool draw_frame(VkApp *app, const SimCamera *map_cam, SimWorld *world,
     }
 
     SimCraftShadowUBO shadow_ubo;
+    memset(&shadow_ubo, 0, sizeof(shadow_ubo));
+    Vec3d shadow_anchor_m = ref_pos_m;
     bool run_shadows = (!in_menu && !in_vab && !in_iva && !vstate->map_view_active && vstate->enable_shadows && (vessel != NULL || pad_ground_active));
-    if (run_shadows) {
+    bool need_ubo_update = (!in_menu && !in_vab && !in_iva && !vstate->map_view_active && (run_shadows || (vessel && vessel->current_thrust_n > 10.0)));
+    if (need_ubo_update) {
         Vec3d sh_pos = vessel ? vessel->pos_m : pad_pos_m;
         Quatd sh_att = vessel ? vessel->att   : pad_q;
         Vec3d sun_dir_s = vec3d_norm(vec3d_sub(sys->bodies[SIM_BODY_SUN].pos_m, sh_pos));
@@ -2348,12 +2351,73 @@ static bool draw_frame(VkApp *app, const SimCamera *map_cam, SimWorld *world,
         if (vessel) {
             double active_h = vessel->bp.stage_top_y_m[vessel->bp.stage_count - 1] - sim_vessel_active_bottom_y(vessel);
             Vec3d nose_s = quatd_rotate_vec3(vessel->att, vec3d_make(0.0, 1.0, 0.0));
-            anchor_m = vec3d_add(vessel->pos_m, vec3d_scale(nose_s, active_h * 0.40));
+            anchor_m = vec3d_add(vessel->pos_m, vec3d_scale(nose_s, active_h * 0.35));
+            /* When hovering/landing within 140m of Moon/Mars/Earth, shift shadow anchor halfway to ground
+             * so the rocket's shadow on craters & hills stays centered inside the shadow map! */
+            if (vessel->altitude_m < 140.0) {
+                Vec3d up_s = vec3d_norm(vessel->rel_pos_m);
+                anchor_m = vec3d_sub(anchor_m, vec3d_scale(up_s, vessel->altitude_m * 0.45));
+            }
         }
-        double sh_ext = pad_ground_active ? 110.0 : 48.0;
-        double sh_span = pad_ground_active ? 450.0 : 220.0;
-        sim_shadow_build_matrices(sun_dir_s, anchor_m, sh_pos, sh_att,
-                                  pad_pos_m, pad_q, sh_ext, sh_span, &shadow_ubo);
+        shadow_anchor_m = anchor_m;
+
+        bool has_ter = (app->craft.terrain_patch.valid && app->craft.terrain_index_count[frame] > 0 &&
+                        app->craft.terrain_patch.body_idx >= 0 && app->craft.terrain_patch.body_idx < SIM_BODY_COUNT);
+        Vec3d ter_pos_m = pad_pos_m;
+        Quatd ter_q     = pad_q;
+        if (has_ter) {
+            const SimCelestialBody *tb = &sys->bodies[app->craft.terrain_patch.body_idx];
+            sim_terrain_patch_basis(tb, app->craft.terrain_patch.anchor_dir_local, &ter_pos_m, &ter_q, NULL);
+        }
+
+        double low_ext = (vessel && vessel->altitude_m < 140.0) ? fmax(64.0, vessel->altitude_m * 1.15) : 52.0;
+        if (low_ext > 145.0) low_ext = 145.0;
+        double sh_ext  = pad_ground_active ? fmax(115.0, low_ext) : low_ext;
+        double sh_span = (pad_ground_active || (vessel && vessel->altitude_m < 140.0)) ? 540.0 : 240.0;
+
+        sim_shadow_build_matrices_ex(sun_dir_s, anchor_m, sh_pos, sh_att,
+                                     pad_pos_m, pad_q, has_ter, ter_pos_m, ter_q,
+                                     sh_ext, sh_span, &shadow_ubo,
+                                     &app->craft.shadow_light_eye_m, &app->craft.shadow_light_vp);
+        shadow_ubo.plume_light_ves[3] = (run_shadows && has_ter && (!vessel || vessel->altitude_m < 160.0)) ? 1.0f : 0.0f;
+
+        /* Dynamic Engine Fire Point-Light (illuminates launchpad, lunar craters & lower rocket skirt!) */
+        if (vessel && vessel->current_thrust_n > 10.0) {
+            float t_fl = (float)vstate->real_time_s;
+            float flick = 0.90f + 0.10f * sinf(t_fl * 64.0f) + 0.06f * cosf(t_fl * 117.0f);
+            float thr_f = sim_clampf((float)vessel->throttle, 0.15f, 1.0f);
+            float p_f   = sim_clampf((float)ref_patm, 0.0f, 1.0f);
+            bool has_srb = false;
+            for (int pi = 0; pi < vessel->bp.part_count; ++pi) {
+                if (vessel->bp.parts[pi].stage_idx == vessel->current_stage &&
+                    vessel->bp.parts[pi].type == SIM_PART_BOOSTER) { has_srb = true; break; }
+            }
+            Vec3d nose_w = quatd_rotate_vec3(vessel->att, vec3d_make(0.0, 1.0, 0.0));
+            Vec3d pl_w   = vec3d_sub(vessel->pos_m, vec3d_scale(nose_w, 3.8));
+            double scale_t = fmin(sqrt(vessel->current_thrust_n / 1.5e6), 2.2);
+            float pl_int = (float)(1.35 + 1.45 * scale_t) * thr_f * flick * (has_srb ? 1.25f : 1.0f);
+            float pl_rad = (float)(32.0 + 38.0 * scale_t) * (0.65f + 0.35f * thr_f);
+
+            Vec3d pl_pad = quatd_rotate_vec3(sim_quatd_conj(pad_q), vec3d_sub(pl_w, pad_pos_m));
+            Vec3d pl_ter = quatd_rotate_vec3(sim_quatd_conj(ter_q), vec3d_sub(pl_w, ter_pos_m));
+            shadow_ubo.plume_light_pad[0] = (float)pl_pad.x;
+            shadow_ubo.plume_light_pad[1] = (float)pl_pad.y;
+            shadow_ubo.plume_light_pad[2] = (float)pl_pad.z;
+            shadow_ubo.plume_light_pad[3] = pl_int;
+            shadow_ubo.plume_light_ter[0] = (float)pl_ter.x;
+            shadow_ubo.plume_light_ter[1] = (float)pl_ter.y;
+            shadow_ubo.plume_light_ter[2] = (float)pl_ter.z;
+            shadow_ubo.plume_light_ter[3] = pl_rad;
+            shadow_ubo.plume_light_ves[0] = 0.0f;
+            shadow_ubo.plume_light_ves[1] = -3.8f;
+            shadow_ubo.plume_light_ves[2] = 0.0f;
+            /* SRB = blinding warm white-amber, SL LFO = rich orange-gold, Vacuum = bright warm-blue plasma */
+            float warm = has_srb ? 1.0f : fmaxf(p_f, 0.35f);
+            shadow_ubo.plume_color[0] = sim_lerpf(0.68f, 1.00f, warm);
+            shadow_ubo.plume_color[1] = sim_lerpf(0.76f, has_srb ? 0.78f : 0.56f, warm);
+            shadow_ubo.plume_color[2] = sim_lerpf(1.00f, has_srb ? 0.42f : 0.16f, warm);
+        }
+
         if (!craft_vk_update_shadows(&app->craft, frame, &shadow_ubo)) {
             return false;
         }
@@ -2368,7 +2432,7 @@ static bool draw_frame(VkApp *app, const SimCamera *map_cam, SimWorld *world,
     VK_CHECK(vkBeginCommandBuffer(cmd, &cbi));
 
     if (run_shadows) {
-        craft_vk_record_shadow_pass_world(&app->craft, cmd, frame, &shadow_ubo, pad_ground_active);
+        craft_vk_record_shadow_pass_world(&app->craft, cmd, frame, &shadow_ubo, world, shadow_anchor_m, pad_ground_active);
     }
 
     VkClearValue clears[2];
@@ -2937,15 +3001,25 @@ static bool draw_frame(VkApp *app, const SimCamera *map_cam, SimWorld *world,
                                     0.05f * cosf(t_now * 103.0f - phase);
                     float sy_i = sy * flicker;
 
-                    Mat4f loc_m = mat4f_mul(mat4f_translate(cx, y_exit, cz), mat4f_scale(sx, sy_i, sx));
+                    /* Live TVC Gimbal Rotation so supersonic flame swivels with nozzle bell! */
+                    const SimWorldEntity *act_pl = sim_world_active_const(world);
+                    float gp_p = (act_pl && !is_srb) ? act_pl->tvc.pitch_rad : 0.0f;
+                    float gy_p = (act_pl && !is_srb) ? act_pl->tvc.yaw_rad   : 0.0f;
+                    Quatd q_gmb = quatd_mul(quatd_from_axis_angle(vec3d_make(1.0, 0.0, 0.0), (double)gp_p),
+                                            quatd_from_axis_angle(vec3d_make(0.0, 0.0, 1.0), (double)gy_p));
+                    Mat4f loc_m = mat4f_mul(mat4f_mul(mat4f_translate(cx, y_exit, cz),
+                                                      sim_mat4f_from_quatd(q_gmb)),
+                                            mat4f_scale(sx, sy_i, sx));
                     Mat4f p_mvp = mat4f_mul(v_mvp, loc_m);
 
+                    Vec3d c_pl = quatd_rotate_vec3(sim_quatd_conj(q_gmb),
+                                                   vec3d_make(c_ves.x - (double)cx, c_ves.y - (double)y_exit, c_ves.z - (double)cz));
                     SimPlumePush plpc = {0};
                     memcpy(plpc.mvp, p_mvp.m, sizeof(plpc.mvp));
-                    plpc.cam_pos[0] = (float)((c_ves.x - (double)cx) / fmax((double)sx, 0.05));
-                    plpc.cam_pos[1] = (float)((c_ves.y - (double)y_exit) / fmax((double)sy_i, 0.05));
-                    plpc.cam_pos[2] = (float)((c_ves.z - (double)cz) / fmax((double)sx, 0.05));
-                    plpc.cam_pos[3] = sy_i;
+                    plpc.cam_pos[0] = (float)(c_pl.x / fmax((double)sx, 0.05));
+                    plpc.cam_pos[1] = (float)(c_pl.y / fmax((double)sy_i, 0.05));
+                    plpc.cam_pos[2] = (float)(c_pl.z / fmax((double)sx, 0.05));
+                    plpc.cam_pos[3] = is_srb ? -sy_i : sy_i; /* Negative = blinding white-gold SRB fire */
                     plpc.plume_params[0] = t_now + phase;
                     plpc.plume_params[1] = is_srb ? fminf(thr * 1.15f + 0.15f, 1.25f) : thr;
                     plpc.plume_params[2] = is_srb ? fmaxf(p_atm_clamped, 0.72f) : p_atm_clamped;
@@ -3345,7 +3419,10 @@ int main(int argc, char **argv) {
                     }
                     switch (ta) {
                     case SIM_TOUCH_ACT_STAGE:
-                        if (act && act->vessel.state == SIM_FLIGHT_FLYING &&
+                        if (act && act->vessel.is_rover) {
+                            touch.rover_brake_toggle = !touch.rover_brake_toggle;
+                            if (touch.rover_brake_toggle) touch.rover_turbo_toggle = false;
+                        } else if (act && act->vessel.state == SIM_FLIGHT_FLYING &&
                             act->vessel.stage_ignited &&
                             act->vessel.current_stage + 1 >= act->vessel.bp.stage_count &&
                             act->vessel.altitude_m < 25000.0 &&
@@ -3376,7 +3453,18 @@ int main(int argc, char **argv) {
                     case SIM_TOUCH_ACT_GNC_TOGGLE: sim_gnc_toggle(&gnc); break;
                     case SIM_TOUCH_ACT_SAS_TOGGLE:   if (act) act->vessel.sas_damp = !act->vessel.sas_damp; break;
                     case SIM_TOUCH_ACT_RCS_TOGGLE:   if (act) act->rcs.enabled = !act->rcs.enabled; break;
-                    case SIM_TOUCH_ACT_LEGS_TOGGLE:  if (act) sim_vessel_toggle_legs(&act->vessel); break;
+                    case SIM_TOUCH_ACT_LEGS_TOGGLE:
+                        if (act && (act->vessel.is_rover || act->vessel.is_station)) {
+                            sim_world_cycle_active(world, 1, false);
+                            sim_interact_close_menu(&interact);
+                            touch.rover_brake_toggle = false;
+                            touch.rover_turbo_toggle = false;
+                            act = sim_world_active(world);
+                            if (act) interact.cam.orbit_dist_m = act->vessel.is_rover ? 9.5 : (act->vessel.is_station ? 46.0 : 32.0);
+                        } else if (act) {
+                            sim_vessel_toggle_legs(&act->vessel);
+                        }
+                        break;
                     case SIM_TOUCH_ACT_SOLAR_TOGGLE: if (act) sim_vessel_toggle_solar(&act->vessel); break;
                     case SIM_TOUCH_ACT_WARP_DOWN:  sim_solar_step_warp(&world->solar, -1); break;
                     case SIM_TOUCH_ACT_WARP_UP:    sim_solar_step_warp(&world->solar,  1); break;
@@ -3391,10 +3479,22 @@ int main(int argc, char **argv) {
                         touch.stick_active = false; touch.stick_x = 0.0f; touch.stick_y = 0.0f;
                         touch.roll_cmd = 0.0f; touch.thr_active = false;
                         break;
-                    case SIM_TOUCH_ACT_THROTTLE_FULL: if (act) act->vessel.throttle = 1.0; break;
+                    case SIM_TOUCH_ACT_THROTTLE_FULL:
+                        if (act && act->vessel.is_rover) {
+                            touch.rover_turbo_toggle = !touch.rover_turbo_toggle;
+                            if (touch.rover_turbo_toggle) touch.rover_brake_toggle = false;
+                        } else if (act) {
+                            act->vessel.throttle = 1.0;
+                        }
+                        break;
                     case SIM_TOUCH_ACT_THROTTLE_CUT:
-                        if (act) act->vessel.throttle = 0.0;
-                        if (gnc.mode != SIM_GNC_OFF) sim_gnc_abort(&gnc);
+                        if (act && act->vessel.is_rover) {
+                            touch.rover_brake_toggle = !touch.rover_brake_toggle;
+                            touch.rover_turbo_toggle = false;
+                        } else {
+                            if (act) act->vessel.throttle = 0.0;
+                            if (gnc.mode != SIM_GNC_OFF) sim_gnc_abort(&gnc);
+                        }
                         break;
                     case SIM_TOUCH_ACT_IVA_EXIT:
                         interact.cam.mode = SIM_CAM_ORBIT;
@@ -3483,7 +3583,9 @@ int main(int argc, char **argv) {
                         sim_menu_open(menu, SIM_MENU_MAIN, mods);
                     }
                 } else if (key == SDLK_SPACE) {
-                    if (act && act->vessel.state == SIM_FLIGHT_FLYING &&
+                    if (act && act->vessel.is_rover) {
+                        /* Handled continuously as rover handbrake */
+                    } else if (act && act->vessel.state == SIM_FLIGHT_FLYING &&
                         act->vessel.stage_ignited &&
                         act->vessel.current_stage + 1 >= act->vessel.bp.stage_count &&
                         act->vessel.altitude_m < 25000.0 &&
@@ -3729,7 +3831,8 @@ int main(int argc, char **argv) {
                 if (!was_down || sim_touch_is_ui_busy(&touch)) continue;
                 float dx = (float)mouse_x - interact.lmb_down_x;
                 float dy = (float)mouse_y - interact.lmb_down_y;
-                if (dx * dx + dy * dy <= 36.0f) {
+                float max_tap_d2 = vstate.mobile_layout ? 484.0f : 36.0f;
+                if (dx * dx + dy * dy <= max_tap_d2) {
                     float ww = (float)app.swapchain_extent.width;
                     float wh = (float)app.swapchain_extent.height;
                     if (sim_menu_is_open(menu)) {
@@ -3755,6 +3858,30 @@ int main(int argc, char **argv) {
                             sim_replay_reset(replay);
                             vstate.map_view_active = false;
                             act = sim_world_active(world);
+                        } else if (ma == SIM_MENU_ACT_LAUNCH_MISSION) {
+                            sim_world_load_mission(world, menu->action_mission);
+                            sim_world_set_difficulty(world, (int32_t)menu->new_difficulty);
+                            sim_gnc_abort(&gnc);
+                            sim_interact_close_menu(&interact);
+                            sim_replay_reset(replay);
+                            sim_touch_reset_holds(&touch);
+                            touch.rover_brake_toggle = false;
+                            touch.rover_turbo_toggle = false;
+                            vstate.map_view_active = false;
+                            interact.cam.mode = SIM_CAM_ORBIT;
+                            interact.cam.orbit_pitch = 0.24;
+                            act = sim_world_active(world);
+                            if (act) {
+                                if (act->vessel.is_rover) {
+                                    interact.cam.orbit_dist_m = 9.5;
+                                } else if (act->vessel.is_station) {
+                                    interact.cam.orbit_dist_m = (act->vessel.station_variant == 0U) ? 46.0 : 30.0;
+                                } else if (act->vessel.state == SIM_FLIGHT_LANDED) {
+                                    interact.cam.orbit_dist_m = 112.0;
+                                } else {
+                                    interact.cam.orbit_dist_m = 44.0;
+                                }
+                            }
                         } else if (ma == SIM_MENU_ACT_SETTINGS_CHANGED) {
                             vstate.enable_shadows = (menu->settings.shadow_quality > 0);
                             vstate.enable_bloom   = menu->settings.bloom_enabled;
@@ -3978,7 +4105,10 @@ int main(int argc, char **argv) {
                     if (keys[SDL_SCANCODE_K]) ctl.trans_z -= 1.0;
                 }
 
-                if (act) {
+                if (act && act->vessel.is_rover) {
+                    if (keys[SDL_SCANCODE_SPACE]) ctl.roll = 1.0;
+                    if (keys[SDL_SCANCODE_LSHIFT] || keys[SDL_SCANCODE_RSHIFT]) ctl.trans_y = 1.0;
+                } else if (act) {
                     if (keys[SDL_SCANCODE_LSHIFT] || keys[SDL_SCANCODE_RSHIFT]) {
                         act->vessel.throttle += 0.55 * dt;
                         if (act->vessel.throttle > 1.0) act->vessel.throttle = 1.0;
@@ -4084,7 +4214,7 @@ int main(int argc, char **argv) {
             act = sim_world_active(world);
             char title[256];
             snprintf(title, sizeof(title),
-                     "OrbitSim [6.5-Phys6DOF] | %.0f FPS | %s (%u) | %s | %s | Shd:%s | Blm:%s",
+                     "OrbitSim [6.9-Missions] | %.0f FPS | %s (%u) | %s | %s | Shd:%s | Blm:%s",
                      vstate.fps, world->name, sim_world_count_active(world),
                      in_menu ? "MENU" : (in_vab ? "VAB/SPH" : (act ? act->name : "CRATER")),
                      sim_cam_mode_name(interact.cam.mode),

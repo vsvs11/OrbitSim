@@ -1028,8 +1028,8 @@ static inline void sim_hud_gpu_build(SimHudGpuBatch *b, const SimVessel *v, cons
                              ? (v->on_launchpad ? SIM_TR("PAD", "СТАРТ") : SIM_TR("LANDED", "ПОСАДКА"))
                        : ((v->state == SIM_FLIGHT_CRASHED) ? SIM_TR("CRASH", "АВАРИЯ")
                        : (v->in_water ? SIM_TR("SPLASH", "ВОДА")
-                       : ((v->ground_contact_count > 0) ? SIM_TR("GROUND", "ГРУНТ")
-                       : (v->on_rails ? SIM_TR("RAILS", "ОРБИТА") : SIM_TR("FLY", "ПОЛЕТ")))));
+                       : (v->is_rover ? (v->rover_grounded ? SIM_TR("ROVER", "РОУВЕР") : SIM_TR("JUMP!", "ПРЫЖОК!")) : (v->is_station ? SIM_TR("STATION", "СТАНЦИЯ") : ((v->ground_contact_count > 0) ? SIM_TR("GROUND", "ГРУНТ")
+                       : (v->on_rails ? SIM_TR("RAILS", "ОРБИТА") : SIM_TR("FLY", "ПОЛЕТ")))))));
     snprintf(line2, sizeof(line2), "%s | T+%02d:%02d:%02d | %s:%.0fX%s | Q:%.1f %s | %s | %.0f FPS",
              v->bp.name, mh, mm, ms,
              SIM_TR("WARP", "УСК"), sim_solar_current_warp(sys),
@@ -1039,9 +1039,41 @@ static inline void sim_hud_gpu_build(SimHudGpuBatch *b, const SimVessel *v, cons
              ui->fps);
     sim_hud_gpu_text(b, 26.0f, 38.0f, fs * 0.84f, 0.62f, 0.85f, 0.98f, 0.95f, line2);
 
-    /* 2. Bottom-Left Stage / Throttle / Fuel / dV Panel */
+    /* 2. Bottom-Left Stage / Throttle / Fuel Panel (OR Dedicated Rover Speedometer Dashboard!) */
     float px = 14.0f, py = win_h - 186.0f;
-    sim_hud_gpu_panel(b, px, py, 276.0f, 172.0f, 0.22f, 0.72f, 0.98f);
+    sim_hud_gpu_panel(b, px, py, 276.0f, 172.0f, v->is_rover ? 0.94f : 0.22f, 0.72f, v->is_rover ? 0.22f : 0.98f);
+
+    char buf[96];
+    if (v->is_rover) {
+        double kmh = fabs(v->rover_speed_mps) * 3.6;
+        sim_hud_gpu_text(b, px + 14.0f, py + 12.0f, 15.0f, 1.00f, 0.82f, 0.30f, 1.0f, v->bp.name);
+        snprintf(buf, sizeof(buf), "%s: %4.1f KM/H (%.1f %s)",
+                 SIM_TR("SPD", "СКОР"), kmh, v->rover_speed_mps, u_mps);
+        sim_hud_gpu_text(b, px + 14.0f, py + 38.0f, 14.0f, 0.94f, 0.98f, 1.00f, 1.0f, buf);
+
+        float sp_f = sim_clampf((float)(fabs(v->rover_speed_mps) / 26.0), 0.0f, 1.0f);
+        sim_hud_gpu_rect(b, px + 14.0f, py + 60.0f, 246.0f, 12.0f, 0.08f, 0.11f, 0.17f, 0.95f);
+        if (sp_f > 0.005f) {
+            sim_hud_gpu_rect(b, px + 16.0f, py + 62.0f, 242.0f * sp_f, 8.0f,
+                             v->rover_turbo ? 1.00f : 0.24f, v->rover_turbo ? 0.56f : 0.86f, 0.22f, 0.98f);
+        }
+
+        snprintf(buf, sizeof(buf), "%s: %+.1f DEG  |  g: %.2f",
+                 SIM_TR("SLOPE", "УКЛОН"), v->rover_slope_deg, v->surface_g_mps2);
+        sim_hud_gpu_text(b, px + 14.0f, py + 82.0f, 13.0f, 0.78f, 0.90f, 0.98f, 1.0f, buf);
+
+        snprintf(buf, sizeof(buf), "%s: %s  |  %s",
+                 SIM_TR("MODE", "РЕЖ"),
+                 v->rover_grounded ? SIM_TR("GRIP", "ГРУНТ") : SIM_TR("AIRBORNE!", "ПРЫЖОК!"),
+                 v->rover_brake ? SIM_TR("BRAKE", "ТОРМОЗ") : (v->rover_turbo ? SIM_TR("TURBO", "ТУРБО") : SIM_TR("DRIVE", "ЕЗДА")));
+        sim_hud_gpu_text(b, px + 14.0f, py + 104.0f, 13.0f,
+                         v->rover_grounded ? 0.42f : 1.00f, v->rover_grounded ? 0.96f : 0.72f, 0.48f, 1.0f, buf);
+
+        sim_hud_gpu_text(b, px + 14.0f, py + 128.0f, 11.2f, 0.70f, 0.84f, 0.96f, 0.95f,
+                         SIM_TR("W/S:DRIVE  A/D:STEER  SHFT:TURBO", "W/S:ГАЗ  A/D:РУЛЬ  SHIFT:ТУРБО"));
+        sim_hud_gpu_text(b, px + 14.0f, py + 148.0f, 11.2f, 0.70f, 0.84f, 0.96f, 0.95f,
+                         SIM_TR("SPACE:BRAKE  L:SOLAR  ]:SWAP", "ПРОБЕЛ:ТОРМ  L:ПАНЕЛ  ]:СМЕНА"));
+    } else {
 
     /* Smooth vertical throttle gauge with tick marks */
     float tx = px + 14.0f, ty = py + 28.0f, tw = 18.0f, th = 114.0f;
@@ -1053,7 +1085,6 @@ static inline void sim_hud_gpu_build(SimHudGpuBatch *b, const SimVessel *v, cons
         sim_hud_gpu_rect(b, tx + 2.0f, ty + th - fill_h, tw - 4.0f, fill_h, tr, tg, 0.14f, 0.98f);
     }
     sim_hud_gpu_text(b, tx - 3.0f, py + 10.0f, 11.5f, 0.95f, 0.82f, 0.42f, 1.0f, SIM_TR("THR", "ТЯГА"));
-    char buf[96];
     snprintf(buf, sizeof(buf), "%3.0f%%", v->throttle * 100.0);
     sim_hud_gpu_text(b, tx - 4.0f, ty + th + 6.0f, 12.0f, 0.95f, 0.88f, 0.58f, 1.0f, buf);
 
@@ -1101,6 +1132,8 @@ static inline void sim_hud_gpu_build(SimHudGpuBatch *b, const SimVessel *v, cons
                      ui->shadows_on ? SIM_TR("SHD:ON", "ТЕН:ВКЛ") : SIM_TR("SHD:OFF", "ТЕН:ВЫК"));
     sim_hud_gpu_text(b, sx + 148.0f,pill_y, 11.5f, ui->bloom_on ? 0.98f : 0.65f, ui->bloom_on ? 0.78f : 0.68f, 0.36f, 1.0f,
                      ui->bloom_on ? SIM_TR("BLM:ON", "БЛМ:ВКЛ") : SIM_TR("BLM:OFF", "БЛМ:ВЫК"));
+
+    }
 
     /* 3. 3D NavBall Bezel, Vector Markers & Digital Readout
      *    Desktop : Bottom-Center (classic KSP position)

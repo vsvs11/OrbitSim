@@ -122,7 +122,220 @@ void sim_world_init(SimWorld *w, const char *world_name, int32_t initial_preset_
     w->difficulty = 1; /* NORMAL */
 
     sim_solar_init(&w->solar);
+    sim_world_sync_terrain_craters(w);
     sim_world_spawn_on_pad(w, SIM_BODY_EARTH, initial_preset_idx, NULL, true);
+}
+
+int32_t sim_world_spawn_rover(SimWorld *w, int32_t body_idx, uint8_t rover_variant,
+                              double lat_rad, double lon_rad, double heading_rad,
+                              const char *custom_name, bool make_active) {
+    int32_t slot = sw_alloc_slot(w);
+    if (slot < 0) return -1;
+
+    SimWorldEntity *e = &w->entities[slot];
+    memset(e, 0, sizeof(*e));
+    sim_vessel_spawn_rover(&e->vessel, &w->solar, body_idx, rover_variant, lat_rad, lon_rad, heading_rad);
+    sim_vessel_apply_difficulty(&e->vessel, w->difficulty);
+    uint32_t id = w->next_entity_id++;
+    char label[SIM_WORLD_NAME_MAX];
+    if (custom_name && custom_name[0]) {
+        snprintf(label, sizeof(label), "%s", custom_name);
+    } else {
+        snprintf(label, sizeof(label), "%s #%u", e->vessel.bp.name ? e->vessel.bp.name : "Rover", id);
+    }
+    sw_init_entity_defaults(e, label, SIM_ENTITY_VESSEL, id);
+    if (make_active || w->active_idx < 0) {
+        w->active_idx = slot;
+        if (w->target_idx == slot) w->target_idx = -1;
+    }
+    return slot;
+}
+
+int32_t sim_world_spawn_station(SimWorld *w, int32_t body_idx, double alt_m,
+                                uint8_t station_variant, double angle_offset_rad,
+                                const char *custom_name, bool make_active) {
+    int32_t slot = sw_alloc_slot(w);
+    if (slot < 0) return -1;
+
+    SimWorldEntity *e = &w->entities[slot];
+    memset(e, 0, sizeof(*e));
+    sim_vessel_spawn_station(&e->vessel, &w->solar, body_idx, alt_m, station_variant, angle_offset_rad);
+    sim_vessel_apply_difficulty(&e->vessel, w->difficulty);
+    uint32_t id = w->next_entity_id++;
+    char label[SIM_WORLD_NAME_MAX];
+    if (custom_name && custom_name[0]) {
+        snprintf(label, sizeof(label), "%s", custom_name);
+    } else {
+        snprintf(label, sizeof(label), "%s #%u", e->vessel.bp.name ? e->vessel.bp.name : "Station", id);
+    }
+    sw_init_entity_defaults(e, label, SIM_ENTITY_VESSEL, id);
+    if (make_active || w->active_idx < 0) {
+        w->active_idx = slot;
+        if (w->target_idx == slot) w->target_idx = -1;
+    }
+    return slot;
+}
+
+static void sw_pick_sunlit_site(const SimWorld *w, int32_t body_idx, double sun_off_rad,
+                                double *out_lat, double *out_lon) {
+    const SimCelestialBody *b = &w->solar.bodies[body_idx];
+    Vec3d sun_w   = vec3d_norm(vec3d_sub(w->solar.bodies[SIM_BODY_SUN].pos_m, b->pos_m));
+    Vec3d pole    = quatd_rotate_vec3(b->rot_quat, vec3d_make(0.0, 1.0, 0.0));
+    Vec3d sub_sun = vec3d_norm(vec3d_sub(sun_w, vec3d_scale(pole, vec3d_dot(sun_w, pole))));
+    if (vec3d_len(sub_sun) < 0.5) sub_sun = vec3d_make(1.0, 0.0, 0.0);
+    Vec3d side_sun = vec3d_norm(vec3d_cross(pole, sub_sun));
+    Vec3d site_w   = vec3d_norm(vec3d_add(vec3d_scale(sub_sun, cos(sun_off_rad)),
+                                          vec3d_scale(side_sun, sin(sun_off_rad))));
+    Vec3d site_loc = vec3d_norm(quatd_rotate_vec3(sim_quatd_conj(b->rot_quat), site_w));
+    *out_lat = asin(sim_clampf((float)site_loc.y, -0.85f, 0.85f));
+    *out_lon = atan2(site_loc.x, site_loc.z);
+}
+
+static int32_t sw_spawn_parked_lander(SimWorld *w, int32_t body_idx, double lat, double lon,
+                                      const char *name) {
+    int32_t slot = sw_alloc_slot(w);
+    if (slot < 0) return -1;
+    const SimCelestialBody *b = &w->solar.bodies[body_idx];
+    SimWorldEntity *le = &w->entities[slot];
+    memset(le, 0, sizeof(*le));
+    sim_vessel_spawn_on_pad(&le->vessel, &w->solar, body_idx, 3);
+    if (le->vessel.bp.stage_count > 1) {
+        le->vessel.current_stage = le->vessel.bp.stage_count - 1;
+    }
+    le->vessel.on_launchpad   = false;
+    le->vessel.state          = SIM_FLIGHT_LANDED;
+    le->vessel.pad_lat_rad    = lat;
+    le->vessel.pad_lon_rad    = lon;
+    le->vessel.gear_deployed  = true;
+    le->vessel.gear_deploy    = 1.0;
+    le->vessel.solar_deployed = true;
+    le->vessel.solar_deploy   = 1.0;
+    le->vessel.mesh_dirty     = true;
+
+    double cl = cos(lat);
+    Vec3d nl = vec3d_make(cl * sin(lon), sin(lat), cl * cos(lon));
+    double lh = sim_terrain_height_dir_m(body_idx, b->surface_type, b->radius_m, nl);
+    Vec3d up_w = quatd_rotate_vec3(b->rot_quat, nl);
+    le->vessel.rel_pos_m   = vec3d_scale(up_w, b->radius_m + lh + 1.55);
+    le->vessel.rel_vel_mps = vec3d_cross(sim_vessel_body_omega(b), le->vessel.rel_pos_m);
+    Vec3d ee, nn, uu;
+    sim_vessel_enu_basis(&le->vessel, &w->solar, &ee, &nn, &uu);
+    le->vessel.att = sim_quatd_from_basis(nn, uu, ee);
+    Quatd inv_bq = sim_quatd_conj(b->rot_quat);
+    le->vessel.rest_pos_local = quatd_rotate_vec3(inv_bq, le->vessel.rel_pos_m);
+    le->vessel.rest_att_local = quatd_norm(quatd_mul(inv_bq, le->vessel.att));
+    sim_vessel_refresh_telemetry(&le->vessel, &w->solar);
+    sw_init_entity_defaults(le, name, SIM_ENTITY_VESSEL, w->next_entity_id++);
+    return slot;
+}
+
+void sim_world_load_mission(SimWorld *w, SimMissionId mission) {
+    if (!w) return;
+    int32_t saved_diff = w->difficulty;
+    memset(w, 0, sizeof(*w));
+    w->next_entity_id = 1U;
+    w->rng_state = 0x51A7BEEFU ^ ((uint32_t)mission * 2654435761U);
+    w->active_idx = -1;
+    w->target_idx = -1;
+    w->difficulty = saved_diff;
+
+    sim_solar_init(&w->solar);
+    sim_world_sync_terrain_craters(w);
+
+    switch (mission) {
+    case SIM_MISSION_MOON_ROVER: {
+        sw_sanitize_name("Moon_Rover", w->name, sizeof(w->name));
+        double lat = 0.0, lon = 0.0;
+        sw_pick_sunlit_site(w, SIM_BODY_MOON, 1.24, &lat, &lon);
+        double d_lon = 34.0 / fmax(w->solar.bodies[SIM_BODY_MOON].radius_m * cos(lat), 1000.0);
+        int32_t l_slot = sw_spawn_parked_lander(w, SIM_BODY_MOON, lat, lon + d_lon, "Selena-2 Lander");
+        int32_t r_slot = sim_world_spawn_rover(w, SIM_BODY_MOON, 0U, lat, lon, 0.55, "Lunokhod-X1", true);
+        if (l_slot >= 0 && r_slot >= 0) w->target_idx = l_slot;
+        sim_world_record_site(w, SIM_BODY_MOON, lat, lon + d_lon, 14.0f, false, "Luna Base");
+        break;
+    }
+    case SIM_MISSION_MARS_ROVER: {
+        sw_sanitize_name("Mars_Rover", w->name, sizeof(w->name));
+        double lat = 0.0, lon = 0.0;
+        sw_pick_sunlit_site(w, SIM_BODY_MARS, 1.12, &lat, &lon);
+        double d_lon = 38.0 / fmax(w->solar.bodies[SIM_BODY_MARS].radius_m * cos(lat), 1000.0);
+        int32_t l_slot = sw_spawn_parked_lander(w, SIM_BODY_MARS, lat, lon + d_lon, "Mars Descent Stage");
+        int32_t r_slot = sim_world_spawn_rover(w, SIM_BODY_MARS, 1U, lat, lon, 0.42, "Perseverance-X", true);
+        if (l_slot >= 0 && r_slot >= 0) w->target_idx = l_slot;
+        sim_world_record_site(w, SIM_BODY_MARS, lat, lon + d_lon, 14.0f, false, "Jezero Base");
+        break;
+    }
+    case SIM_MISSION_ISS_LEO: {
+        sw_sanitize_name("ISS_Orbit", w->name, sizeof(w->name));
+        int32_t s_slot = sim_world_spawn_station(w, SIM_BODY_EARTH, 408000.0, 0U, 0.0, "ISS Station", true);
+        int32_t c_slot = sim_world_spawn_in_orbit(w, SIM_BODY_EARTH, 408000.0, 0, "Orion Crew Ship", false);
+        if (s_slot >= 0 && c_slot >= 0) {
+            const SimVessel *sv = &w->entities[s_slot].vessel;
+            SimVessel *cv = &w->entities[c_slot].vessel;
+            Vec3d prog = vec3d_norm(sv->rel_vel_mps);
+            cv->rel_pos_m = vec3d_add(sv->rel_pos_m, vec3d_scale(prog, -115.0));
+            cv->rel_vel_mps = sv->rel_vel_mps;
+            cv->att = sv->att;
+            w->entities[c_slot].rcs.enabled = true;
+            sim_vessel_refresh_telemetry(cv, &w->solar);
+            w->target_idx = c_slot;
+        }
+        break;
+    }
+    case SIM_MISSION_LUNAR_GATEWAY: {
+        sw_sanitize_name("Lunar_Gateway", w->name, sizeof(w->name));
+        int32_t s_slot = sim_world_spawn_station(w, SIM_BODY_MOON, 120000.0, 1U, 0.28, "Lunar Gateway", true);
+        int32_t c_slot = sim_world_spawn_in_orbit(w, SIM_BODY_MOON, 120000.0, 3, "Selena-2 Lander", false);
+        if (s_slot >= 0 && c_slot >= 0) {
+            const SimVessel *sv = &w->entities[s_slot].vessel;
+            SimVessel *cv = &w->entities[c_slot].vessel;
+            Vec3d prog = vec3d_norm(sv->rel_vel_mps);
+            cv->rel_pos_m = vec3d_add(sv->rel_pos_m, vec3d_scale(prog, -110.0));
+            cv->rel_vel_mps = sv->rel_vel_mps;
+            cv->att = sv->att;
+            cv->solar_deployed = true;
+            cv->solar_deploy = 1.0;
+            w->entities[c_slot].rcs.enabled = true;
+            sim_vessel_refresh_telemetry(cv, &w->solar);
+            w->target_idx = c_slot;
+        }
+        break;
+    }
+    case SIM_MISSION_APOLLO_DESCENT: {
+        sw_sanitize_name("Apollo_Descent", w->name, sizeof(w->name));
+        int32_t c_slot = sim_world_spawn_in_orbit(w, SIM_BODY_MOON, 15000.0, 3, "Selena-2 Apollo", true);
+        if (c_slot >= 0) {
+            w->entities[c_slot].vessel.gear_deployed = true;
+            w->entities[c_slot].vessel.gear_deploy = 1.0;
+            w->entities[c_slot].vessel.solar_deployed = true;
+            w->entities[c_slot].vessel.solar_deploy = 1.0;
+            w->entities[c_slot].rcs.enabled = true;
+        }
+        break;
+    }
+    case SIM_MISSION_MARS_FLYBY: {
+        sw_sanitize_name("Mars_Flyby", w->name, sizeof(w->name));
+        sim_world_spawn_in_orbit(w, SIM_BODY_MARS, 25000.0, 2, "Mars Explorer", true);
+        break;
+    }
+    case SIM_MISSION_EUROPA_ROVER: {
+        sw_sanitize_name("Europa_Base", w->name, sizeof(w->name));
+        double lat = 0.0, lon = 0.0;
+        sw_pick_sunlit_site(w, SIM_BODY_EUROPA, 1.15, &lat, &lon);
+        double d_lon = 36.0 / fmax(w->solar.bodies[SIM_BODY_EUROPA].radius_m * cos(lat), 1000.0);
+        int32_t l_slot = sw_spawn_parked_lander(w, SIM_BODY_EUROPA, lat, lon + d_lon, "Europa Cryo-Lander");
+        int32_t r_slot = sim_world_spawn_rover(w, SIM_BODY_EUROPA, 2U, lat, lon, 0.70, "Europa Cryo-Rover", true);
+        if (l_slot >= 0 && r_slot >= 0) w->target_idx = l_slot;
+        sim_world_record_site(w, SIM_BODY_EUROPA, lat, lon + d_lon, 14.0f, false, "Europa Outpost");
+        break;
+    }
+    case SIM_MISSION_EARTH_PAD:
+    default: {
+        sw_sanitize_name("Earth_Launch", w->name, sizeof(w->name));
+        sim_world_spawn_on_pad(w, SIM_BODY_EARTH, 3, "Selena-2 Heavy", true);
+        break;
+    }
+    }
 }
 
 void sim_world_set_difficulty(SimWorld *w, int32_t difficulty) {
@@ -188,6 +401,44 @@ static int32_t sw_place_pad_vessel(SimWorld *w, int32_t body_idx, const SimVesse
             memset(cur, 0, sizeof(*cur));
         }
     }
+    /* Purge nearby wreckage/rock debris and launchpad craters so fresh pad rollouts stay spotless */
+    bool cleared_crater = false;
+    for (uint32_t i = 0; i < SIM_WORLD_MAX_VESSELS; ++i) {
+        SimWorldEntity *cur = &w->entities[i];
+        if (!cur->active) continue;
+        if (cur->kind == SIM_ENTITY_WRECK_DEBRIS || cur->kind == SIM_ENTITY_ROCK_DEBRIS) {
+            if (cur->vessel.soi_body == body_idx) {
+                Vec3d d = vec3d_sub(cur->vessel.rel_pos_m, fresh_v.rel_pos_m);
+                if (vec3d_dot(d, d) <= 450.0 * 450.0) {
+                    if (w->target_idx == (int32_t)i) w->target_idx = -1;
+                    memset(cur, 0, sizeof(*cur));
+                }
+            }
+        }
+    }
+    uint32_t slim = (w->site_count < SIM_WORLD_MAX_SITES) ? w->site_count : SIM_WORLD_MAX_SITES;
+    Vec3d pad_u_loc = vec3d_norm(quatd_rotate_vec3(sim_quatd_conj(pb->rot_quat), fresh_v.rel_pos_m));
+    for (uint32_t i = 0; i < slim; ++i) {
+        SimSurfaceSite *st = &w->sites[i];
+        if (!st->active || !st->is_crater || st->body_idx != body_idx) continue;
+        double cl = cos(st->lat_rad);
+        Vec3d su = vec3d_make(cl * sin(st->lon_rad), sin(st->lat_rad), cl * cos(st->lon_rad));
+        double d_m = vec3d_len(vec3d_sub(su, pad_u_loc)) * pb->radius_m;
+        if (d_m < 320.0) {
+            st->active = false;
+            cleared_crater = true;
+        }
+    }
+    if (cleared_crater) {
+        sim_world_sync_terrain_craters(w);
+        /* Re-seat fresh rocket cleanly on restored uncarved pad elevation */
+        double th = sim_terrain_height_dir_m(body_idx, pb->surface_type, pb->radius_m, pad_u_loc);
+        Vec3d up_p = vec3d_norm(fresh_v.rel_pos_m);
+        fresh_v.ground_height_m = th;
+        fresh_v.rel_pos_m = vec3d_scale(up_p, pb->radius_m + th + 0.04);
+        fresh_v.rel_vel_mps = vec3d_cross(sim_vessel_body_omega(pb), fresh_v.rel_pos_m);
+    }
+
     if (make_active) {
         w->cam_shake_amp = 0.0;
     }
@@ -326,19 +577,80 @@ void sim_world_emit_particle(SimWorld *w, SimParticleKind kind, int32_t soi_body
     p->color[0] = r; p->color[1] = g; p->color[2] = b; p->color[3] = a;
 }
 
-int32_t sim_world_record_site(SimWorld *w, int32_t body_idx, double lat_rad, double lon_rad,
-                              float radius_m, bool is_crater, const char *label) {
+void sim_world_sync_terrain_craters(const SimWorld *w) {
+    if (!w) {
+        sim_terrain_set_impact_craters(NULL, 0U);
+        return;
+    }
+    SimImpactCrater buf[SIM_MAX_IMPACT_CRATERS];
+    uint32_t cnt = 0U;
+    uint32_t lim = (w->site_count < SIM_WORLD_MAX_SITES) ? w->site_count : SIM_WORLD_MAX_SITES;
+    /* Keep the most recent SIM_MAX_IMPACT_CRATERS craters active in terrain carving */
+    uint32_t start = (lim > SIM_MAX_IMPACT_CRATERS) ? (lim - SIM_MAX_IMPACT_CRATERS) : 0U;
+    for (uint32_t i = start; i < lim && cnt < SIM_MAX_IMPACT_CRATERS; ++i) {
+        const SimSurfaceSite *s = &w->sites[i];
+        if (!s->active || !s->is_crater) continue;
+        if (s->body_idx < 0 || s->body_idx >= SIM_BODY_COUNT) continue;
+        const SimCelestialBody *b = &w->solar.bodies[s->body_idx];
+        double cl = cos(s->lat_rad);
+        Vec3d dir_l = vec3d_norm(vec3d_make(cl * sin(s->lon_rad), sin(s->lat_rad), cl * cos(s->lon_rad)));
+        double rad = fmax((double)s->radius_m, 4.0);
+        double dep = (s->depth_m > 0.2f) ? (double)s->depth_m : (rad * 0.22);
+        double rim = (s->rim_h_m > 0.1f) ? (double)s->rim_h_m : (dep * 0.36);
+
+        SimImpactCrater *cr = &buf[cnt++];
+        cr->active     = true;
+        cr->body_idx   = s->body_idx;
+        cr->surf_type  = b->surface_type;
+        cr->dir_local  = dir_l;
+        cr->radius_m   = rad;
+        cr->depth_m    = dep;
+        cr->rim_h_m    = rim;
+        double cut_ang = fmin(1.75 * rad / fmax(b->radius_m, 100.0), 1.4);
+        cr->cos_cutoff = cos(cut_ang);
+    }
+    sim_terrain_set_impact_craters(buf, cnt);
+}
+
+int32_t sim_world_record_crater(SimWorld *w, int32_t body_idx, double lat_rad, double lon_rad,
+                                float radius_m, float depth_m, float rim_h_m, const char *label) {
     if (!w || body_idx < 0 || body_idx >= SIM_BODY_COUNT) return -1;
     uint32_t slot = w->site_count % SIM_WORLD_MAX_SITES;
     SimSurfaceSite *s = &w->sites[slot];
-    s->active = true;
-    s->body_idx = body_idx;
-    s->lat_rad = lat_rad;
-    s->lon_rad = lon_rad;
-    s->radius_m = radius_m;
-    s->ut_s = w->solar.sim_time_s;
-    s->is_crater = is_crater;
-    snprintf(s->label, sizeof(s->label), "%s", label ? label : (is_crater ? "Crater" : "Site"));
+    s->active    = true;
+    s->body_idx  = body_idx;
+    s->lat_rad   = lat_rad;
+    s->lon_rad   = lon_rad;
+    s->radius_m  = radius_m;
+    s->depth_m   = depth_m;
+    s->rim_h_m   = rim_h_m;
+    s->ut_s      = w->solar.sim_time_s;
+    s->is_crater = true;
+    snprintf(s->label, sizeof(s->label), "%s", label ? label : "Crater");
+    if (w->site_count < SIM_WORLD_MAX_SITES) w->site_count++;
+    sim_world_sync_terrain_craters(w);
+    return (int32_t)slot;
+}
+
+int32_t sim_world_record_site(SimWorld *w, int32_t body_idx, double lat_rad, double lon_rad,
+                              float radius_m, bool is_crater, const char *label) {
+    if (is_crater) {
+        return sim_world_record_crater(w, body_idx, lat_rad, lon_rad,
+                                       radius_m, radius_m * 0.22f, radius_m * 0.08f, label);
+    }
+    if (!w || body_idx < 0 || body_idx >= SIM_BODY_COUNT) return -1;
+    uint32_t slot = w->site_count % SIM_WORLD_MAX_SITES;
+    SimSurfaceSite *s = &w->sites[slot];
+    s->active    = true;
+    s->body_idx  = body_idx;
+    s->lat_rad   = lat_rad;
+    s->lon_rad   = lon_rad;
+    s->radius_m  = radius_m;
+    s->depth_m   = 0.0f;
+    s->rim_h_m   = 0.0f;
+    s->ut_s      = w->solar.sim_time_s;
+    s->is_crater = false;
+    snprintf(s->label, sizeof(s->label), "%s", label ? label : "Site");
     if (w->site_count < SIM_WORLD_MAX_SITES) w->site_count++;
     return (int32_t)slot;
 }
@@ -963,6 +1275,10 @@ static void sw_parallel_entity_step(uint32_t start, uint32_t end, uint32_t threa
         bool is_active = ((int32_t)idx == w->active_idx);
 
         if (is_active) {
+            if (e->vessel.is_rover) {
+                e->vessel.rover_brake = (ctx->active_input.roll > 0.5);
+                e->vessel.rover_turbo = (ctx->active_input.trans_y > 0.5);
+            }
             if (e->vessel.state == SIM_FLIGHT_LANDED && !e->vessel.on_launchpad &&
                 e->rcs.enabled && e->rcs.monoprop_kg > 1e-4 &&
                 (fabs(ctx->active_input.trans_x) > 0.05 || fabs(ctx->active_input.trans_y) > 0.05 ||
@@ -1035,54 +1351,339 @@ static void sw_step_particles(SimWorld *w, double dt_sim) {
  * Partial Destruction (Bottom-First Breakup) & Vessel-vs-Vessel Collisions
  * ============================================================================ */
 
-/* Full multi-layer physical explosion: blinding orange-white fireball flash, flying sparks & thick black smoke */
+/* Computes realistic impact crater radius, depth & rim height from kinetic + propellant energy,
+ * local gravity g = mu/r^2, and planetary bedrock/regolith/ice geology (Pi-group scaling) */
+static void sw_compute_crater_spec(const SimCelestialBody *b, double mass_kg, double fuel_kg,
+                                   double impact_mps, float *out_rad, float *out_depth, float *out_rim) {
+    double m = fmax(mass_kg, 250.0);
+    double v = fmax(impact_mps, 12.0);
+    double g = fmax(b->mu_m3s2 / fmax(b->radius_m * b->radius_m, 1000.0), 0.15);
+    /* Kinetic energy + partial explosive yield of remaining propellant */
+    double e_kin  = 0.5 * m * v * v;
+    double e_chem = fmax(fuel_kg, 0.0) * 1.4e6;
+    double e_tot  = e_kin + e_chem;
+
+    /* Planetary geology factors: loose regolith/ice excavates wider & deeper than dense granite */
+    double geo_rad = 1.0, dep_ratio = 0.22, rim_ratio = 0.085;
+    switch (b->surface_type) {
+    case SIM_SURF_ROCKY_CRATERED: geo_rad = 1.18; dep_ratio = 0.24; rim_ratio = 0.095; break; /* Moon/Mercury/Phobos */
+    case SIM_SURF_MARS_LIKE:      geo_rad = 1.06; dep_ratio = 0.21; rim_ratio = 0.085; break; /* Mars basalt/dust */
+    case SIM_SURF_ICE_EUROPA:     geo_rad = 1.24; dep_ratio = 0.26; rim_ratio = 0.105; break; /* Brittle cryo-ice */
+    case SIM_SURF_VOLCANIC_IO:    geo_rad = 1.12; dep_ratio = 0.23; rim_ratio = 0.090; break; /* Thin sulfur over magma */
+    case SIM_SURF_VENUS_CLOUD:    geo_rad = 0.88; dep_ratio = 0.18; rim_ratio = 0.075; break; /* Dense basalt */
+    case SIM_SURF_EARTH_LIKE:
+    default:                      geo_rad = 0.94; dep_ratio = 0.20; rim_ratio = 0.080; break; /* Earth soil/granite */
+    }
+
+    /* Pi-group gravity-scaled crater radius: R ~ (E / g)^0.22, clamped to [10..62 m] */
+    double raw_r = 0.36 * geo_rad * pow(e_tot / fmax(g, 0.25), 0.215);
+    if (raw_r < 10.0) raw_r = 10.0;
+    if (raw_r > 62.0) raw_r = 62.0;
+
+    *out_rad   = (float)raw_r;
+    *out_depth = (float)fmin(raw_r * dep_ratio, 13.5);
+    *out_rim   = (float)fmin(raw_r * rim_ratio, 4.8);
+}
+
+/* Planetary-Geology-Aware Impact Explosion:
+ *   - Vacuum worlds (Moon/Mercury/Phobos/Europa/Io): clean ballistic conical ejecta curtains
+ *     colored to the host planet's bedrock/ice/sulfur + brief propellant flash (ZERO rising Earth smoke!)
+ *   - Mars: rusty iron-oxide dust plume + red rock clods
+ *   - Earth land: fireballs + thick rising buoyant black smoke column
+ *   - Earth ocean: towering white water-spray geyser + foaming sea spray */
 static void sw_emit_impact_explosion(SimWorld *w, int32_t soi_body, Vec3d rel_pos_m,
                                      Vec3d base_vel_mps, Vec3d normal_w, int count, float scale) {
     w->explosion_event_count++;
-    /* 1. Core blinding fireball flash (bright orange-white Bloom-visible plasma core) */
-    for (int f = 0; f < 5; ++f) {
-        Vec3d jitter = vec3d_make((double)sw_rand_range(w, -2.5f, 2.5f) * scale,
-                                  (double)sw_rand_range(w, -2.5f, 2.5f) * scale,
-                                  (double)sw_rand_range(w, -2.5f, 2.5f) * scale);
-        Vec3d dv = vec3d_add(jitter, vec3d_scale(normal_w, (double)sw_rand_range(w, 2.0f, 9.0f) * scale));
-        sim_world_emit_particle(w, SIM_PARTICLE_REENTRY_PLASMA, soi_body,
-                                vec3d_add(rel_pos_m, jitter), vec3d_add(base_vel_mps, dv),
-                                (3.8f + 1.8f * (float)f) * scale, 11.0f * scale,
-                                sw_rand_range(w, 0.35f, 0.72f),
-                                1.00f, 0.68f - 0.08f * (float)f, 0.18f, 1.00f);
+    const SimCelestialBody *b = &w->solar.bodies[soi_body];
+    Vec3d up_n = (vec3d_len(normal_w) > 0.1) ? vec3d_norm(normal_w) : vec3d_norm(rel_pos_m);
+    Vec3d t1 = vec3d_cross(vec3d_make(0.0, 1.0, 0.0), up_n);
+    t1 = (vec3d_len(t1) > 1e-4) ? vec3d_norm(t1) : vec3d_make(1.0, 0.0, 0.0);
+    Vec3d t2 = vec3d_norm(vec3d_cross(up_n, t1));
+
+    /* Detect Earth ocean splashdown vs solid terrain */
+    bool is_water_hit = false;
+    if (b->surface_type == SIM_SURF_EARTH_LIKE) {
+        Vec3d u_loc = vec3d_norm(quatd_rotate_vec3(sim_quatd_conj(b->rot_quat), rel_pos_m));
+        SimTerrainSample smp;
+        sim_terrain_sample_dir(soi_body, b->surface_type, b->radius_m, u_loc, &smp);
+        is_water_hit = smp.is_water;
     }
 
-    /* 2. High-velocity incandescent sparks + thick dark rising smoke & fiery debris clouds */
-    int n = (count < 12) ? 12 : count;
-    for (int i = 0; i < n; ++i) {
-        Vec3d rnd = vec3d_make((double)sw_rand_range(w, -18.0f, 18.0f) * scale,
-                               (double)sw_rand_range(w, -18.0f, 18.0f) * scale,
-                               (double)sw_rand_range(w, -18.0f, 18.0f) * scale);
-        Vec3d dv = vec3d_add(rnd, vec3d_scale(normal_w, (double)sw_rand_range(w, 7.0f, 30.0f) * scale));
-        int mode = i % 3;
-        if (mode == 0) {
-            /* Bright white-amber burning sparks */
-            sim_world_emit_particle(w, SIM_PARTICLE_PYRO_SPARK, soi_body,
-                                    rel_pos_m, vec3d_add(base_vel_mps, vec3d_scale(dv, 1.45)),
-                                    0.42f * scale, 0.15f * scale,
-                                    sw_rand_range(w, 0.75f, 1.85f),
-                                    1.00f, 0.74f, 0.22f, 1.00f);
-        } else if (mode == 1) {
-            /* Secondary orange flame licks */
-            sim_world_emit_particle(w, SIM_PARTICLE_REENTRY_PLASMA, soi_body,
-                                    rel_pos_m, vec3d_add(base_vel_mps, vec3d_scale(dv, 0.80)),
-                                    1.9f * scale, 5.2f * scale,
-                                    sw_rand_range(w, 0.65f, 1.35f),
-                                    1.00f, 0.38f, 0.06f, 0.92f);
-        } else {
-            /* Dense dark soot-grey/black smoke plume billowing upward */
-            float soot = sw_rand_range(w, 0.10f, 0.22f);
-            sim_world_emit_particle(w, SIM_PARTICLE_IMPACT_DEBRIS, soi_body,
-                                    rel_pos_m, vec3d_add(base_vel_mps, vec3d_scale(dv, 0.55)),
-                                    2.4f * scale, 5.8f * scale,
-                                    sw_rand_range(w, 2.8f, 5.6f),
-                                    soot, soot * 0.96f, soot * 0.94f, 0.92f);
+    int n = (count < 14) ? 14 : count;
+    if (is_water_hit) {
+        /* Massive white ocean splashdown geyser & foaming radial spray */
+        for (int i = 0; i < n; ++i) {
+            double ang = (2.0 * SIM_PI * (double)i / (double)n) + (double)sw_rand_range(w, -0.2f, 0.2f);
+            Vec3d rad = vec3d_add(vec3d_scale(t1, cos(ang)), vec3d_scale(t2, sin(ang)));
+            bool geyser = (i % 3 == 0);
+            Vec3d dv = vec3d_add(vec3d_scale(rad, (double)sw_rand_range(w, geyser ? 2.0f : 12.0f, geyser ? 8.0f : 28.0f) * scale),
+                                 vec3d_scale(up_n, (double)sw_rand_range(w, geyser ? 18.0f : 5.0f, geyser ? 42.0f : 14.0f) * scale));
+            sim_world_emit_particle(w, SIM_PARTICLE_LAUNCH_SMOKE, soi_body,
+                                    rel_pos_m, vec3d_add(base_vel_mps, dv),
+                                    (geyser ? 2.8f : 2.0f) * scale, 5.2f * scale,
+                                    sw_rand_range(w, 1.8f, 3.8f),
+                                    0.88f, 0.94f, 0.98f, 0.85f);
         }
+        return;
+    }
+
+    bool is_vacuum = (b->atmo_height_m < 100.0);
+
+    /* 1. Propellant Flash Core (brief & sharp in vacuum, fuller orange fireball in atmosphere) */
+    int n_flash = is_vacuum ? 4 : 6;
+    for (int f = 0; f < n_flash; ++f) {
+        Vec3d jitter = vec3d_make((double)sw_rand_range(w, -2.2f, 2.2f) * scale,
+                                  (double)sw_rand_range(w, -2.2f, 2.2f) * scale,
+                                  (double)sw_rand_range(w, -2.2f, 2.2f) * scale);
+        Vec3d dv = vec3d_add(jitter, vec3d_scale(up_n, (double)sw_rand_range(w, 2.5f, 10.0f) * scale));
+        float fr = (b->surface_type == SIM_SURF_ICE_EUROPA && f == 0) ? 0.72f : 1.00f;
+        float fg = (b->surface_type == SIM_SURF_ICE_EUROPA && f == 0) ? 0.90f : (0.70f - 0.08f * (float)f);
+        float fb = (b->surface_type == SIM_SURF_ICE_EUROPA && f == 0) ? 1.00f : 0.18f;
+        sim_world_emit_particle(w, SIM_PARTICLE_REENTRY_PLASMA, soi_body,
+                                vec3d_add(rel_pos_m, jitter), vec3d_add(base_vel_mps, dv),
+                                (3.4f + 1.6f * (float)f) * scale, (is_vacuum ? 14.0f : 10.5f) * scale,
+                                sw_rand_range(w, is_vacuum ? 0.22f : 0.40f, is_vacuum ? 0.48f : 0.85f),
+                                fr, fg, fb, 1.00f);
+    }
+
+    /* 2. Planetary-Geology Ballistic Ejecta Curtain + Sparks + Atmospheric Smoke */
+    float er = 0.28f, eg = 0.28f, eb = 0.28f; /* Default lunar grey regolith */
+    if (b->surface_type == SIM_SURF_MARS_LIKE)       { er = 0.68f; eg = 0.34f; eb = 0.16f; }
+    else if (b->surface_type == SIM_SURF_ICE_EUROPA) { er = 0.68f; eg = 0.88f; eb = 0.98f; }
+    else if (b->surface_type == SIM_SURF_VOLCANIC_IO){ er = 0.92f; eg = 0.70f; eb = 0.14f; }
+    else if (b->surface_type == SIM_SURF_EARTH_LIKE) { er = 0.14f; eg = 0.13f; eb = 0.12f; }
+    else if (b->surface_type == SIM_SURF_VENUS_CLOUD){ er = 0.45f; eg = 0.30f; eb = 0.14f; }
+    else if (soi_body == SIM_BODY_PHOBOS)            { er = 0.32f; eg = 0.27f; eb = 0.23f; }
+    else                                             { er = 0.46f; eg = 0.45f; eb = 0.44f; } /* Moon/Mercury bright dust */
+
+    for (int i = 0; i < n; ++i) {
+        double ang = (2.0 * SIM_PI * (double)i / (double)n) + (double)sw_rand_range(w, -0.25f, 0.25f);
+        Vec3d rad = vec3d_add(vec3d_scale(t1, cos(ang)), vec3d_scale(t2, sin(ang)));
+        int mode = i % 3;
+
+        if (mode == 0) {
+            /* Bright white-amber burning metal / volcanic sparks (Io throws molten lava droplets!) */
+            double sp_r = (double)sw_rand_range(w, 12.0f, 34.0f) * scale;
+            double sp_u = (double)sw_rand_range(w, 10.0f, 32.0f) * scale;
+            Vec3d dv = vec3d_add(vec3d_scale(rad, sp_r), vec3d_scale(up_n, sp_u));
+            sim_world_emit_particle(w, SIM_PARTICLE_PYRO_SPARK, soi_body,
+                                    rel_pos_m, vec3d_add(base_vel_mps, dv),
+                                    0.44f * scale, 0.08f * scale,
+                                    sw_rand_range(w, 0.85f, 2.20f),
+                                    1.00f, (b->surface_type == SIM_SURF_VOLCANIC_IO) ? 0.42f : 0.76f, 0.18f, 1.00f);
+        } else if (mode == 1) {
+            /* 45-deg Conical Ballistic Ejecta Curtain (rock dust / cryo-ice / sulfur plume!) */
+            double ej_r = (double)sw_rand_range(w, 8.0f, 24.0f) * scale;
+            double ej_u = (double)sw_rand_range(w, 8.0f, 22.0f) * scale;
+            Vec3d dv = vec3d_add(vec3d_scale(rad, ej_r), vec3d_scale(up_n, ej_u));
+            float var = sw_rand_range(w, 0.80f, 1.20f);
+            sim_world_emit_particle(w, SIM_PARTICLE_LAUNCH_SMOKE, soi_body,
+                                    vec3d_add(rel_pos_m, vec3d_scale(rad, 1.8 * scale)),
+                                    vec3d_add(base_vel_mps, dv),
+                                    1.8f * scale, (is_vacuum ? 2.6f : 4.8f) * scale,
+                                    sw_rand_range(w, is_vacuum ? 1.8f : 2.6f, is_vacuum ? 4.2f : 5.2f),
+                                    fminf(er * var, 1.0f), fminf(eg * var, 1.0f), fminf(eb * var, 1.0f),
+                                    is_vacuum ? 0.68f : 0.86f);
+        } else {
+            /* Secondary flame OR thick rising atmospheric smoke / planetary dust column */
+            double sm_r = (double)sw_rand_range(w, 4.0f, 16.0f) * scale;
+            double sm_u = (double)sw_rand_range(w, 5.0f, 18.0f) * scale;
+            Vec3d dv = vec3d_add(vec3d_scale(rad, sm_r), vec3d_scale(up_n, sm_u));
+            if (is_vacuum) {
+                /* In vacuum: slower inner curtain of darker excavated breccia dust */
+                float shade = sw_rand_range(w, 0.45f, 0.72f);
+                sim_world_emit_particle(w, SIM_PARTICLE_LAUNCH_SMOKE, soi_body,
+                                        rel_pos_m, vec3d_add(base_vel_mps, vec3d_scale(dv, 0.65)),
+                                        1.4f * scale, 1.8f * scale,
+                                        sw_rand_range(w, 2.2f, 4.8f),
+                                        er * shade, eg * shade, eb * shade, 0.62f);
+            } else {
+                float soot = (b->surface_type == SIM_SURF_MARS_LIKE) ? sw_rand_range(w, 0.75f, 1.05f)
+                                                                      : sw_rand_range(w, 0.65f, 1.15f);
+                sim_world_emit_particle(w, SIM_PARTICLE_IMPACT_DEBRIS, soi_body,
+                                        rel_pos_m, vec3d_add(base_vel_mps, vec3d_scale(dv, 0.60)),
+                                        2.5f * scale, 5.8f * scale,
+                                        sw_rand_range(w, 3.0f, 6.2f),
+                                        er * soot, eg * soot, eb * soot, 0.90f);
+            }
+        }
+    }
+}
+
+/* Spawns physical 6-DOF 3D rocket hull wreckage chunks + excavated planetary rock/ice boulders!
+ * Every fragment flies along real planet-g ballistic arcs, bounces off crater rims, rolls into the pit & rests! */
+static int32_t sw_alloc_debris_slot(SimWorld *w) {
+    /* Keep at most 12 small wreck/rock fragments alive in world (preserves 50-60 FPS on Pi 5!) */
+    uint32_t small_cnt = 0;
+    int32_t oldest_idx = -1;
+    double oldest_age = -1.0;
+    for (uint32_t i = 0; i < SIM_WORLD_MAX_VESSELS; ++i) {
+        if (!w->entities[i].active) continue;
+        if (w->entities[i].kind == SIM_ENTITY_WRECK_DEBRIS ||
+            w->entities[i].kind == SIM_ENTITY_ROCK_DEBRIS) {
+            small_cnt++;
+            if (w->entities[i].age_s > oldest_age) {
+                oldest_age = w->entities[i].age_s;
+                oldest_idx = (int32_t)i;
+            }
+        }
+    }
+    if (small_cnt >= 12U && oldest_idx >= 0) {
+        if (w->target_idx == oldest_idx) w->target_idx = -1;
+        memset(&w->entities[oldest_idx], 0, sizeof(w->entities[oldest_idx]));
+        return oldest_idx;
+    }
+    return sw_alloc_slot(w);
+}
+
+static void sw_spawn_crash_debris(SimWorld *w, int32_t soi_body, Vec3d blast_rel_m,
+                                  Vec3d parent_vel_mps, Vec3d normal_w,
+                                  double impact_mps, float crater_rad,
+                                  const float hull_rgb[3], bool ground_contact,
+                                  int n_wreck, int n_rocks) {
+    const SimCelestialBody *b = &w->solar.bodies[soi_body];
+    Vec3d up_n = (vec3d_len(normal_w) > 0.1) ? vec3d_norm(normal_w) : vec3d_norm(blast_rel_m);
+    Vec3d t1 = vec3d_cross(vec3d_make(0.0, 1.0, 0.0), up_n);
+    t1 = (vec3d_len(t1) > 1e-4) ? vec3d_norm(t1) : vec3d_make(1.0, 0.0, 0.0);
+    Vec3d t2 = vec3d_norm(vec3d_cross(up_n, t1));
+
+    Vec3d v_rot = vec3d_cross(sim_vessel_body_omega(b), blast_rel_m);
+    /* Keep a fraction of horizontal skid velocity so wreckage scatters naturally downrange! */
+    Vec3d v_srf = vec3d_sub(parent_vel_mps, v_rot);
+    Vec3d v_tan = vec3d_sub(v_srf, vec3d_scale(up_n, vec3d_dot(v_srf, up_n)));
+    double tan_len = vec3d_len(v_tan);
+    if (tan_len > 22.0) v_tan = vec3d_scale(v_tan, 22.0 / tan_len);
+
+    double g_loc = b->mu_m3s2 / fmax(b->radius_m * b->radius_m, 1000.0);
+    /* Scale ejection speed by sqrt(g) so boulders land cleanly around crater rim on both Moon & Earth! */
+    double g_scale = sim_clampf((float)sqrt(g_loc / SIM_G0_MPS2), 0.14f, 1.35f);
+    double spd_base = fmin(4.5 + impact_mps * 0.12, 18.0) * g_scale;
+
+    /* 1. Twisted & charred 3D rocket hull wreckage chunks */
+    for (int k = 0; k < n_wreck; ++k) {
+        int32_t slot = sw_alloc_debris_slot(w);
+        if (slot < 0) break;
+        SimWorldEntity *d = &w->entities[slot];
+        memset(d, 0, sizeof(*d));
+
+        SimVessel *dv = &d->vessel;
+        dv->bp.name = d->bp_name_storage;
+        dv->preset_idx = -1;
+
+        SimPartSpec p;
+        memset(&p, 0, sizeof(p));
+        p.type         = SIM_PART_WRECK_CHUNK;
+        p.stage_idx    = 0;
+        p.radius_m     = sw_rand_range(w, 0.72f, 1.48f);
+        p.top_radius_m = (float)(k % 4); /* 0=nozzle, 1=torn tank, 2=ring, 3=capsule shell */
+        p.height_m     = p.radius_m * sw_rand_range(w, 1.2f, 2.0f);
+        p.symmetry     = 1;
+        p.color[0]     = hull_rgb ? hull_rgb[0] : 0.85f;
+        p.color[1]     = hull_rgb ? hull_rgb[1] : 0.85f;
+        p.color[2]     = hull_rgb ? hull_rgb[2] : 0.88f;
+        p.dry_mass_kg  = 180.0 + 260.0 * (double)p.radius_m;
+        dv->bp.parts[dv->bp.part_count++] = p;
+        sim_bp_finalize(&dv->bp);
+
+        dv->soi_body = soi_body;
+        dv->state    = SIM_FLIGHT_FLYING;
+        dv->sas_damp = false;
+        dv->mesh_dirty = true;
+        dv->heat_scorch = sw_rand_range(w, 0.75f, 1.00f);
+        dv->engine_heat = sw_rand_range(w, 0.55f, 0.95f); /* Hot glowing wreckage right after blast */
+        dv->crash_speed_limit_mps = 140.0; /* Wreckage tumbles & settles instead of vanishing on first bounce */
+
+        double ang = (2.0 * SIM_PI * (double)k / (double)fmax(n_wreck, 1)) + (double)sw_rand_range(w, -0.35f, 0.35f);
+        Vec3d rad = vec3d_add(vec3d_scale(t1, cos(ang)), vec3d_scale(t2, sin(ang)));
+        double r_off = (double)sw_rand_range(w, 1.2f, fmaxf(crater_rad * 0.25f, 3.0f));
+        double h_off = ground_contact ? (double)sw_rand_range(w, 1.8f, 4.2f) : (double)sw_rand_range(w, -1.5f, 2.5f);
+        Vec3d cand_p = vec3d_add(blast_rel_m, vec3d_add(vec3d_scale(rad, r_off), vec3d_scale(up_n, h_off)));
+        if (ground_contact) {
+            Vec3d cu_w = vec3d_norm(cand_p);
+            double gh = sim_terrain_height_dir_m(soi_body, b->surface_type, b->radius_m,
+                                                 quatd_rotate_vec3(sim_quatd_conj(b->rot_quat), cu_w));
+            double min_r = b->radius_m + gh + (double)p.radius_m + 1.2;
+            if (vec3d_len(cand_p) < min_r) cand_p = vec3d_scale(cu_w, min_r);
+        }
+        dv->rel_pos_m = cand_p;
+
+        double v_out = spd_base * (double)sw_rand_range(w, 0.65f, 1.55f);
+        double v_up  = spd_base * (double)sw_rand_range(w, 0.75f, 1.65f);
+        dv->rel_vel_mps = vec3d_add(v_rot, vec3d_add(vec3d_scale(v_tan, 0.32),
+                          vec3d_add(vec3d_scale(rad, v_out), vec3d_scale(up_n, v_up))));
+        dv->att = quatd_from_axis_angle(vec3d_norm(vec3d_add(rad, up_n)), (double)sw_rand_range(w, 0.0f, 6.28f));
+        dv->ang_vel_rad = vec3d_make((double)sw_rand_range(w, -2.6f, 2.6f),
+                                     (double)sw_rand_range(w, -2.2f, 2.2f),
+                                     (double)sw_rand_range(w, -2.6f, 2.6f));
+        sim_vessel_refresh_telemetry(dv, &w->solar);
+
+        uint32_t id = w->next_entity_id++;
+        char lbl[SIM_WORLD_NAME_MAX];
+        snprintf(lbl, sizeof(lbl), "Wreck #%u", id);
+        sw_init_entity_defaults(d, lbl, SIM_ENTITY_WRECK_DEBRIS, id);
+    }
+
+    /* 2. Ejected Planetary Bedrock / Regolith / Cryo-Ice / Lava Boulders! */
+    if (!ground_contact || n_rocks <= 0) return;
+    for (int k = 0; k < n_rocks; ++k) {
+        int32_t slot = sw_alloc_debris_slot(w);
+        if (slot < 0) break;
+        SimWorldEntity *d = &w->entities[slot];
+        memset(d, 0, sizeof(*d));
+
+        SimVessel *dv = &d->vessel;
+        dv->bp.name = d->bp_name_storage;
+        dv->preset_idx = -1;
+
+        SimPartSpec p;
+        memset(&p, 0, sizeof(p));
+        p.type         = SIM_PART_ROCK_BOULDER;
+        p.stage_idx    = 0;
+        p.radius_m     = sw_rand_range(w, 0.45f, fminf(crater_rad * 0.065f, 1.55f));
+        p.top_radius_m = (float)(1 + (sw_rand_u32(w) % 97U)); /* Deterministic angular rock facet seed */
+        p.height_m     = p.radius_m * sw_rand_range(w, 1.05f, 1.55f);
+        p.symmetry     = 1;
+        p.dry_mass_kg  = 450.0 * (double)(p.radius_m * p.radius_m * p.radius_m);
+        p.isp_sl_s     = (double)b->surface_type; /* Encodes exact planetary bedrock geology */
+        p.isp_vac_s    = (double)soi_body;
+        dv->bp.parts[dv->bp.part_count++] = p;
+        sim_bp_finalize(&dv->bp);
+
+        dv->soi_body = soi_body;
+        dv->state    = SIM_FLIGHT_FLYING;
+        dv->sas_damp = false;
+        dv->mesh_dirty = true;
+        dv->heat_scorch = 0.0;
+        dv->engine_heat = (b->surface_type == SIM_SURF_VOLCANIC_IO) ? 0.90 : 0.0;
+        dv->crash_speed_limit_mps = 160.0;
+
+        double ang = (2.0 * SIM_PI * ((double)k + 0.5) / (double)n_rocks) + (double)sw_rand_range(w, -0.30f, 0.30f);
+        Vec3d rad = vec3d_add(vec3d_scale(t1, cos(ang)), vec3d_scale(t2, sin(ang)));
+        double r_off = (double)sw_rand_range(w, crater_rad * 0.15f, crater_rad * 0.42f);
+        double h_off = (double)sw_rand_range(w, 1.4f, 3.8f);
+        Vec3d cand_p = vec3d_add(blast_rel_m, vec3d_add(vec3d_scale(rad, r_off), vec3d_scale(up_n, h_off)));
+        if (ground_contact) {
+            Vec3d cu_w = vec3d_norm(cand_p);
+            double gh = sim_terrain_height_dir_m(soi_body, b->surface_type, b->radius_m,
+                                                 quatd_rotate_vec3(sim_quatd_conj(b->rot_quat), cu_w));
+            double min_r = b->radius_m + gh + (double)p.radius_m + 1.2;
+            if (vec3d_len(cand_p) < min_r) cand_p = vec3d_scale(cu_w, min_r);
+        }
+        dv->rel_pos_m = cand_p;
+
+        double v_out = spd_base * (double)sw_rand_range(w, 0.75f, 1.75f);
+        double v_up  = spd_base * (double)sw_rand_range(w, 0.85f, 1.85f);
+        dv->rel_vel_mps = vec3d_add(v_rot, vec3d_add(vec3d_scale(rad, v_out), vec3d_scale(up_n, v_up)));
+        dv->att = quatd_from_axis_angle(vec3d_norm(vec3d_add(rad, t1)), (double)sw_rand_range(w, 0.0f, 6.28f));
+        dv->ang_vel_rad = vec3d_make((double)sw_rand_range(w, -3.2f, 3.2f),
+                                     (double)sw_rand_range(w, -2.5f, 2.5f),
+                                     (double)sw_rand_range(w, -3.2f, 3.2f));
+        sim_vessel_refresh_telemetry(dv, &w->solar);
+
+        uint32_t id = w->next_entity_id++;
+        char lbl[SIM_WORLD_NAME_MAX];
+        snprintf(lbl, sizeof(lbl), "%s Rock #%u", b->name, id);
+        sw_init_entity_defaults(d, lbl, SIM_ENTITY_ROCK_DEBRIS, id);
     }
 }
 
@@ -1124,12 +1725,23 @@ static bool sw_apply_partial_breakup(SimWorld *w, uint32_t ent_idx, double impac
     if (!e->active) return false;
     SimVessel *v = &e->vessel;
 
-    /* Detached stages / booster debris ALWAYS explode completely and are IMMEDIATELY removed! */
-    if (e->kind != SIM_ENTITY_VESSEL) {
-        fprintf(stdout, "[EXPLOSION] Debris '%s' destroyed at %.1f m/s — removed from world!\n",
-                e->name, impact_mps);
-        sw_emit_impact_explosion(w, v->soi_body, v->rel_pos_m, v->rel_vel_mps, normal_w, 28, 1.15f);
+    /* Small wreck/rock fragments shatter quietly without recursive infinite explosions */
+    if (e->kind == SIM_ENTITY_WRECK_DEBRIS || e->kind == SIM_ENTITY_ROCK_DEBRIS) {
+        sw_emit_impact_explosion(w, v->soi_body, v->rel_pos_m, v->rel_vel_mps, normal_w, 12, 0.45f);
         sw_remove_exploded_entity(w, ent_idx);
+        return false;
+    }
+
+    /* Detached spent stages / boosters shatter into charred metal chunks + planetary boulders! */
+    if (e->kind != SIM_ENTITY_VESSEL) {
+        int32_t d_soi = v->soi_body;
+        Vec3d d_pos = v->rel_pos_m, d_vel = v->rel_vel_mps;
+        float hcol[3] = { 0.85f, 0.85f, 0.88f };
+        if (v->bp.part_count > 0) memcpy(hcol, v->bp.parts[0].color, sizeof(hcol));
+        fprintf(stdout, "[EXPLOSION] Stage debris '%s' shattered at %.1f m/s!\n", e->name, impact_mps);
+        sw_emit_impact_explosion(w, d_soi, d_pos, d_vel, normal_w, 30, 1.15f);
+        sw_remove_exploded_entity(w, ent_idx);
+        sw_spawn_crash_debris(w, d_soi, d_pos, d_vel, normal_w, impact_mps, 16.0f, hcol, ground_contact, 2, ground_contact ? 2 : 0);
         return false;
     }
 
@@ -1141,14 +1753,33 @@ static bool sw_apply_partial_breakup(SimWorld *w, uint32_t ent_idx, double impac
         }
     }
 
-    /* Total catastrophic explosion: thermal burn-up, high-speed slam (> 68 m/s), or single remaining part */
+    /* Total catastrophic explosion: spawns real 3D hull wreckage + excavated planetary rock/ice boulders! */
     if (v->thermal_exploded || active_cnt <= 1 || impact_mps > 68.0) {
-        fprintf(stdout, "[EXPLOSION] %s obliterated (%.1f m/s%s) — removed from world!\n",
-                e->name, impact_mps, v->thermal_exploded ? ", OVERHEAT" : "");
+        int32_t c_soi = v->soi_body;
+        Vec3d c_pos = v->rel_pos_m, c_vel = v->rel_vel_mps;
         float escale = (v->current_mass_kg > 50000.0) ? 1.85f : 1.35f;
-        sw_emit_impact_explosion(w, v->soi_body, v->rel_pos_m, v->rel_vel_mps, normal_w, 42, escale);
+        float hcol[3] = { 0.88f, 0.88f, 0.90f };
+        if (active_cnt > 0) memcpy(hcol, v->bp.parts[active_parts[0]].color, sizeof(hcol));
+        float cr_rad = 18.0f, cr_dep = 4.0f, cr_rim = 1.5f;
+        double rem_fuel = 0.0;
+        for (int s = v->current_stage; s < v->bp.stage_count; ++s) rem_fuel += v->stage_fuel_kg[s];
+        sw_compute_crater_spec(&w->solar.bodies[c_soi], v->current_mass_kg, rem_fuel, impact_mps, &cr_rad, &cr_dep, &cr_rim);
+
+        fprintf(stdout, "[EXPLOSION] %s destroyed (%.1f m/s%s) — spawning 3D wreckage & planetary boulders!\n",
+                e->name, impact_mps, v->thermal_exploded ? ", OVERHEAT" : "");
+        sw_emit_impact_explosion(w, c_soi, c_pos, c_vel, normal_w, 46, escale);
         if ((int32_t)ent_idx == w->active_idx) w->cam_shake_amp = 1.0;
         sw_remove_exploded_entity(w, ent_idx);
+
+        bool solid_ground = (ground_contact && sim_body_is_solid(w->solar.bodies[c_soi].surface_type));
+        if (solid_ground && w->solar.bodies[c_soi].surface_type == SIM_SURF_EARTH_LIKE) {
+            Vec3d ul = vec3d_norm(quatd_rotate_vec3(sim_quatd_conj(w->solar.bodies[c_soi].rot_quat), c_pos));
+            SimTerrainSample wsmp;
+            sim_terrain_sample_dir(c_soi, w->solar.bodies[c_soi].surface_type, w->solar.bodies[c_soi].radius_m, ul, &wsmp);
+            if (wsmp.is_water) solid_ground = false;
+        }
+        sw_spawn_crash_debris(w, c_soi, c_pos, c_vel, normal_w, impact_mps, cr_rad, hcol,
+                              solid_ground, 5, solid_ground ? 5 : 0);
         return false;
     }
 
@@ -1185,6 +1816,9 @@ static bool sw_apply_partial_breakup(SimWorld *w, uint32_t ent_idx, double impac
                                                               (double)sw_rand_range(w, -0.7f, 0.7f)));
         sim_vessel_refresh_telemetry(v, &w->solar);
         sw_emit_impact_explosion(w, v->soi_body, blast_pos, v->rel_vel_mps, normal_w, 34, 1.35f);
+        float c1_col[3] = { 0.88f, 0.88f, 0.90f };
+        sw_spawn_crash_debris(w, v->soi_body, blast_pos, v->rel_vel_mps, normal_w, impact_mps, 18.0f, c1_col,
+                              ground_contact, 2, ground_contact ? 2 : 0);
         if ((int32_t)ent_idx == w->active_idx) w->cam_shake_amp = fmax(w->cam_shake_amp, 0.90);
         fprintf(stdout, "[BREAKUP] %s lower stage exploded at %.1f m/s — upper stage survived!\n",
                 e->name, impact_mps);
@@ -1322,8 +1956,12 @@ static void sw_resolve_entity_collisions(SimWorld *w, const uint32_t *indices, u
             if (!eb->active || eb->vessel.on_rails) continue;
             if (ea->vessel.soi_body != eb->vessel.soi_body) continue;
 
-            /* Ignore freshly separated stage debris for the first 0.65 s so pyro kick clears cleanly */
-            if (ea->age_s < 0.65 || eb->age_s < 0.65) continue;
+            bool a_small = (ea->kind == SIM_ENTITY_WRECK_DEBRIS || ea->kind == SIM_ENTITY_ROCK_DEBRIS);
+            bool b_small = (eb->kind == SIM_ENTITY_WRECK_DEBRIS || eb->kind == SIM_ENTITY_ROCK_DEBRIS);
+            /* Small wreckage chunks & boulders resting in the same crater never trigger explosive loops! */
+            if (a_small && b_small) continue;
+            /* Ignore freshly separated stage/wreck debris for the first 0.85 s so separation clears cleanly */
+            if (ea->age_s < 0.85 || eb->age_s < 0.85) continue;
 
             Vec3d d_coarse = vec3d_sub(eb->vessel.rel_pos_m, ea->vessel.rel_pos_m);
             if (vec3d_dot(d_coarse, d_coarse) > 150.0 * 150.0) continue;
@@ -1340,62 +1978,76 @@ static void sw_resolve_entity_collisions(SimWorld *w, const uint32_t *indices, u
             double min_dist = ra + rb;
             if (dist >= min_dist) continue;
 
+            Vec3d rv = vec3d_sub(eb->vessel.rel_vel_mps, ea->vessel.rel_vel_mps);
             Vec3d n = (dist > 1.0e-5) ? vec3d_scale(diff, 1.0 / dist) : vec3d_make(1.0, 0.0, 0.0);
+            double vn = vec3d_dot(rv, n);
+            double impact_spd = (vn < 0.0) ? (-vn) : 0.0;
             double pen = min_dist - dist;
 
-            if (ea->vessel.state == SIM_FLIGHT_LANDED && !ea->vessel.on_launchpad) {
-                ea->vessel.state = SIM_FLIGHT_FLYING;
-                ea->vessel.rest_timer_s = 0.0;
+            /* Only wake sleeping landed vessels on meaningful impact (> 0.6 m/s) */
+            if (impact_spd > 0.6 || pen > 0.15) {
+                if (ea->vessel.state == SIM_FLIGHT_LANDED && !ea->vessel.on_launchpad) {
+                    ea->vessel.state = SIM_FLIGHT_FLYING;
+                    ea->vessel.rest_timer_s = 0.0;
+                }
+                if (eb->vessel.state == SIM_FLIGHT_LANDED && !eb->vessel.on_launchpad) {
+                    eb->vessel.state = SIM_FLIGHT_FLYING;
+                    eb->vessel.rest_timer_s = 0.0;
+                }
             }
-            if (eb->vessel.state == SIM_FLIGHT_LANDED && !eb->vessel.on_launchpad) {
-                eb->vessel.state = SIM_FLIGHT_FLYING;
-                eb->vessel.rest_timer_s = 0.0;
-            }
-            double inv_ma = (ea->vessel.state == SIM_FLIGHT_LANDED && ea->vessel.on_launchpad) ? 0.0 : (1.0 / fmax(ea->vessel.current_mass_kg, 50.0));
-            double inv_mb = (eb->vessel.state == SIM_FLIGHT_LANDED && eb->vessel.on_launchpad) ? 0.0 : (1.0 / fmax(eb->vessel.current_mass_kg, 50.0));
+            double inv_ma = (ea->vessel.state == SIM_FLIGHT_LANDED) ? 0.0 : (1.0 / fmax(ea->vessel.current_mass_kg, 50.0));
+            double inv_mb = (eb->vessel.state == SIM_FLIGHT_LANDED) ? 0.0 : (1.0 / fmax(eb->vessel.current_mass_kg, 50.0));
             double inv_sum = inv_ma + inv_mb;
             if (inv_sum <= 1.0e-12) continue;
 
-            /* Separate overlapping capsules along contact normal */
-            ea->vessel.rel_pos_m = vec3d_sub(ea->vessel.rel_pos_m, vec3d_scale(n, pen * (inv_ma / inv_sum)));
-            eb->vessel.rel_pos_m = vec3d_add(eb->vessel.rel_pos_m, vec3d_scale(n, pen * (inv_mb / inv_sum)));
+            /* Separate horizontally/upward only (never push a grounded body down into bedrock!) */
+            Vec3d up_a = vec3d_norm(ea->vessel.rel_pos_m);
+            Vec3d push_a = vec3d_scale(n, -pen * (inv_ma / inv_sum));
+            Vec3d push_b = vec3d_scale(n,  pen * (inv_mb / inv_sum));
+            if (ea->vessel.ground_contact_count > 0 && vec3d_dot(push_a, up_a) < 0.0) {
+                push_a = vec3d_sub(push_a, vec3d_scale(up_a, vec3d_dot(push_a, up_a)));
+            }
+            if (eb->vessel.ground_contact_count > 0 && vec3d_dot(push_b, up_a) < 0.0) {
+                push_b = vec3d_sub(push_b, vec3d_scale(up_a, vec3d_dot(push_b, up_a)));
+            }
+            ea->vessel.rel_pos_m = vec3d_add(ea->vessel.rel_pos_m, push_a);
+            eb->vessel.rel_pos_m = vec3d_add(eb->vessel.rel_pos_m, push_b);
 
-            Vec3d rv = vec3d_sub(eb->vessel.rel_vel_mps, ea->vessel.rel_vel_mps);
-            double vn = vec3d_dot(rv, n);
-            if (vn < 0.0) {
-                double impact_spd = -vn;
-                double e_rest = 0.25;
+            if (vn < -0.15) {
+                double e_rest = 0.22;
                 double j_imp = -(1.0 + e_rest) * vn / inv_sum;
 
                 ea->vessel.rel_vel_mps = vec3d_sub(ea->vessel.rel_vel_mps, vec3d_scale(n, j_imp * inv_ma));
                 eb->vessel.rel_vel_mps = vec3d_add(eb->vessel.rel_vel_mps, vec3d_scale(n, j_imp * inv_mb));
 
-                /* Add realistic off-center tumble spin from collision lever arms */
                 Vec3d r_a = vec3d_sub(pa, ca);
                 Vec3d r_b = vec3d_sub(pb, cb);
                 Vec3d spin_a = quatd_rotate_vec3(sim_quatd_conj(ea->vessel.att),
-                                                 vec3d_cross(r_a, vec3d_scale(n, -j_imp * inv_ma * 0.035)));
+                                                 vec3d_cross(r_a, vec3d_scale(n, -j_imp * inv_ma * 0.030)));
                 Vec3d spin_b = quatd_rotate_vec3(sim_quatd_conj(eb->vessel.att),
-                                                 vec3d_cross(r_b, vec3d_scale(n,  j_imp * inv_mb * 0.035)));
+                                                 vec3d_cross(r_b, vec3d_scale(n,  j_imp * inv_mb * 0.030)));
                 if (inv_ma > 0.0) ea->vessel.ang_vel_rad = vec3d_add(ea->vessel.ang_vel_rad, spin_a);
                 if (inv_mb > 0.0) eb->vessel.ang_vel_rad = vec3d_add(eb->vessel.ang_vel_rad, spin_b);
 
                 w->collision_count++;
-                Vec3d mid_p = vec3d_scale(vec3d_add(pa, pb), 0.5);
-                Vec3d mid_v = vec3d_scale(vec3d_add(ea->vessel.rel_vel_mps, eb->vessel.rel_vel_mps), 0.5);
-                sw_emit_impact_explosion(w, ea->vessel.soi_body, mid_p, mid_v, n,
-                                         impact_spd > 14.0 ? 18 : 8,
-                                         impact_spd > 14.0 ? 0.85f : 0.40f);
+                /* ONLY emit sparks/explosions on genuine high-speed collisions (> 9 m/s), NEVER on gentle bumps! */
+                if (impact_spd > 9.0 && !a_small && !b_small) {
+                    Vec3d mid_p = vec3d_scale(vec3d_add(pa, pb), 0.5);
+                    Vec3d mid_v = vec3d_scale(vec3d_add(ea->vessel.rel_vel_mps, eb->vessel.rel_vel_mps), 0.5);
+                    sw_emit_impact_explosion(w, ea->vessel.soi_body, mid_p, mid_v, n,
+                                             impact_spd > 16.0 ? 18 : 10,
+                                             impact_spd > 16.0 ? 0.85f : 0.45f);
+                }
 
-                if ((int32_t)idx_a == w->active_idx || (int32_t)idx_b == w->active_idx) {
-                    w->cam_shake_amp = fmax(w->cam_shake_amp, fmin(1.0, impact_spd / 25.0));
+                if (impact_spd > 3.0 && ((int32_t)idx_a == w->active_idx || (int32_t)idx_b == w->active_idx)) {
+                    w->cam_shake_amp = fmax(w->cam_shake_amp, fmin(0.85, impact_spd / 28.0));
                 }
 
                 sim_vessel_refresh_telemetry(&ea->vessel, &w->solar);
                 sim_vessel_refresh_telemetry(&eb->vessel, &w->solar);
 
-                /* Destructive collision (> 12 m/s): real explosion & removal of shattered parts/debris */
-                if (impact_spd > 12.0) {
+                /* Destructive collision (> 16 m/s) between full vessels/stages (never endless debris chain!) */
+                if (impact_spd > 16.0 && !a_small && !b_small) {
                     fprintf(stdout, "[COLLISION] %s <-> %s impact at %.1f m/s!\n",
                             ea->name, eb->name, impact_spd);
                     sw_apply_partial_breakup(w, idx_a, impact_spd, vec3d_scale(n, -1.0), false);
@@ -1471,7 +2123,11 @@ void sim_world_step(SimWorld *w, SimJobSystem *jobs, double dt_real_s,
         }
     }
 
-    /* 3. Main-thread post-step events: partial breakup, craters, vessel collisions & reentry plasma */
+    /* 3. Advance existing particles from (t - dt) -> t FIRST so newly emitted particles at t
+     *    are NEVER double-stepped by planetary rotation (465 m/s * dt = 8..15m sideways shift)! */
+    sw_step_particles(w, dt_sim);
+
+    /* 4. Main-thread post-step events: partial breakup, craters, vessel collisions & emissions at t */
     w->cam_shake_amp *= exp(-4.5 * dt_real_s);
     if (act) {
         w->cam_shake_amp = fmax(w->cam_shake_amp, act->vessel.cam_shake);
@@ -1484,14 +2140,27 @@ void sim_world_step(SimWorld *w, SimJobSystem *jobs, double dt_real_s,
         if (!e->active) continue;
 
         bool ground_hit = (!e->vessel.thermal_exploded && e->vessel.altitude_m < 120.0);
-        if (ground_hit) {
+        if (ground_hit && e->kind != SIM_ENTITY_WRECK_DEBRIS && e->kind != SIM_ENTITY_ROCK_DEBRIS) {
             const SimCelestialBody *b = &w->solar.bodies[e->vessel.soi_body];
-            Vec3d n_local = vec3d_norm(quatd_rotate_vec3(sim_quatd_conj(b->rot_quat), e->vessel.rel_pos_m));
-            double lat = asin(sim_clampf((float)n_local.y, -1.0f, 1.0f));
-            double lon = atan2(n_local.x, n_local.z);
-            float crater_r = (e->vessel.current_mass_kg > 50000.0) ? 26.0f
-                           : ((e->kind != SIM_ENTITY_VESSEL) ? 14.0f : 19.0f);
-            sim_world_record_site(w, e->vessel.soi_body, lat, lon, crater_r, true, e->name);
+            if (sim_body_is_solid(b->surface_type)) {
+                Vec3d n_local = vec3d_norm(quatd_rotate_vec3(sim_quatd_conj(b->rot_quat), e->vessel.rel_pos_m));
+                SimTerrainSample csmp;
+                sim_terrain_sample_dir(e->vessel.soi_body, b->surface_type, b->radius_m, n_local, &csmp);
+                if (!csmp.is_water) {
+                    double lat = asin(sim_clampf((float)n_local.y, -1.0f, 1.0f));
+                    double lon = atan2(n_local.x, n_local.z);
+                    double imp_s = (e->vessel.last_impact_mps > 1.0) ? e->vessel.last_impact_mps : 35.0;
+                    double rem_f = 0.0;
+                    for (int s = e->vessel.current_stage; s < e->vessel.bp.stage_count; ++s) {
+                        rem_f += e->vessel.stage_fuel_kg[s];
+                    }
+                    float cr_r = 16.0f, cr_d = 3.5f, cr_rim = 1.4f;
+                    sw_compute_crater_spec(b, e->vessel.current_mass_kg, rem_f, imp_s, &cr_r, &cr_d, &cr_rim);
+                    sim_world_record_crater(w, e->vessel.soi_body, lat, lon, cr_r, cr_d, cr_rim, e->name);
+                    fprintf(stdout, "[CRATER] Carved %.1fm crater (depth=%.1fm, rim=+%.1fm) into %s bedrock!\n",
+                            cr_r, cr_d, cr_rim, b->name);
+                }
+            }
         }
 
         Vec3d up = vec3d_norm(e->vessel.rel_pos_m);
@@ -1559,31 +2228,149 @@ void sim_world_step(SimWorld *w, SimJobSystem *jobs, double dt_real_s,
         }
     }
 
-    /* Emit centered, symmetric launch pad exhaust smoke strictly beneath the rocket axis! */
-    if (act && act->vessel.current_thrust_n > 10.0 && act->vessel.altitude_m < 85.0) {
+    /* Realistic Exhaust Ground-Blast Smoke/Dust (Earth steam, Mars red dust, Moon radial regolith sheet)
+     * + Atmospheric SRB & Stage-0 Ascent Smoke Trails! */
+    if (act && act->vessel.current_thrust_n > 10.0) {
         const SimVessel *av = &act->vessel;
         const SimCelestialBody *ab = &w->solar.bodies[av->soi_body];
-        Vec3d up_w = vec3d_norm(av->rel_pos_m);
+        Vec3d up_w  = vec3d_norm(av->rel_pos_m);
+        Vec3d nose  = quatd_rotate_vec3(av->att, vec3d_make(0.0, 1.0, 0.0));
         Vec3d right = quatd_rotate_vec3(av->att, vec3d_make(1.0, 0.0, 0.0));
         Vec3d dors  = quatd_rotate_vec3(av->att, vec3d_make(0.0, 0.0, 1.0));
         Vec3d v_air = vec3d_cross(sim_vessel_body_omega(ab), av->rel_pos_m);
+        double thr_f = sim_clampf((float)av->throttle, 0.20f, 1.0f);
+        bool is_vac = (ab->atmo_height_m < 100.0);
 
-        double drop_m = fmin(fmax(av->altitude_m, 0.0), 42.0);
-        Vec3d base_p = vec3d_sub(av->rel_pos_m, vec3d_scale(up_w, drop_m));
-        double thr_f = sim_clampf((float)av->throttle, 0.25f, 1.0f);
-        double ang0 = (double)sw_rand_range(w, 0.0f, (float)SIM_PI);
+        /* A. Ground impingement plume when engine fires within 105 m of surface */
+        if (av->altitude_m < 105.0 && sim_body_is_solid(ab->surface_type)) {
+            double h_agl = fmax(av->altitude_m, 0.0);
+            double prox  = sim_clampf((float)(1.0 - h_agl / 105.0), 0.0f, 1.0f);
+            Vec3d ground_p = vec3d_sub(av->rel_pos_m, vec3d_scale(up_w, fmin(h_agl, 65.0)));
+            double ang0 = (double)sw_rand_range(w, 0.0f, (float)SIM_PI);
 
-        for (int pair = 0; pair < 2; ++pair) {
-            double ang = ang0 + (double)pair * SIM_PI;
-            Vec3d rad = vec3d_add(vec3d_scale(right, cos(ang)), vec3d_scale(dors, sin(ang)));
-            double out_spd = (double)sw_rand_range(w, 9.0f, 19.0f) * thr_f;
-            Vec3d spawn_p = vec3d_add(base_p, vec3d_scale(rad, 0.65));
-            Vec3d dv = vec3d_add(vec3d_scale(rad, out_spd),
-                                 vec3d_scale(up_w, (double)sw_rand_range(w, 0.6f, 2.8f)));
+            /* Planet-accurate ground dust / steam palette */
+            float sr = 0.92f, sg = 0.91f, sb = 0.88f;
+            if (is_vac) {
+                if (ab->surface_type == SIM_SURF_ICE_EUROPA)      { sr = 0.72f; sg = 0.88f; sb = 0.98f; }
+                else if (ab->surface_type == SIM_SURF_VOLCANIC_IO){ sr = 0.86f; sg = 0.68f; sb = 0.16f; }
+                else                                              { sr = 0.44f; sg = 0.43f; sb = 0.42f; } /* Lunar dust */
+            } else if (ab->surface_type == SIM_SURF_MARS_LIKE) {
+                sr = 0.68f; sg = 0.34f; sb = 0.16f; /* Rusty Martian dust storm */
+            } else if (ab->surface_type == SIM_SURF_VENUS_CLOUD) {
+                sr = 0.64f; sg = 0.46f; sb = 0.20f;
+            }
+
+            int n_pair = (h_agl < 35.0) ? 3 : 2;
+            for (int pair = 0; pair < n_pair; ++pair) {
+                double ang = ang0 + (2.0 * SIM_PI * (double)pair / (double)n_pair) + (double)sw_rand_range(w, -0.3f, 0.3f);
+                Vec3d rad = vec3d_add(vec3d_scale(right, cos(ang)), vec3d_scale(dors, sin(ang)));
+                /* In vacuum (Moon/Apollo LM): supersonic radial dust sheet skims low across craters at 25-55 m/s! */
+                double out_spd = is_vac
+                    ? ((double)sw_rand_range(w, 24.0f, 52.0f) * thr_f * (0.45 + 0.55 * prox))
+                    : ((double)sw_rand_range(w, 11.0f, 25.0f) * thr_f * (0.40 + 0.60 * prox));
+                double up_spd = is_vac
+                    ? ((double)sw_rand_range(w, 0.4f, 2.8f) * thr_f)
+                    : ((double)sw_rand_range(w, 1.5f, 6.0f) * thr_f);
+                Vec3d spawn_p = vec3d_add(ground_p, vec3d_add(vec3d_scale(rad, 1.2), vec3d_scale(up_w, 0.5)));
+                Vec3d dv = vec3d_add(vec3d_scale(rad, out_spd), vec3d_scale(up_w, up_spd));
+                float sz0   = is_vac ? (1.25f + 0.9f * (float)prox) : (2.1f + 1.4f * (float)prox);
+                float grow  = is_vac ? 3.2f : 5.8f;
+                float age_s = is_vac ? sw_rand_range(w, 0.85f, 1.65f) : sw_rand_range(w, 2.0f, 3.8f);
+                float op    = (is_vac ? 0.48f : 0.68f) * (float)(thr_f * (0.35 + 0.65 * prox));
+                sim_world_emit_particle(w, SIM_PARTICLE_LAUNCH_SMOKE, av->soi_body,
+                                        spawn_p, vec3d_add(v_air, dv),
+                                        sz0, grow, age_s, sr, sg, sb, op);
+            }
+        }
+
+        /* B. Atmospheric Ascent Exhaust Trail (thick white-grey SRB trails & soft kerosene contrail) */
+        if (!is_vac && av->atmo_density > 0.015 && av->altitude_m < 24000.0 && av->state == SIM_FLIGHT_FLYING) {
+            bool has_srb = false;
+            for (int pi = 0; pi < av->bp.part_count; ++pi) {
+                if (av->bp.parts[pi].stage_idx == av->current_stage &&
+                    av->bp.parts[pi].type == SIM_PART_BOOSTER) {
+                    has_srb = true;
+                    break;
+                }
+            }
+            float atmo_w = sim_clampf((float)(av->atmo_density / 0.35), 0.12f, 1.0f);
+            Vec3d tail_p = vec3d_sub(av->rel_pos_m, vec3d_scale(nose, has_srb ? 9.5 : 7.0));
+            Vec3d jitter = vec3d_add(vec3d_scale(right, (double)sw_rand_range(w, -0.9f, 0.9f)),
+                                     vec3d_scale(dors,  (double)sw_rand_range(w, -0.9f, 0.9f)));
+            Vec3d trail_v = vec3d_sub(av->rel_vel_mps, vec3d_scale(nose, 34.0 * thr_f));
+            float tr_a = (has_srb ? 0.64f : 0.36f) * (float)thr_f * atmo_w;
+            float tr_c = has_srb ? 0.91f : 0.78f;
             sim_world_emit_particle(w, SIM_PARTICLE_LAUNCH_SMOKE, av->soi_body,
-                                    spawn_p, vec3d_add(v_air, dv),
-                                    1.65f, 4.4f, sw_rand_range(w, 1.5f, 2.8f),
-                                    0.94f, 0.92f, 0.88f, 0.52f * (float)thr_f);
+                                    vec3d_add(tail_p, jitter), vec3d_add(trail_v, vec3d_scale(jitter, 1.4)),
+                                    has_srb ? 2.6f : 1.8f,
+                                    has_srb ? 5.4f : 3.8f,
+                                    has_srb ? sw_rand_range(w, 3.0f, 5.0f) : sw_rand_range(w, 1.5f, 2.8f),
+                                    tr_c, tr_c * 0.98f, tr_c * 0.95f, tr_a);
+        }
+    }
+
+    /* Hot 3D hull wreckage chunks smolder with black smoke (atmo) or faint ember sparks (vacuum) */
+    for (uint32_t k = 0; k < count; ++k) {
+        SimWorldEntity *we = &w->entities[ctx.entity_indices[k]];
+        if (!we->active || we->kind != SIM_ENTITY_WRECK_DEBRIS) continue;
+        if (we->age_s > 28.0) {
+            we->vessel.engine_heat = 0.0;
+            continue;
+        }
+        we->vessel.engine_heat = fmax(0.0, 0.90 * exp(-we->age_s / 14.0));
+        if ((sw_rand_u32(w) & 7U) == 0U) {
+            const SimCelestialBody *wb = &w->solar.bodies[we->vessel.soi_body];
+            Vec3d up_w = vec3d_norm(we->vessel.rel_pos_m);
+            Vec3d v_air = vec3d_cross(sim_vessel_body_omega(wb), we->vessel.rel_pos_m);
+            if (wb->atmo_height_m > 100.0) {
+                Vec3d svel = vec3d_add(v_air, vec3d_scale(up_w, (double)sw_rand_range(w, 1.5f, 4.0f)));
+                float s = sw_rand_range(w, 0.09f, 0.18f);
+                sim_world_emit_particle(w, SIM_PARTICLE_IMPACT_DEBRIS, we->vessel.soi_body,
+                                        vec3d_add(we->vessel.rel_pos_m, vec3d_scale(up_w, 0.5)), svel,
+                                        0.75f, 2.2f, sw_rand_range(w, 1.4f, 2.8f), s, s, s, 0.65f);
+            } else if (we->age_s < 10.0) {
+                Vec3d spv = vec3d_add(we->vessel.rel_vel_mps,
+                            vec3d_make((double)sw_rand_range(w, -2.5f, 2.5f),
+                                       (double)sw_rand_range(w, -2.5f, 2.5f),
+                                       (double)sw_rand_range(w, -2.5f, 2.5f)));
+                sim_world_emit_particle(w, SIM_PARTICLE_PYRO_SPARK, we->vessel.soi_body,
+                                        we->vessel.rel_pos_m, spv, 0.16f, -0.05f, 0.55f,
+                                        1.00f, 0.62f, 0.14f, 0.85f);
+            }
+        }
+    }
+
+    /* Emit planet-colored dust/ice rooster-tails kicked up by rover rear wheels! */
+    if (act && act->vessel.is_rover && act->vessel.rover_grounded &&
+        fabs(act->vessel.rover_speed_mps) > 2.2) {
+        const SimVessel *rv = &act->vessel;
+        const SimCelestialBody *rb = &w->solar.bodies[rv->soi_body];
+        Vec3d r_left = quatd_rotate_vec3(rv->att, vec3d_make(1.0, 0.0, 0.0));
+        Vec3d r_up   = quatd_rotate_vec3(rv->att, vec3d_make(0.0, 1.0, 0.0));
+        Vec3d r_fwd  = quatd_rotate_vec3(rv->att, vec3d_make(0.0, 0.0, 1.0));
+        Vec3d v_air  = vec3d_cross(sim_vessel_body_omega(rb), rv->rel_pos_m);
+        double spd   = fabs(rv->rover_speed_mps);
+        double sgn   = (rv->rover_speed_mps >= 0.0) ? -1.0 : 1.0;
+        float df     = sim_clampf((float)(spd / 16.0), 0.15f, 1.0f);
+
+        float dr = 0.44f, dg = 0.43f, db = 0.42f;
+        if (rb->surface_type == SIM_SURF_MARS_LIKE)       { dr = 0.70f; dg = 0.35f; db = 0.16f; }
+        else if (rb->surface_type == SIM_SURF_ICE_EUROPA) { dr = 0.72f; dg = 0.88f; db = 0.98f; }
+
+        for (int side = -1; side <= 1; side += 2) {
+            Vec3d wpos = vec3d_add(rv->rel_pos_m,
+                         vec3d_add(vec3d_scale(r_left, (double)side * 1.06),
+                         vec3d_add(vec3d_scale(r_fwd,  sgn * 1.18),
+                                   vec3d_scale(r_up,   0.26))));
+            Vec3d dvel = vec3d_add(v_air,
+                         vec3d_add(vec3d_scale(r_fwd, sgn * spd * 0.36),
+                         vec3d_add(vec3d_scale(r_up,  1.2 + spd * 0.17),
+                                   vec3d_scale(r_left, (double)sw_rand_range(w, -0.8f, 0.8f)))));
+            float var = sw_rand_range(w, 0.85f, 1.12f);
+            sim_world_emit_particle(w, SIM_PARTICLE_LAUNCH_SMOKE, rv->soi_body,
+                                    wpos, dvel,
+                                    0.40f + 0.28f * df, 1.8f, sw_rand_range(w, 0.60f, 1.25f),
+                                    fminf(dr * var, 1.0f), fminf(dg * var, 1.0f), fminf(db * var, 1.0f), 0.46f * df);
         }
     }
 
@@ -1608,7 +2395,6 @@ void sim_world_step(SimWorld *w, SimJobSystem *jobs, double dt_real_s,
                                 rcol, gcol, bcol, 0.48f * sf);
     }
 
-    sw_step_particles(w, dt_sim);
 }
 
 /* ============================================================================
@@ -1801,6 +2587,7 @@ bool sim_world_load(SimWorld *w, const char *base_dir, const char *world_name) {
             if (w->entities[i].active) { w->active_idx = (int32_t)i; break; }
         }
     }
+    sim_world_sync_terrain_craters(w);
     return true;
 }
 

@@ -4,6 +4,22 @@
 #include <stdlib.h>
 #include <string.h>
 
+SimImpactCrater g_sim_impact_craters[SIM_MAX_IMPACT_CRATERS];
+uint32_t g_sim_impact_crater_count = 0U;
+uint32_t g_sim_impact_crater_version = 1U;
+
+void sim_terrain_set_impact_craters(const SimImpactCrater *craters, uint32_t count) {
+    if (count > SIM_MAX_IMPACT_CRATERS) count = SIM_MAX_IMPACT_CRATERS;
+    if (craters && count > 0U) {
+        memcpy(g_sim_impact_craters, craters, (size_t)count * sizeof(SimImpactCrater));
+    }
+    if (count < SIM_MAX_IMPACT_CRATERS) {
+        memset(&g_sim_impact_craters[count], 0, (size_t)(SIM_MAX_IMPACT_CRATERS - count) * sizeof(SimImpactCrater));
+    }
+    g_sim_impact_crater_count = count;
+    g_sim_impact_crater_version++;
+}
+
 /* ============================================================================
  * Seamless 512x512 Apollo Dual-Layer GPU Detail Textures (Baked ONCE at Startup!)
  *   1) Macro Texture (sampled at 8192m & 1024m):
@@ -431,7 +447,7 @@ void sim_terrain_patch_free(SimTerrainPatch *p) {
 
 bool sim_terrain_needs_rebuild(const SimTerrainPatch *p, int32_t body_idx,
                                Vec3d unit_dir_local, double radius_m, double cam_alt_m) {
-    if (!p || !p->valid || p->body_idx != body_idx) return true;
+    if (!p || !p->valid || p->body_idx != body_idx || p->crater_version != g_sim_impact_crater_version) return true;
     Vec3d u = vec3d_norm(unit_dir_local);
     if (vec3d_len(u) < 0.5) return false;
 
@@ -544,7 +560,7 @@ static void st_eval_level_rows(uint32_t j0, uint32_t j1, uint32_t tid, void *ud)
             rv->u_m         = u_m;
             rv->v_m         = v_m;
             rv->height_m    = (float)smp.height_m;
-            rv->uv_elev     = smp.is_water ? -smp.water_depth_m : (float)smp.height_m;
+            rv->uv_elev     = smp.is_water ? (-10000.0f - smp.water_depth_m) : (float)smp.height_m;
             rv->biome_param = smp.biome_param;
             rv->sun_vis     = sun_vis;
         }
@@ -655,7 +671,8 @@ bool sim_terrain_build_patch_vel(SimTerrainPatch *p, int32_t body_idx, const Sim
     st_dir_to_face_uv(face, up_focus, R, &uf, &vf);
 
     Vec3d s_norm = vec3d_norm(sun_dir_local);
-    bool sun_moved = (vec3d_len(s_norm) > 0.5 && vec3d_dot(s_norm, p->cached_sun_dir_local) < 0.9993);
+    bool sun_moved = (vec3d_len(s_norm) > 0.5 && vec3d_dot(s_norm, p->cached_sun_dir_local) < 0.9993) ||
+                     (p->crater_version != g_sim_impact_crater_version);
 
     /* 1. Compute snapped power-of-2 origins for all active levels & match against per-level cache!
      *    Because origins & steps are planet-fixed, a power-of-2 altitude change REUSES 9/10 cached levels! */
@@ -899,6 +916,7 @@ bool sim_terrain_build_patch_vel(SimTerrainPatch *p, int32_t body_idx, const Sim
     p->level_count       = level_count;
     p->wrap_origin_uv[0] = wrap_u;
     p->wrap_origin_uv[1] = wrap_v;
+    p->crater_version    = g_sim_impact_crater_version;
     return true;
 }
 

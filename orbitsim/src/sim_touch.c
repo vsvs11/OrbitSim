@@ -445,8 +445,12 @@ void sim_touch_apply_controls(const SimTouchState *t, SimControlInput *io_ctl, S
         if (t->roll_cmd != 0.0f) {
             io_ctl->roll += (double)t->roll_cmd;
         }
+        if (opt_vessel && opt_vessel->is_rover) {
+            if (t->rover_brake_toggle) io_ctl->roll = 1.0;
+            if (t->rover_turbo_toggle) io_ctl->trans_y = 1.0;
+        }
     }
-    if (opt_vessel && t->thr_active) {
+    if (opt_vessel && !opt_vessel->is_rover && t->thr_active) {
         opt_vessel->throttle = (double)t->thr_value;
     }
 }
@@ -531,31 +535,56 @@ void sim_touch_append_hud(const SimTouchState *t,
     st_draw_btn(batch, L.btn_w_up, fs, 0.08f, 0.14f, 0.22f, 0.86f, 0.95f, 0.95f, 1.0f, SIM_TR("W+", "У+"));
     st_draw_btn(batch, L.btn_rcs,  fs, rcs_on ? 0.10f : 0.10f, rcs_on ? 0.38f : 0.12f, rcs_on ? 0.56f : 0.16f, 0.88f,
                 0.94f, 0.98f, 1.0f, rcs_on ? SIM_TR("RCS:ON", "РСУ:ВКЛ") : SIM_TR("RCS", "РСУ"));
+    bool is_rov = (act && act->vessel.is_rover);
+    bool is_sta = (act && act->vessel.is_station);
     bool legs_on  = (act && sim_vessel_has_legs(&act->vessel) && act->vessel.gear_deployed);
     bool solar_on = (act && sim_vessel_has_solar(&act->vessel) && act->vessel.solar_deployed);
-    st_draw_btn(batch, L.btn_legs,  fs * 0.88f,
-                legs_on ? 0.14f : 0.08f, legs_on ? 0.48f : 0.12f, legs_on ? 0.24f : 0.17f, 0.88f,
-                0.95f, 1.0f, 0.95f, SIM_TR("LEGS", "ОПОР"));
+
+    if (is_rov || is_sta) {
+        st_draw_btn(batch, L.btn_legs, fs * 0.84f, 0.16f, 0.34f, 0.52f, 0.90f, 0.96f, 0.98f, 1.0f,
+                    SIM_TR("SWAP", "СМЕНА"));
+    } else {
+        st_draw_btn(batch, L.btn_legs, fs * 0.88f,
+                    legs_on ? 0.14f : 0.08f, legs_on ? 0.48f : 0.12f, legs_on ? 0.24f : 0.17f, 0.88f,
+                    0.95f, 1.0f, 0.95f, SIM_TR("LEGS", "ОПОР"));
+    }
     st_draw_btn(batch, L.btn_solar, fs * 0.86f,
                 solar_on ? 0.12f : 0.08f, solar_on ? 0.34f : 0.12f, solar_on ? 0.60f : 0.17f, 0.88f,
                 0.92f, 0.96f, 1.0f, SIM_TR("SOLAR", "ПАНЕЛ"));
 
-    st_draw_btn(batch, L.btn_stage, fs * 1.12f,
-                chute_ready ? 0.16f : 0.68f,
-                chute_ready ? 0.52f : 0.24f,
-                chute_ready ? 0.26f : 0.10f, 0.92f,
-                1.0f, 0.96f, 0.92f, chute_ready ? SIM_TR("CHUTE", "ПАРАШУТ") : SIM_TR("STAGE", "СТУПЕНЬ"));
+    if (is_rov) {
+        bool brk = t->rover_brake_toggle;
+        st_draw_btn(batch, L.btn_stage, fs * 1.08f,
+                    brk ? 0.72f : 0.46f, brk ? 0.16f : 0.18f, 0.14f, 0.92f,
+                    1.0f, 0.96f, 0.92f, brk ? SIM_TR("BRAKE:ON", "ТОРМ:ВКЛ") : SIM_TR("BRAKE", "ТОРМОЗ"));
+    } else {
+        st_draw_btn(batch, L.btn_stage, fs * 1.12f,
+                    chute_ready ? 0.16f : 0.68f,
+                    chute_ready ? 0.52f : 0.24f,
+                    chute_ready ? 0.26f : 0.10f, 0.92f,
+                    1.0f, 0.96f, 0.92f, chute_ready ? SIM_TR("CHUTE", "ПАРАШУТ") : SIM_TR("STAGE", "СТУПЕНЬ"));
+    }
 
-    /* Left-side flight stick + Roll Q/E + Throttle quick pills (hidden in MAP view) */
     if (!in_map) {
         st_draw_stick(t, &L, batch);
-        st_draw_btn(batch, L.roll_q, fs * 0.92f,
-                    (t->roll_cmd < -0.5f) ? 0.28f : 0.08f, (t->roll_cmd < -0.5f) ? 0.48f : 0.14f, 0.24f, 0.86f,
-                    0.94f, 0.98f, 1.0f, SIM_TR("ROL-", "КРН-"));
-        st_draw_btn(batch, L.roll_e, fs * 0.92f,
-                    (t->roll_cmd > 0.5f) ? 0.28f : 0.08f, (t->roll_cmd > 0.5f) ? 0.48f : 0.14f, 0.24f, 0.86f,
-                    0.94f, 0.98f, 1.0f, SIM_TR("ROL+", "КРН+"));
-        st_draw_btn(batch, L.thr_full, fs * 0.90f, 0.14f, 0.42f, 0.20f, 0.86f, 0.95f, 1.0f, 0.92f, "100%");
-        st_draw_btn(batch, L.thr_cut,  fs * 0.90f, 0.46f, 0.14f, 0.14f, 0.86f, 1.0f, 0.92f, 0.92f, SIM_TR("CUT", "СТОП"));
+        if (is_rov) {
+            st_draw_btn(batch, L.thr_full, fs * 0.82f,
+                        t->rover_turbo_toggle ? 0.68f : 0.16f,
+                        t->rover_turbo_toggle ? 0.44f : 0.32f,
+                        0.12f, 0.90f, 1.0f, 0.98f, 0.90f,
+                        SIM_TR("TURBO", "ТУРБО"));
+            st_draw_btn(batch, L.thr_cut, fs * 0.82f,
+                        t->rover_brake_toggle ? 0.68f : 0.44f, 0.14f, 0.14f, 0.90f,
+                        1.0f, 0.92f, 0.92f, SIM_TR("STOP", "СТОП"));
+        } else {
+            st_draw_btn(batch, L.roll_q, fs * 0.92f,
+                        (t->roll_cmd < -0.5f) ? 0.28f : 0.08f, (t->roll_cmd < -0.5f) ? 0.48f : 0.14f, 0.24f, 0.86f,
+                        0.94f, 0.98f, 1.0f, SIM_TR("ROL-", "КРН-"));
+            st_draw_btn(batch, L.roll_e, fs * 0.92f,
+                        (t->roll_cmd > 0.5f) ? 0.28f : 0.08f, (t->roll_cmd > 0.5f) ? 0.48f : 0.14f, 0.24f, 0.86f,
+                        0.94f, 0.98f, 1.0f, SIM_TR("ROL+", "КРН+"));
+            st_draw_btn(batch, L.thr_full, fs * 0.90f, 0.14f, 0.42f, 0.20f, 0.86f, 0.95f, 1.0f, 0.92f, "100%");
+            st_draw_btn(batch, L.thr_cut,  fs * 0.90f, 0.46f, 0.14f, 0.14f, 0.86f, 1.0f, 0.92f, 0.92f, SIM_TR("CUT", "СТОП"));
+        }
     }
 }

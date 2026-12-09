@@ -87,6 +87,8 @@ bool sim_replay_restore_snapshot(const SimWorldSnapshot *snap, SimWorld *w) {
     w->solar.warp_index      = 0;
     w->solar.paused          = false;
 
+    sim_world_sync_terrain_craters(w);
+
     /* CRITICAL: Rebind every entity's bp.name pointer to its local bp_name_storage! */
     for (uint32_t i = 0; i < SIM_WORLD_MAX_VESSELS; ++i) {
         SimWorldEntity *e = &w->entities[i];
@@ -174,7 +176,12 @@ void sim_replay_trigger_crash(SimReplaySystem *rp, const SimWorld *w,
 
     cs->cam_yaw_rad   = 0.65;
     cs->cam_pitch_rad = 0.34;
-    cs->cam_dist_m    = 68.0;
+    double cr_dist = 48.0;
+    if (w->site_count > 0) {
+        const SimSurfaceSite *ls = &w->sites[(w->site_count - 1U) % SIM_WORLD_MAX_SITES];
+        if (ls->active && ls->is_crater) cr_dist = fmax((double)ls->radius_m * 2.35, 38.0);
+    }
+    cs->cam_dist_m    = cr_dist;
 
     fprintf(stdout, "[CRASH SCENE] Triggered for %s on %s (%.1f m/s, %s)\n",
             cs->craft_name, cs->body_name, cs->impact_speed_mps, cs->cause_label);

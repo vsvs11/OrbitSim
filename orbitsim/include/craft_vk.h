@@ -16,7 +16,7 @@
 #define CRAFT_IVA_MAX_VERTS          SIM_IVA_DYN_MAX_VERTS
 #define CRAFT_IVA_MAX_INDICES        SIM_IVA_DYN_MAX_INDICES
 #define CRAFT_MAX_RENDER_PARTS   512U
-#define CRAFT_PARTICLE_VERTS_PER 24U /* 8-triangle radial soft puff billboard */
+#define CRAFT_PARTICLE_VERTS_PER 6U  /* 2-triangle volumetric procedural cloud quad (4x faster!) */
 #define CRAFT_PARTICLE_MAX_VERTS (CRAFT_MAX_RENDER_PARTS * CRAFT_PARTICLE_VERTS_PER)
 
 typedef struct {
@@ -131,6 +131,11 @@ typedef struct {
     CraftGpuMesh vessel_mesh;
     CraftGpuMesh pad_mesh;
     CraftGpuMesh crater_mesh;
+
+    /* Cached frame lighting for multi-entity shadow casting & lit volumetric smoke */
+    Vec3d shadow_light_eye_m;
+    Mat4f shadow_light_vp;
+    float smoke_sun_view[4];
 } CraftVk;
 
 /* Stage 5 initializer with optional SimJobSystem for parallel 1024x1024 PBR atlas baking */
@@ -182,6 +187,8 @@ void craft_vk_record_shadow_pass_world(const CraftVk *c,
                                        VkCommandBuffer cmd,
                                        uint32_t frame_idx,
                                        const SimCraftShadowUBO *ubo,
+                                       const SimWorld *world,
+                                       Vec3d shadow_anchor_m,
                                        bool draw_pad);
 
 void craft_vk_draw_pad(const CraftVk *c,

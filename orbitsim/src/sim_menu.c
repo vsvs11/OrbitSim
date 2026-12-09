@@ -385,7 +385,7 @@ void sim_menu_compute_bg_camera(const SimMenuState *m, const SimSolarSystem *sys
 }
 
 /* ============================================================================
- * GPU HUD Rendering for Main Menu, Worlds, Mods & Texturepacks, and Settings
+ * Responsive Desktop & Mobile Layout Helpers (Shared 1:1 by Render & Hit-Test!)
  * ============================================================================ */
 
 static void smn_format_ut(double ut_s, char *out, size_t cap) {
@@ -398,10 +398,43 @@ static void smn_format_ut(double ut_s, char *out, size_t cap) {
     }
 }
 
+static float smn_ui_scale(float win_w, float win_h) {
+    float sx = win_w / 920.0f;
+    float sy = win_h / 540.0f;
+    float sc = fminf(sx, sy);
+    return sim_clampf(sc, 0.62f, 1.80f);
+}
+
+typedef struct {
+    float sc;
+    float px, py, pw, ph;
+} SmnBox;
+
+static SmnBox smn_main_box(float win_w, float win_h) {
+    SmnBox b;
+    b.sc = smn_ui_scale(win_w, win_h);
+    b.pw = fminf(360.0f * b.sc, win_w - 28.0f);
+    b.ph = fminf(478.0f * b.sc, win_h - 24.0f);
+    bool narrow = (win_w < 780.0f * b.sc);
+    b.px = narrow ? ((win_w - b.pw) * 0.5f) : fmaxf(28.0f * b.sc, 20.0f);
+    b.py = (win_h - b.ph) * 0.5f;
+    return b;
+}
+
+static SmnBox smn_center_box(float win_w, float win_h, float base_w, float base_h) {
+    SmnBox b;
+    b.sc = smn_ui_scale(win_w, win_h);
+    b.pw = fminf(base_w * b.sc, win_w - 24.0f);
+    b.ph = fminf(base_h * b.sc, win_h - 24.0f);
+    b.px = (win_w - b.pw) * 0.5f;
+    b.py = (win_h - b.ph) * 0.5f;
+    return b;
+}
+
 void sim_menu_append_hud(const SimMenuState *m, const SimModManager *mods,
                          const SimWorld *active_world,
                          SimHudGpuBatch *batch, float win_w, float win_h) {
-    if (!m || !batch || win_w < 480.0f || win_h < 320.0f) return;
+    if (!m || !batch || win_w < 320.0f || win_h < 220.0f) return;
 
     float ar = mods ? mods->active_ui_theme.accent_rgb[0] : 0.22f;
     float ag = mods ? mods->active_ui_theme.accent_rgb[1] : 0.72f;
@@ -409,26 +442,28 @@ void sim_menu_append_hud(const SimMenuState *m, const SimModManager *mods,
 
     if (m->screen == SIM_MENU_HIDDEN) {
         if (m->status_timer_s > 0.01f && m->status_msg[0]) {
-            sim_hud_gpu_panel(batch, win_w - 230.0f, 64.0f, 216.0f, 28.0f, ar, ag, ab);
-            sim_hud_gpu_text(batch, win_w - 218.0f, 71.0f, 12.0f, 0.72f, 1.00f, 0.82f, 1.0f, m->status_msg);
+            float sc = smn_ui_scale(win_w, win_h);
+            float tw = 220.0f * sc, th = 28.0f * sc;
+            sim_hud_gpu_panel(batch, win_w - tw - 14.0f, 64.0f, tw, th, ar, ag, ab);
+            sim_hud_gpu_text(batch, win_w - tw - 2.0f, 64.0f + 7.0f * sc, 12.0f * sc,
+                             0.72f, 1.00f, 0.82f, 1.0f, m->status_msg);
         }
         return;
     }
 
     if (m->screen == SIM_MENU_MAIN) {
-        /* Left cinematic glass sidebar over live 3D sunlit Earth background */
-        float px = 44.0f, pw = 336.0f, ph = 424.0f;
-        float py = (win_h - ph) * 0.5f;
-        sim_hud_gpu_panel(batch, px, py, pw, ph, ar, ag, ab);
+        SmnBox B = smn_main_box(win_w, win_h);
+        float s = B.sc;
+        sim_hud_gpu_panel(batch, B.px, B.py, B.pw, B.ph, ar, ag, ab);
 
-        sim_hud_gpu_text(batch, px + 22.0f, py + 20.0f, 24.0f, 0.96f, 0.99f, 1.00f, 1.0f, "ORBITSIM");
-        /* Quick 1-tap RU/EN Language Toggle pill */
-        sim_hud_gpu_rect(batch, px + pw - 74.0f, py + 18.0f, 54.0f, 24.0f, 0.12f, 0.24f, 0.38f, 0.94f);
-        sim_hud_gpu_text(batch, px + pw - 62.0f, py + 24.0f, 12.0f, 0.96f, 0.96f, 0.65f, 1.0f,
+        sim_hud_gpu_text(batch, B.px + 20.0f * s, B.py + 18.0f * s, 23.0f * s, 0.96f, 0.99f, 1.00f, 1.0f, "ORBITSIM");
+        float lpw = 58.0f * s, lph = 26.0f * s;
+        sim_hud_gpu_rect(batch, B.px + B.pw - lpw - 18.0f * s, B.py + 16.0f * s, lpw, lph, 0.12f, 0.24f, 0.38f, 0.94f);
+        sim_hud_gpu_text(batch, B.px + B.pw - lpw - 6.0f * s, B.py + 22.0f * s, 12.0f * s, 0.96f, 0.96f, 0.65f, 1.0f,
                          sim_lang_is_ru() ? "РУС" : "ENG");
 
-        sim_hud_gpu_text(batch, px + 22.0f, py + 49.0f, 11.0f, ar, ag, ab, 1.0f,
-                         SIM_TR("STAGE 6  |  VULKAN SPACE SIM", "ЭТАП 6 | КОСМОСИМУЛЯТОР VULKAN"));
+        sim_hud_gpu_text(batch, B.px + 20.0f * s, B.py + 46.0f * s, 10.8f * s, ar, ag, ab, 1.0f,
+                         SIM_TR("VULKAN SPACE SIM  |  ROVERS & STATIONS", "КОСМОСИМУЛЯТОР VULKAN | РОУВЕРЫ И МКС"));
 
         char sub[80];
         if (active_world) {
@@ -439,173 +474,279 @@ void sim_menu_append_hud(const SimMenuState *m, const SimModManager *mods,
                      SIM_TR("PACK", "ПАК"), m->settings.active_pack_name,
                      SIM_TR("MODS", "МОДЫ"), mods ? mods->mod_count : 0U);
         }
-        sim_hud_gpu_text(batch, px + 22.0f, py + 68.0f, 11.5f, 0.72f, 0.84f, 0.94f, 0.95f, sub);
+        sim_hud_gpu_text(batch, B.px + 20.0f * s, B.py + 64.0f * s, 11.2f * s, 0.72f, 0.84f, 0.94f, 0.95f, sub);
 
-        const char *labels[6] = {
-            m->has_active_session ? SIM_TR("CONTINUE FLIGHT", "ПРОДОЛЖИТЬ ПОЛЕТ")
-                                  : SIM_TR("LAUNCH MISSION",  "НАЧАТЬ МИССИЮ"),
-            SIM_TR("WORLDS MANAGER",      "МЕНЕДЖЕР МИРОВ"),
-            SIM_TR("VAB / SPH HANGAR",    "АНГАР РАКЕТ (VAB)"),
-            SIM_TR("MODS & TEXTUREPACKS", "МОДЫ И ТЕКСТУРПАКИ"),
-            SIM_TR("GAME SETTINGS",       "НАСТРОЙКИ И ЯЗЫК"),
-            SIM_TR("QUIT TO DESKTOP",     "ВЫХОД")
+        const char *labels[7] = {
+            m->has_active_session ? SIM_TR("CONTINUE FLIGHT",   "ПРОДОЛЖИТЬ ПОЛЕТ")
+                                  : SIM_TR("LAUNCH MISSION",    "НАЧАТЬ ПОЛЕТ"),
+            SIM_TR("MISSIONS: ROVERS & ISS", "МИССИИ: МКС И РОУВЕРЫ"),
+            SIM_TR("WORLDS MANAGER",         "СОХРАНЕННЫЕ МИРЫ"),
+            SIM_TR("VAB / SPH HANGAR",       "АНГАР РАКЕТ (VAB)"),
+            SIM_TR("MODS & TEXTUREPACKS",    "МОДЫ И ТЕКСТУРПАКИ"),
+            SIM_TR("GAME SETTINGS",          "НАСТРОЙКИ И ЯЗЫК"),
+            SIM_TR("QUIT TO DESKTOP",        "ВЫХОД")
         };
-        float by = py + 102.0f;
-        for (int i = 0; i < 6; ++i) {
-            float y = by + (float)i * 49.0f;
-            float cr = (i == 0) ? 0.12f : ((i == 5) ? 0.42f : 0.08f);
-            float cg = (i == 0) ? 0.44f : ((i == 5) ? 0.13f : 0.14f);
-            float cb = (i == 0) ? 0.28f : ((i == 5) ? 0.14f : 0.24f);
-            sim_hud_gpu_rect(batch, px + 20.0f, y, pw - 40.0f, 38.0f, cr, cg, cb, 0.92f);
-            sim_hud_gpu_rect(batch, px + 20.0f, y, 4.0f, 38.0f,
-                             (i == 5) ? 0.94f : ar, (i == 5) ? 0.26f : ag, (i == 5) ? 0.20f : ab, 0.95f);
-            sim_hud_gpu_text(batch, px + 38.0f, y + 12.0f, 14.0f, 0.96f, 0.98f, 1.00f, 1.0f, labels[i]);
+        float by = B.py + 94.0f * s;
+        float step = (B.ph - 108.0f * s) / 7.0f;
+        float bh = fmaxf(step - 9.0f * s, 26.0f * s);
+        for (int i = 0; i < 7; ++i) {
+            float y = by + (float)i * step;
+            float cr = (i == 0) ? 0.12f : ((i == 1) ? 0.14f : ((i == 6) ? 0.42f : 0.08f));
+            float cg = (i == 0) ? 0.44f : ((i == 1) ? 0.30f : ((i == 6) ? 0.13f : 0.14f));
+            float cb = (i == 0) ? 0.28f : ((i == 1) ? 0.50f : ((i == 6) ? 0.14f : 0.24f));
+            float ac_r = (i == 1) ? 1.00f : ((i == 6) ? 0.94f : ar);
+            float ac_g = (i == 1) ? 0.76f : ((i == 6) ? 0.26f : ag);
+            float ac_b = (i == 1) ? 0.22f : ((i == 6) ? 0.20f : ab);
+            sim_hud_gpu_rect(batch, B.px + 18.0f * s, y, B.pw - 36.0f * s, bh, cr, cg, cb, 0.93f);
+            sim_hud_gpu_rect(batch, B.px + 18.0f * s, y, 4.5f * s, bh, ac_r, ac_g, ac_b, 0.96f);
+            sim_hud_gpu_text(batch, B.px + 34.0f * s, y + (bh - 13.5f * s) * 0.5f, 13.5f * s,
+                             0.96f, 0.98f, 1.00f, 1.0f, labels[i]);
         }
-    } else if (m->screen == SIM_MENU_WORLDS) {
-        float pw = 660.0f, ph = 468.0f;
-        float px = (win_w - pw) * 0.5f, py = (win_h - ph) * 0.5f;
-        sim_hud_gpu_panel(batch, px, py, pw, ph, ar, ag, ab);
-        sim_hud_gpu_text(batch, px + 18.0f, py + 14.0f, 17.0f, 0.96f, 0.99f, 1.00f, 1.0f,
-                         SIM_TR("SAVED WORLDS MANAGER", "СОХРАНЕННЫЕ МИРЫ"));
+    } else if (m->screen == SIM_MENU_MISSIONS) {
+        SmnBox B = smn_center_box(win_w, win_h, 820.0f, 492.0f);
+        float s = B.sc;
+        sim_hud_gpu_panel(batch, B.px, B.py, B.pw, B.ph, ar, ag, ab);
+        sim_hud_gpu_text(batch, B.px + 18.0f * s, B.py + 14.0f * s, 16.5f * s, 0.96f, 0.99f, 1.00f, 1.0f,
+                         SIM_TR("MISSIONS: ROVERS, STATIONS & ORBITS", "МИССИИ: РОУВЕРЫ, МКС И СТАНЦИИ"));
 
-        /* Back button */
-        sim_hud_gpu_rect(batch, px + pw - 96.0f, py + 10.0f, 80.0f, 26.0f, 0.16f, 0.20f, 0.30f, 0.94f);
-        sim_hud_gpu_text(batch, px + pw - 82.0f, py + 16.0f, 12.0f, 0.95f, 0.98f, 1.0f, 1.0f,
+        float back_w = 88.0f * s, back_h = 30.0f * s;
+        sim_hud_gpu_rect(batch, B.px + B.pw - back_w - 14.0f * s, B.py + 10.0f * s, back_w, back_h, 0.16f, 0.20f, 0.30f, 0.94f);
+        sim_hud_gpu_text(batch, B.px + B.pw - back_w + 2.0f * s, B.py + 18.0f * s, 12.0f * s, 0.95f, 0.98f, 1.0f, 1.0f,
                          SIM_TR("BACK", "НАЗАД"));
 
-        /* Saved worlds list (up to 7 rows) */
+        static const char *m_title_en[8] = {
+            "LUNOKHOD-X1 (MOON)",
+            "PERSEVERANCE (MARS)",
+            "ISS STATION (EARTH)",
+            "LUNAR GATEWAY (MOON)",
+            "APOLLO DESCENT (MOON)",
+            "MARS CANYON FLYBY",
+            "EUROPA CRYO-ROVER",
+            "EARTH SPACEPORT PAD"
+        };
+        static const char *m_title_ru[8] = {
+            "ЛУНОХОД-Х1 (ЛУНА)",
+            "МАРСОХОД PERSEVERANCE",
+            "СТАНЦИЯ МКС (ЗЕМЛЯ)",
+            "СТАНЦИЯ GATEWAY (ЛУНА)",
+            "ПОСАДКА НА ЛУНУ",
+            "ПРОЛЕТ МАРСА (25 КМ)",
+            "КРИО-РОУВЕР (ЕВРОПА)",
+            "СТАРТ С ЗЕМЛИ"
+        };
+        static const char *m_desc_en[8] = {
+            "6x6 Rover + Selena-2 Base (1.6 m/s2)",
+            "Nuclear 6x6 Rover + Mars Lander (3.7)",
+            "38m ISS (408km) + Orion Ship (115m)",
+            "Moon Station (120km) + Selena Lander",
+            "Selena-2 at 15km over sunlit craters",
+            "Low 25km orbit above Mars canyons",
+            "6x6 Ice Rover under giant Jupiter",
+            "Heavy Selena-2 rollout on Earth pad"
+        };
+        static const char *m_desc_ru[8] = {
+            "Роувер 6x6 + База Selena-2 (1.6 м/с2)",
+            "Ядерный марсоход + база (3.7 м/с2)",
+            "38м МКС (408км) + корабль Orion",
+            "Станция (120км) + посадочный модуль",
+            "Selena-2 на 15км над кратерами",
+            "Низкий пролет 25км над каньонами",
+            "Роувер на льду под гигантом Юпитером",
+            "Тяжелая Selena-2 на стартовом столе"
+        };
+        static const char *m_tag_en[8] = { "ROVER", "ROVER", "ISS", "STATION", "LAND", "ORBIT", "ICE 6x6", "LAUNCH" };
+        static const char *m_tag_ru[8] = { "ЛУНОХОД", "МАРСОХОД", "МКС", "СТАНЦИЯ", "ПОСАДКА", "ОРБИТА", "РОУВЕР", "СТАРТ" };
+        static const float m_col[8][3] = {
+            { 0.92f, 0.78f, 0.28f },
+            { 0.94f, 0.44f, 0.18f },
+            { 0.24f, 0.76f, 1.00f },
+            { 0.56f, 0.78f, 0.96f },
+            { 0.78f, 0.80f, 0.84f },
+            { 0.88f, 0.36f, 0.16f },
+            { 0.42f, 0.88f, 1.00f },
+            { 0.28f, 0.86f, 0.48f }
+        };
+
+        const char **titles = sim_lang_is_ru() ? m_title_ru : m_title_en;
+        const char **descs  = sim_lang_is_ru() ? m_desc_ru  : m_desc_en;
+        const char **tags   = sim_lang_is_ru() ? m_tag_ru   : m_tag_en;
+
+        float pad = 14.0f * s;
+        float top_y = B.py + 52.0f * s;
+        float grid_h = B.ph - 84.0f * s;
+        float col_gap = 12.0f * s;
+        float row_gap = 10.0f * s;
+        float cw = (B.pw - pad * 2.0f - col_gap) * 0.5f;
+        float ch = (grid_h - row_gap * 3.0f) * 0.25f;
+
+        for (int i = 0; i < (int)SIM_MISSION_COUNT; ++i) {
+            int col_i = i & 1;
+            int row_i = i >> 1;
+            float cx = B.px + pad + (float)col_i * (cw + col_gap);
+            float cy = top_y + (float)row_i * (ch + row_gap);
+            float r = m_col[i][0], g = m_col[i][1], bl = m_col[i][2];
+
+            sim_hud_gpu_rect(batch, cx, cy, cw, ch, 0.06f, 0.10f, 0.16f, 0.94f);
+            sim_hud_gpu_rect(batch, cx, cy, 5.0f * s, ch, r, g, bl, 0.98f);
+            sim_hud_gpu_rect(batch, cx, cy, cw, 1.5f, r * 0.65f, g * 0.65f, bl * 0.65f, 0.72f);
+
+            float bw = 72.0f * s, bh = 20.0f * s;
+            sim_hud_gpu_rect(batch, cx + cw - bw - 8.0f * s, cy + 8.0f * s, bw, bh, r * 0.30f, g * 0.30f, bl * 0.30f, 0.95f);
+            sim_hud_gpu_text(batch, cx + cw - bw - 2.0f * s, cy + 12.0f * s, 9.8f * s, r, g, bl, 1.0f, tags[i]);
+
+            sim_hud_gpu_text(batch, cx + 14.0f * s, cy + 11.0f * s, 13.0f * s, 0.97f, 0.99f, 1.00f, 1.0f, titles[i]);
+            sim_hud_gpu_text(batch, cx + 14.0f * s, cy + 34.0f * s, 10.6f * s, 0.74f, 0.85f, 0.95f, 0.96f, descs[i]);
+
+            sim_hud_gpu_text(batch, cx + 14.0f * s, cy + ch - 19.0f * s, 10.0f * s, r, g, bl, 0.92f,
+                             (i == 0 || i == 1 || i == 6)
+                                 ? SIM_TR("TAP TO DRIVE (WASD / STICK)", "НАЖМИ ДЛЯ ПОЕЗДКИ (WASD / СТИК)")
+                                 : SIM_TR("TAP TO LAUNCH SCENARIO", "НАЖМИ ДЛЯ ЗАПУСКА МИССИИ"));
+        }
+
+        sim_hud_gpu_text(batch, B.px + pad, B.py + B.ph - 22.0f * s, 10.5f * s, 0.68f, 0.82f, 0.94f, 0.92f,
+                         SIM_TR("TIP: Press ] (or SWAP on mobile) to hop between Rover/Lander or ISS/Orion!",
+                                "СОВЕТ: Клавиша ] (или СМЕНА на телефоне) переключает Роувер/Модуль и МКС/Корабль!"));
+    } else if (m->screen == SIM_MENU_WORLDS) {
+        SmnBox B = smn_center_box(win_w, win_h, 680.0f, 476.0f);
+        float s = B.sc;
+        sim_hud_gpu_panel(batch, B.px, B.py, B.pw, B.ph, ar, ag, ab);
+        sim_hud_gpu_text(batch, B.px + 18.0f * s, B.py + 14.0f * s, 16.5f * s, 0.96f, 0.99f, 1.00f, 1.0f,
+                         SIM_TR("SAVED WORLDS MANAGER", "СОХРАНЕННЫЕ МИРЫ"));
+
+        float back_w = 84.0f * s, back_h = 28.0f * s;
+        sim_hud_gpu_rect(batch, B.px + B.pw - back_w - 14.0f * s, B.py + 10.0f * s, back_w, back_h, 0.16f, 0.20f, 0.30f, 0.94f);
+        sim_hud_gpu_text(batch, B.px + B.pw - back_w + 2.0f * s, B.py + 17.0f * s, 12.0f * s, 0.95f, 0.98f, 1.0f, 1.0f,
+                         SIM_TR("BACK", "НАЗАД"));
+
         if (m->world_count == 0) {
-            sim_hud_gpu_text(batch, px + 20.0f, py + 62.0f, 13.0f, 0.72f, 0.80f, 0.88f, 1.0f,
+            sim_hud_gpu_text(batch, B.px + 20.0f * s, B.py + 62.0f * s, 13.0f * s, 0.72f, 0.80f, 0.88f, 1.0f,
                              SIM_TR("No saved worlds yet. Create one below!", "Сохраненных миров пока нет. Создай ниже!"));
         }
+        float row_h = 34.0f * s, row_step = 38.0f * s;
         for (uint32_t i = 0; i < m->world_count && i < 7U; ++i) {
             const SimWorldSummary *ws = &m->worlds[i];
-            float y = py + 52.0f + (float)i * 36.0f;
+            float y = B.py + 50.0f * s + (float)i * row_step;
+            if (y + row_h > B.py + B.ph - 144.0f * s) break;
             bool sel = ((int32_t)i == m->selected_world);
-            sim_hud_gpu_rect(batch, px + 16.0f, y, pw - 32.0f, 32.0f,
+            sim_hud_gpu_rect(batch, B.px + 16.0f * s, y, B.pw - 32.0f * s, row_h,
                              sel ? 0.14f : 0.07f, sel ? 0.26f : 0.10f, sel ? 0.38f : 0.16f, 0.92f);
             char ut_s[24], row[96];
             smn_format_ut(ws->sim_time_s, ut_s, sizeof(ut_s));
             snprintf(row, sizeof(row), "%.18s  |  %u CRAFT  |  %s  |  %s",
                      ws->name, ws->entity_count, ut_s, sim_difficulty_name(ws->difficulty));
-            sim_hud_gpu_text(batch, px + 26.0f, y + 9.0f, 12.5f, 0.95f, 0.98f, 1.00f, 1.0f, row);
+            sim_hud_gpu_text(batch, B.px + 24.0f * s, y + 9.0f * s, 12.0f * s, 0.95f, 0.98f, 1.00f, 1.0f, row);
 
-            sim_hud_gpu_rect(batch, px + pw - 168.0f, y + 4.0f, 70.0f, 24.0f, 0.12f, 0.44f, 0.26f, 0.94f);
-            sim_hud_gpu_text(batch, px + pw - 156.0f, y + 9.5f, 11.5f, 0.96f, 1.00f, 0.96f, 1.0f, SIM_TR("LOAD", "ВХОД"));
+            sim_hud_gpu_rect(batch, B.px + B.pw - 168.0f * s, y + 4.0f * s, 70.0f * s, row_h - 8.0f * s, 0.12f, 0.44f, 0.26f, 0.94f);
+            sim_hud_gpu_text(batch, B.px + B.pw - 154.0f * s, y + 10.0f * s, 11.5f * s, 0.96f, 1.00f, 0.96f, 1.0f, SIM_TR("LOAD", "ВХОД"));
 
-            sim_hud_gpu_rect(batch, px + pw - 92.0f, y + 4.0f, 68.0f, 24.0f, 0.46f, 0.14f, 0.14f, 0.94f);
-            sim_hud_gpu_text(batch, px + pw - 80.0f, y + 9.5f, 11.5f, 1.00f, 0.90f, 0.90f, 1.0f, SIM_TR("DEL", "УДАЛ"));
+            sim_hud_gpu_rect(batch, B.px + B.pw - 92.0f * s, y + 4.0f * s, 68.0f * s, row_h - 8.0f * s, 0.46f, 0.14f, 0.14f, 0.94f);
+            sim_hud_gpu_text(batch, B.px + B.pw - 78.0f * s, y + 10.0f * s, 11.5f * s, 1.00f, 0.90f, 0.90f, 1.0f, SIM_TR("DEL", "УДАЛ"));
         }
 
-        /* New World Creator box at bottom */
-        float ny = py + ph - 140.0f;
-        sim_hud_gpu_rect(batch, px + 16.0f, ny, pw - 32.0f, 2.0f, ar, ag, ab, 0.70f);
-        sim_hud_gpu_text(batch, px + 18.0f, ny + 12.0f, 13.5f, ar, ag, ab, 1.0f, SIM_TR("CREATE NEW WORLD", "СОЗДАТЬ НОВЫЙ МИР"));
+        float ny = B.py + B.ph - 138.0f * s;
+        sim_hud_gpu_rect(batch, B.px + 16.0f * s, ny, B.pw - 32.0f * s, 2.0f, ar, ag, ab, 0.70f);
+        sim_hud_gpu_text(batch, B.px + 18.0f * s, ny + 12.0f * s, 13.0f * s, ar, ag, ab, 1.0f, SIM_TR("CREATE NEW WORLD", "СОЗДАТЬ НОВЫЙ МИР"));
 
-        /* Editable name field */
-        sim_hud_gpu_text(batch, px + 18.0f, ny + 42.0f, 12.5f, 0.82f, 0.90f, 0.98f, 1.0f, SIM_TR("NAME:", "ИМЯ:"));
-        sim_hud_gpu_rect(batch, px + 84.0f, ny + 35.0f, 270.0f, 28.0f,
+        sim_hud_gpu_text(batch, B.px + 18.0f * s, ny + 42.0f * s, 12.0f * s, 0.82f, 0.90f, 0.98f, 1.0f, SIM_TR("NAME:", "ИМЯ:"));
+        sim_hud_gpu_rect(batch, B.px + 80.0f * s, ny + 34.0f * s, B.pw * 0.42f, 30.0f * s,
                          m->typing_world_name ? 0.24f : 0.08f,
                          m->typing_world_name ? 0.20f : 0.12f,
                          m->typing_world_name ? 0.08f : 0.19f, 0.95f);
         char nbuf[64];
         snprintf(nbuf, sizeof(nbuf), "%s%s", m->new_world_name, m->typing_world_name ? "_" : "");
-        sim_hud_gpu_text(batch, px + 94.0f, ny + 42.0f, 13.0f, 0.98f, 0.98f, 1.00f, 1.0f, nbuf);
+        sim_hud_gpu_text(batch, B.px + 90.0f * s, ny + 42.0f * s, 12.5f * s, 0.98f, 0.98f, 1.00f, 1.0f, nbuf);
 
-        /* Difficulty selector */
         char dbuf[36];
-        snprintf(dbuf, sizeof(dbuf), "DIFF: %s", sim_difficulty_name(m->new_difficulty));
-        sim_hud_gpu_rect(batch, px + 368.0f, ny + 35.0f, 146.0f, 28.0f, 0.12f, 0.20f, 0.32f, 0.95f);
-        sim_hud_gpu_text(batch, px + 380.0f, ny + 42.0f, 12.5f, 0.96f, 0.92f, 0.65f, 1.0f, dbuf);
+        snprintf(dbuf, sizeof(dbuf), "%s: %s", SIM_TR("DIFF", "СЛОЖН"), sim_difficulty_name(m->new_difficulty));
+        float dx = B.px + 92.0f * s + B.pw * 0.42f;
+        float dw = B.px + B.pw - 18.0f * s - dx;
+        sim_hud_gpu_rect(batch, dx, ny + 34.0f * s, dw, 30.0f * s, 0.12f, 0.20f, 0.32f, 0.95f);
+        sim_hud_gpu_text(batch, dx + 10.0f * s, ny + 42.0f * s, 12.0f * s, 0.96f, 0.92f, 0.65f, 1.0f, dbuf);
 
-        /* CREATE & FLY button */
-        sim_hud_gpu_rect(batch, px + 18.0f, ny + 78.0f, pw - 36.0f, 38.0f, 0.12f, 0.48f, 0.28f, 0.95f);
-        sim_hud_gpu_text(batch, px + pw * 0.5f - 96.0f, ny + 90.0f, 14.0f, 0.96f, 1.00f, 0.96f, 1.0f,
+        sim_hud_gpu_rect(batch, B.px + 18.0f * s, ny + 76.0f * s, B.pw - 36.0f * s, 40.0f * s, 0.12f, 0.48f, 0.28f, 0.95f);
+        sim_hud_gpu_text(batch, B.px + B.pw * 0.5f - 94.0f * s, ny + 89.0f * s, 13.5f * s, 0.96f, 1.00f, 0.96f, 1.0f,
                          SIM_TR("CREATE & LAUNCH", "СОЗДАТЬ И ЗАПУСТИТЬ"));
     } else if (m->screen == SIM_MENU_MODS) {
-        float pw = 760.0f, ph = 468.0f;
-        float px = (win_w - pw) * 0.5f, py = (win_h - ph) * 0.5f;
-        sim_hud_gpu_panel(batch, px, py, pw, ph, ar, ag, ab);
-        sim_hud_gpu_text(batch, px + 18.0f, py + 14.0f, 17.0f, 0.96f, 0.99f, 1.00f, 1.0f,
+        SmnBox B = smn_center_box(win_w, win_h, 760.0f, 472.0f);
+        float s = B.sc;
+        sim_hud_gpu_panel(batch, B.px, B.py, B.pw, B.ph, ar, ag, ab);
+        sim_hud_gpu_text(batch, B.px + 18.0f * s, B.py + 14.0f * s, 16.5f * s, 0.96f, 0.99f, 1.00f, 1.0f,
                          SIM_TR("MODS & TEXTUREPACKS", "МОДЫ И ТЕКСТУРПАКИ"));
 
-        sim_hud_gpu_rect(batch, px + pw - 190.0f, py + 10.0f, 86.0f, 26.0f, 0.12f, 0.26f, 0.42f, 0.94f);
-        sim_hud_gpu_text(batch, px + pw - 182.0f, py + 16.0f, 11.5f, 0.95f, 0.98f, 1.0f, 1.0f, SIM_TR("RESCAN", "ОБНОВ"));
-        sim_hud_gpu_rect(batch, px + pw - 96.0f,  py + 10.0f, 80.0f, 26.0f, 0.16f, 0.20f, 0.30f, 0.94f);
-        sim_hud_gpu_text(batch, px + pw - 82.0f,  py + 16.0f, 12.0f, 0.95f, 0.98f, 1.0f, 1.0f, SIM_TR("BACK", "НАЗАД"));
+        sim_hud_gpu_rect(batch, B.px + B.pw - 194.0f * s, B.py + 10.0f * s, 88.0f * s, 28.0f * s, 0.12f, 0.26f, 0.42f, 0.94f);
+        sim_hud_gpu_text(batch, B.px + B.pw - 184.0f * s, B.py + 17.0f * s, 11.5f * s, 0.95f, 0.98f, 1.0f, 1.0f, SIM_TR("RESCAN", "ОБНОВ"));
+        sim_hud_gpu_rect(batch, B.px + B.pw - 98.0f * s,  B.py + 10.0f * s, 84.0f * s, 28.0f * s, 0.16f, 0.20f, 0.30f, 0.94f);
+        sim_hud_gpu_text(batch, B.px + B.pw - 82.0f * s,  B.py + 17.0f * s, 12.0f * s, 0.95f, 0.98f, 1.0f, 1.0f, SIM_TR("BACK", "НАЗАД"));
 
-        float half = (pw - 44.0f) * 0.5f;
-        float lx = px + 16.0f, rx = px + 28.0f + half;
+        float half = (B.pw - 44.0f * s) * 0.5f;
+        float lx = B.px + 16.0f * s, rx = B.px + 28.0f * s + half;
 
-        /* Left Column: Installed Mods */
-        sim_hud_gpu_text(batch, lx, py + 50.0f, 13.0f, ar, ag, ab, 1.0f, "MODS (mods/)");
+        sim_hud_gpu_text(batch, lx, B.py + 50.0f * s, 12.5f * s, ar, ag, ab, 1.0f, "MODS (mods/)");
         if (!mods || mods->mod_count == 0) {
-            sim_hud_gpu_text(batch, lx, py + 76.0f, 12.0f, 0.72f, 0.80f, 0.88f, 1.0f, "No mods installed in mods/");
+            sim_hud_gpu_text(batch, lx, B.py + 76.0f * s, 11.5f * s, 0.72f, 0.80f, 0.88f, 1.0f, "No mods installed in mods/");
         } else {
             for (uint32_t i = 0; i < mods->mod_count && i < 8U; ++i) {
                 const SimModInfo *mi = &mods->mods[i];
-                float y = py + 74.0f + (float)i * 42.0f;
-                sim_hud_gpu_rect(batch, lx, y, half, 38.0f, 0.07f, 0.11f, 0.17f, 0.90f);
-                sim_hud_gpu_text(batch, lx + 10.0f, y + 5.0f, 12.5f, 0.95f, 0.98f, 1.0f, 1.0f, mi->name);
+                float y = B.py + 74.0f * s + (float)i * 42.0f * s;
+                sim_hud_gpu_rect(batch, lx, y, half, 38.0f * s, 0.07f, 0.11f, 0.17f, 0.90f);
+                sim_hud_gpu_text(batch, lx + 10.0f * s, y + 5.0f * s, 12.0f * s, 0.95f, 0.98f, 1.0f, 1.0f, mi->name);
                 char info[64];
                 snprintf(info, sizeof(info), "P:%u  B:%u  S:%u  v%s",
                          mi->parts_loaded, mi->bodies_loaded, mi->sounds_loaded, mi->version);
-                sim_hud_gpu_text(batch, lx + 10.0f, y + 21.0f, 10.5f, 0.65f, 0.82f, 0.94f, 1.0f, info);
-                sim_hud_gpu_rect(batch, lx + half - 62.0f, y + 7.0f, 54.0f, 24.0f,
+                sim_hud_gpu_text(batch, lx + 10.0f * s, y + 21.0f * s, 10.2f * s, 0.65f, 0.82f, 0.94f, 1.0f, info);
+                sim_hud_gpu_rect(batch, lx + half - 62.0f * s, y + 7.0f * s, 54.0f * s, 24.0f * s,
                                  mi->enabled ? 0.12f : 0.36f, mi->enabled ? 0.46f : 0.14f, mi->enabled ? 0.24f : 0.16f, 0.94f);
-                sim_hud_gpu_text(batch, lx + half - 46.0f, y + 12.5f, 12.0f, 0.98f, 1.0f, 0.98f, 1.0f,
+                sim_hud_gpu_text(batch, lx + half - 46.0f * s, y + 12.5f * s, 11.5f * s, 0.98f, 1.0f, 0.98f, 1.0f,
                                  mi->enabled ? "ON" : "OFF");
             }
         }
 
-        /* Right Column: Texturepacks */
-        sim_hud_gpu_text(batch, rx, py + 50.0f, 13.0f, ar, ag, ab, 1.0f, "TEXTUREPACKS (texturepacks/)");
-        /* Row 0: Stock Procedural HD */
+        sim_hud_gpu_text(batch, rx, B.py + 50.0f * s, 12.5f * s, ar, ag, ab, 1.0f, "TEXTUREPACKS (texturepacks/)");
         bool stock_on = (!mods || mods->active_pack_idx < 0);
-        sim_hud_gpu_rect(batch, rx, py + 74.0f, half, 38.0f,
+        sim_hud_gpu_rect(batch, rx, B.py + 74.0f * s, half, 38.0f * s,
                          stock_on ? 0.14f : 0.07f, stock_on ? 0.34f : 0.11f, stock_on ? 0.46f : 0.17f, 0.92f);
-        sim_hud_gpu_text(batch, rx + 10.0f, py + 79.0f, 12.5f, 0.96f, 0.98f, 1.0f, 1.0f, "Stock Procedural HD");
-        sim_hud_gpu_text(batch, rx + 10.0f, py + 95.0f, 10.5f, 0.68f, 0.86f, 0.96f, 1.0f,
+        sim_hud_gpu_text(batch, rx + 10.0f * s, B.py + 79.0f * s, 12.0f * s, 0.96f, 0.98f, 1.0f, 1.0f, "Stock Procedural HD");
+        sim_hud_gpu_text(batch, rx + 10.0f * s, B.py + 95.0f * s, 10.2f * s, 0.68f, 0.86f, 0.96f, 1.0f,
                          stock_on ? "ACTIVE (BUILT-IN PBR + PLANETS)" : "Built-in procedural HD textures");
 
         if (mods) {
             for (uint32_t i = 0; i < mods->pack_count && i < 7U; ++i) {
                 const SimTexturePackInfo *pk = &mods->packs[i];
-                float y = py + 116.0f + (float)i * 42.0f;
+                float y = B.py + 116.0f * s + (float)i * 42.0f * s;
                 bool act = (mods->active_pack_idx == (int32_t)i);
-                sim_hud_gpu_rect(batch, rx, y, half, 38.0f,
+                sim_hud_gpu_rect(batch, rx, y, half, 38.0f * s,
                                  act ? 0.14f : 0.07f, act ? 0.34f : 0.11f, act ? 0.46f : 0.17f, 0.92f);
-                sim_hud_gpu_text(batch, rx + 10.0f, y + 5.0f, 12.5f, 0.96f, 0.98f, 1.0f, 1.0f, pk->name);
+                sim_hud_gpu_text(batch, rx + 10.0f * s, y + 5.0f * s, 12.0f * s, 0.96f, 0.98f, 1.0f, 1.0f, pk->name);
                 char pinfo[64];
                 snprintf(pinfo, sizeof(pinfo), "Planets:%u  Sky:%s  Craft:%s%s",
                          pk->planet_tex_count, pk->has_skybox ? "Y" : "N",
                          pk->has_craft_atlas ? "Y" : "N", act ? "  [ACTIVE]" : "");
-                sim_hud_gpu_text(batch, rx + 10.0f, y + 21.0f, 10.5f, 0.68f, 0.86f, 0.96f, 1.0f, pinfo);
+                sim_hud_gpu_text(batch, rx + 10.0f * s, y + 21.0f * s, 10.2f * s, 0.68f, 0.86f, 0.96f, 1.0f, pinfo);
             }
         }
     } else if (m->screen == SIM_MENU_SETTINGS) {
-        float pw = 580.0f, ph = 472.0f;
-        float px = (win_w - pw) * 0.5f, py = (win_h - ph) * 0.5f;
-        sim_hud_gpu_panel(batch, px, py, pw, ph, ar, ag, ab);
-        sim_hud_gpu_text(batch, px + 18.0f, py + 14.0f, 16.5f, 0.96f, 0.99f, 1.00f, 1.0f,
+        SmnBox B = smn_center_box(win_w, win_h, 600.0f, 480.0f);
+        float s = B.sc;
+        sim_hud_gpu_panel(batch, B.px, B.py, B.pw, B.ph, ar, ag, ab);
+        sim_hud_gpu_text(batch, B.px + 18.0f * s, B.py + 14.0f * s, 16.0f * s, 0.96f, 0.99f, 1.00f, 1.0f,
                          SIM_TR("GAME SETTINGS (settings.cfg)", "НАСТРОЙКИ ИГРЫ"));
 
-        sim_hud_gpu_rect(batch, px + pw - 96.0f, py + 10.0f, 80.0f, 26.0f, 0.16f, 0.20f, 0.30f, 0.94f);
-        sim_hud_gpu_text(batch, px + pw - 82.0f, py + 16.0f, 12.0f, 0.95f, 0.98f, 1.0f, 1.0f, SIM_TR("BACK", "НАЗАД"));
+        sim_hud_gpu_rect(batch, B.px + B.pw - 98.0f * s, B.py + 10.0f * s, 84.0f * s, 28.0f * s, 0.16f, 0.20f, 0.30f, 0.94f);
+        sim_hud_gpu_text(batch, B.px + B.pw - 82.0f * s, B.py + 17.0f * s, 12.0f * s, 0.95f, 0.98f, 1.0f, 1.0f, SIM_TR("BACK", "НАЗАД"));
 
-        const SimGameSettings *s = &m->settings;
+        const SimGameSettings *gs = &m->settings;
         char vals[11][48];
         snprintf(vals[0],  sizeof(vals[0]),  "%s", sim_lang_display_name(sim_lang_get()));
-        snprintf(vals[1],  sizeof(vals[1]),  "%dx%d", s->window_w, s->window_h);
-        snprintf(vals[2],  sizeof(vals[2]),  "%s", s->fullscreen ? SIM_TR("FULLSCREEN", "ПОЛНЫЙ ЭКРАН") : SIM_TR("WINDOWED", "ОКНО"));
-        snprintf(vals[3],  sizeof(vals[3]),  "%s / %d", s->vsync ? "VSYNC" : "NO-VS", s->fps_limit);
-        snprintf(vals[4],  sizeof(vals[4]),  "%s", smn_shadow_name(s->shadow_quality));
-        snprintf(vals[5],  sizeof(vals[5]),  "%s", s->bloom_enabled ? SIM_TR("ON", "ВКЛ") : SIM_TR("OFF", "ВЫКЛ"));
-        snprintf(vals[6],  sizeof(vals[6]),  "%s", smn_terrain_name(s->terrain_detail));
-        snprintf(vals[7],  sizeof(vals[7]),  "%.20s", s->active_pack_name);
-        snprintf(vals[8],  sizeof(vals[8]),  "%.0f%%", s->master_vol * 100.0f);
-        snprintf(vals[9],  sizeof(vals[9]),  "%.0f%%", s->sfx_vol * 100.0f);
-        snprintf(vals[10], sizeof(vals[10]), "%.0f%%", s->music_vol * 100.0f);
+        snprintf(vals[1],  sizeof(vals[1]),  "%dx%d", gs->window_w, gs->window_h);
+        snprintf(vals[2],  sizeof(vals[2]),  "%s", gs->fullscreen ? SIM_TR("FULLSCREEN", "ПОЛНЫЙ ЭКРАН") : SIM_TR("WINDOWED", "ОКНО"));
+        snprintf(vals[3],  sizeof(vals[3]),  "%s / %d", gs->vsync ? "VSYNC" : "NO-VS", gs->fps_limit);
+        snprintf(vals[4],  sizeof(vals[4]),  "%s", smn_shadow_name(gs->shadow_quality));
+        snprintf(vals[5],  sizeof(vals[5]),  "%s", gs->bloom_enabled ? SIM_TR("ON", "ВКЛ") : SIM_TR("OFF", "ВЫКЛ"));
+        snprintf(vals[6],  sizeof(vals[6]),  "%s", smn_terrain_name(gs->terrain_detail));
+        snprintf(vals[7],  sizeof(vals[7]),  "%.20s", gs->active_pack_name);
+        snprintf(vals[8],  sizeof(vals[8]),  "%.0f%%", gs->master_vol * 100.0f);
+        snprintf(vals[9],  sizeof(vals[9]),  "%.0f%%", gs->sfx_vol * 100.0f);
+        snprintf(vals[10], sizeof(vals[10]), "%.0f%%", gs->music_vol * 100.0f);
 
         const char *lbls_en[11] = {
             "LANGUAGE", "RESOLUTION", "DISPLAY MODE", "VSYNC / FPS", "SHADOW QUALITY", "OPTICAL BLOOM",
@@ -617,39 +758,40 @@ void sim_menu_append_hud(const SimMenuState *m, const SimModManager *mods,
         };
         const char **lbls = sim_lang_is_ru() ? lbls_ru : lbls_en;
 
+        float row_step = (B.ph - 108.0f * s) / 11.0f;
+        float row_h = fmaxf(row_step - 4.0f * s, 20.0f * s);
         for (int i = 0; i < 11; ++i) {
-            float y = py + 48.0f + (float)i * 32.0f;
-            sim_hud_gpu_rect(batch, px + 16.0f, y, pw - 32.0f, 28.0f, 0.07f, 0.10f, 0.16f, 0.90f);
-            sim_hud_gpu_text(batch, px + 26.0f, y + 7.5f, 12.0f, 0.84f, 0.92f, 0.98f, 1.0f, lbls[i]);
-            sim_hud_gpu_rect(batch, px + pw - 216.0f, y + 3.0f, 192.0f, 22.0f,
+            float y = B.py + 48.0f * s + (float)i * row_step;
+            sim_hud_gpu_rect(batch, B.px + 16.0f * s, y, B.pw - 32.0f * s, row_h, 0.07f, 0.10f, 0.16f, 0.90f);
+            sim_hud_gpu_text(batch, B.px + 26.0f * s, y + (row_h - 11.5f * s) * 0.5f, 11.5f * s, 0.84f, 0.92f, 0.98f, 1.0f, lbls[i]);
+            float vw = 192.0f * s;
+            sim_hud_gpu_rect(batch, B.px + B.pw - vw - 22.0f * s, y + 2.5f * s, vw, row_h - 5.0f * s,
                              (i == 0) ? 0.16f : 0.12f, (i == 0) ? 0.34f : 0.22f, (i == 0) ? 0.46f : 0.34f, 0.94f);
-            sim_hud_gpu_text(batch, px + pw - 202.0f, y + 7.5f, 12.0f, 0.98f, 0.96f, 0.72f, 1.0f, vals[i]);
+            sim_hud_gpu_text(batch, B.px + B.pw - vw - 10.0f * s, y + (row_h - 11.5f * s) * 0.5f, 11.5f * s, 0.98f, 0.96f, 0.72f, 1.0f, vals[i]);
         }
 
-        sim_hud_gpu_rect(batch, px + 18.0f, py + ph - 50.0f, pw - 36.0f, 34.0f, 0.12f, 0.48f, 0.28f, 0.95f);
-        sim_hud_gpu_text(batch, px + pw * 0.5f - 96.0f, py + ph - 40.0f, 13.5f, 0.96f, 1.00f, 0.96f, 1.0f,
+        sim_hud_gpu_rect(batch, B.px + 18.0f * s, B.py + B.ph - 50.0f * s, B.pw - 36.0f * s, 36.0f * s, 0.12f, 0.48f, 0.28f, 0.95f);
+        sim_hud_gpu_text(batch, B.px + B.pw * 0.5f - 94.0f * s, B.py + B.ph - 39.0f * s, 13.0f * s, 0.96f, 1.00f, 0.96f, 1.0f,
                          SIM_TR("SAVE & APPLY", "СОХРАНИТЬ И ПРИМЕНИТЬ"));
     }
 
     if (m->status_timer_s > 0.01f && m->status_msg[0]) {
-        float tw = 380.0f, tx = (win_w - tw) * 0.5f, ty = win_h - 44.0f;
-        sim_hud_gpu_panel(batch, tx, ty, tw, 30.0f, ar, ag, ab);
-        sim_hud_gpu_text(batch, tx + 16.0f, ty + 8.0f, 12.5f, 0.96f, 0.98f, 1.00f, 1.0f, m->status_msg);
+        float sc = smn_ui_scale(win_w, win_h);
+        float tw = fminf(400.0f * sc, win_w - 28.0f), tx = (win_w - tw) * 0.5f, ty = win_h - 44.0f * sc;
+        sim_hud_gpu_panel(batch, tx, ty, tw, 30.0f * sc, ar, ag, ab);
+        sim_hud_gpu_text(batch, tx + 16.0f * sc, ty + 8.0f * sc, 12.0f * sc, 0.96f, 0.98f, 1.00f, 1.0f, m->status_msg);
     }
 }
-
-/* ============================================================================
- * Mouse & Keyboard Dispatch across All Menu Screens
- * ============================================================================ */
 
 SimMenuAction sim_menu_handle_click(SimMenuState *m, SimModManager *mods, SimAudioSystem *audio,
                                     float mx, float my, float win_w, float win_h) {
     if (!m || m->screen == SIM_MENU_HIDDEN) return SIM_MENU_ACT_NONE;
 
     if (m->screen == SIM_MENU_MAIN) {
-        float px = 44.0f, pw = 336.0f, ph = 424.0f;
-        float py = (win_h - ph) * 0.5f;
-        if (smn_pt_in(mx, my, px + pw - 74.0f, py + 18.0f, 54.0f, 24.0f)) {
+        SmnBox B = smn_main_box(win_w, win_h);
+        float s = B.sc;
+        float lpw = 58.0f * s, lph = 26.0f * s;
+        if (smn_pt_in(mx, my, B.px + B.pw - lpw - 18.0f * s, B.py + 16.0f * s, lpw, lph)) {
             if (audio) sim_audio_play_oneshot(audio, SIM_SND_UI_CLICK, 0.7f, 1.0f);
             sim_lang_toggle();
             m->settings.language = (int32_t)sim_lang_get();
@@ -657,61 +799,103 @@ SimMenuAction sim_menu_handle_click(SimMenuState *m, SimModManager *mods, SimAud
             smn_set_status(m, sim_lang_is_ru() ? "Язык: Русский" : "Language: English");
             return SIM_MENU_ACT_SETTINGS_CHANGED;
         }
-        float by = py + 102.0f;
-        for (int i = 0; i < 6; ++i) {
-            float y = by + (float)i * 49.0f;
-            if (smn_pt_in(mx, my, px + 20.0f, y, pw - 40.0f, 38.0f)) {
+        float by = B.py + 94.0f * s;
+        float step = (B.ph - 108.0f * s) / 7.0f;
+        float bh = fmaxf(step - 9.0f * s, 26.0f * s);
+        for (int i = 0; i < 7; ++i) {
+            float y = by + (float)i * step;
+            if (smn_pt_in(mx, my, B.px + 18.0f * s, y, B.pw - 36.0f * s, bh)) {
                 if (audio) sim_audio_play_oneshot(audio, SIM_SND_UI_CLICK, 0.7f, 1.0f);
                 if (i == 0) { m->screen = SIM_MENU_HIDDEN; m->has_active_session = true; return SIM_MENU_ACT_CONTINUE; }
-                if (i == 1) { sim_menu_open(m, SIM_MENU_WORLDS, mods);   return SIM_MENU_ACT_CONSUMED; }
-                if (i == 2) { m->screen = SIM_MENU_HIDDEN;               return SIM_MENU_ACT_OPEN_VAB; }
-                if (i == 3) { sim_menu_open(m, SIM_MENU_MODS, mods);     return SIM_MENU_ACT_CONSUMED; }
-                if (i == 4) { sim_menu_open(m, SIM_MENU_SETTINGS, mods); return SIM_MENU_ACT_CONSUMED; }
-                if (i == 5) { return SIM_MENU_ACT_QUIT; }
+                if (i == 1) { sim_menu_open(m, SIM_MENU_MISSIONS, mods); return SIM_MENU_ACT_CONSUMED; }
+                if (i == 2) { sim_menu_open(m, SIM_MENU_WORLDS, mods);   return SIM_MENU_ACT_CONSUMED; }
+                if (i == 3) { m->screen = SIM_MENU_HIDDEN;               return SIM_MENU_ACT_OPEN_VAB; }
+                if (i == 4) { sim_menu_open(m, SIM_MENU_MODS, mods);     return SIM_MENU_ACT_CONSUMED; }
+                if (i == 5) { sim_menu_open(m, SIM_MENU_SETTINGS, mods); return SIM_MENU_ACT_CONSUMED; }
+                if (i == 6) { return SIM_MENU_ACT_QUIT; }
+            }
+        }
+        return SIM_MENU_ACT_CONSUMED;
+    }
+
+    if (m->screen == SIM_MENU_MISSIONS) {
+        SmnBox B = smn_center_box(win_w, win_h, 820.0f, 492.0f);
+        float s = B.sc;
+        float back_w = 88.0f * s, back_h = 30.0f * s;
+        if (smn_pt_in(mx, my, B.px + B.pw - back_w - 14.0f * s, B.py + 10.0f * s, back_w, back_h)) {
+            if (audio) sim_audio_play_oneshot(audio, SIM_SND_UI_CLICK, 0.7f, 1.0f);
+            m->screen = SIM_MENU_MAIN;
+            return SIM_MENU_ACT_CONSUMED;
+        }
+
+        float pad = 14.0f * s;
+        float top_y = B.py + 52.0f * s;
+        float grid_h = B.ph - 84.0f * s;
+        float col_gap = 12.0f * s;
+        float row_gap = 10.0f * s;
+        float cw = (B.pw - pad * 2.0f - col_gap) * 0.5f;
+        float ch = (grid_h - row_gap * 3.0f) * 0.25f;
+
+        for (int i = 0; i < (int)SIM_MISSION_COUNT; ++i) {
+            int col_i = i & 1;
+            int row_i = i >> 1;
+            float cx = B.px + pad + (float)col_i * (cw + col_gap);
+            float cy = top_y + (float)row_i * (ch + row_gap);
+            if (smn_pt_in(mx, my, cx, cy, cw, ch)) {
+                if (audio) sim_audio_play_oneshot(audio, SIM_SND_UI_CLICK, 0.85f, 1.08f);
+                m->action_mission = (SimMissionId)i;
+                m->screen = SIM_MENU_HIDDEN;
+                m->has_active_session = true;
+                return SIM_MENU_ACT_LAUNCH_MISSION;
             }
         }
         return SIM_MENU_ACT_CONSUMED;
     }
 
     if (m->screen == SIM_MENU_WORLDS) {
-        float pw = 660.0f, ph = 468.0f;
-        float px = (win_w - pw) * 0.5f, py = (win_h - ph) * 0.5f;
-        if (smn_pt_in(mx, my, px + pw - 96.0f, py + 10.0f, 80.0f, 26.0f)) {
+        SmnBox B = smn_center_box(win_w, win_h, 680.0f, 476.0f);
+        float s = B.sc;
+        float back_w = 84.0f * s, back_h = 28.0f * s;
+        if (smn_pt_in(mx, my, B.px + B.pw - back_w - 14.0f * s, B.py + 10.0f * s, back_w, back_h)) {
             m->typing_world_name = false;
             m->screen = SIM_MENU_MAIN;
             return SIM_MENU_ACT_CONSUMED;
         }
+        float row_h = 34.0f * s, row_step = 38.0f * s;
         for (uint32_t i = 0; i < m->world_count && i < 7U; ++i) {
-            float y = py + 52.0f + (float)i * 36.0f;
-            if (smn_pt_in(mx, my, px + pw - 168.0f, y + 4.0f, 70.0f, 24.0f)) {
+            float y = B.py + 50.0f * s + (float)i * row_step;
+            if (y + row_h > B.py + B.ph - 144.0f * s) break;
+            if (smn_pt_in(mx, my, B.px + B.pw - 168.0f * s, y + 4.0f * s, 70.0f * s, row_h - 8.0f * s)) {
                 smn_copy(m->action_world_name, sizeof(m->action_world_name), m->worlds[i].name);
                 smn_copy(m->settings.last_world_name, sizeof(m->settings.last_world_name), m->worlds[i].name);
                 m->screen = SIM_MENU_HIDDEN;
                 m->has_active_session = true;
                 return SIM_MENU_ACT_LOAD_WORLD;
             }
-            if (smn_pt_in(mx, my, px + pw - 92.0f, y + 4.0f, 68.0f, 24.0f)) {
+            if (smn_pt_in(mx, my, B.px + B.pw - 92.0f * s, y + 4.0f * s, 68.0f * s, row_h - 8.0f * s)) {
                 sim_menu_delete_world(m, m->worlds[i].name);
                 return SIM_MENU_ACT_CONSUMED;
             }
-            if (smn_pt_in(mx, my, px + 16.0f, y, pw - 32.0f, 32.0f)) {
+            if (smn_pt_in(mx, my, B.px + 16.0f * s, y, B.pw - 32.0f * s, row_h)) {
                 m->selected_world = (int32_t)i;
                 m->typing_world_name = false;
                 return SIM_MENU_ACT_CONSUMED;
             }
         }
 
-        float ny = py + ph - 140.0f;
-        if (smn_pt_in(mx, my, px + 84.0f, ny + 35.0f, 270.0f, 28.0f)) {
+        float ny = B.py + B.ph - 138.0f * s;
+        if (smn_pt_in(mx, my, B.px + 80.0f * s, ny + 34.0f * s, B.pw * 0.42f, 30.0f * s)) {
             m->typing_world_name = true;
             return SIM_MENU_ACT_CONSUMED;
         }
         m->typing_world_name = false;
-        if (smn_pt_in(mx, my, px + 368.0f, ny + 35.0f, 146.0f, 28.0f)) {
+        float dx = B.px + 92.0f * s + B.pw * 0.42f;
+        float dw = B.px + B.pw - 18.0f * s - dx;
+        if (smn_pt_in(mx, my, dx, ny + 34.0f * s, dw, 30.0f * s)) {
             m->new_difficulty = (SimDifficulty)(((int)m->new_difficulty + 1) % 3);
             return SIM_MENU_ACT_CONSUMED;
         }
-        if (smn_pt_in(mx, my, px + 18.0f, ny + 78.0f, pw - 36.0f, 38.0f)) {
+        if (smn_pt_in(mx, my, B.px + 18.0f * s, ny + 76.0f * s, B.pw - 36.0f * s, 40.0f * s)) {
             smn_sanitize(m->new_world_name, m->action_world_name, sizeof(m->action_world_name));
             sim_menu_write_world_meta(m->worlds_root, m->action_world_name, m->new_difficulty);
             smn_copy(m->settings.last_world_name, sizeof(m->settings.last_world_name), m->action_world_name);
@@ -723,30 +907,30 @@ SimMenuAction sim_menu_handle_click(SimMenuState *m, SimModManager *mods, SimAud
     }
 
     if (m->screen == SIM_MENU_MODS) {
-        float pw = 760.0f, ph = 468.0f;
-        float px = (win_w - pw) * 0.5f, py = (win_h - ph) * 0.5f;
-        if (smn_pt_in(mx, my, px + pw - 96.0f, py + 10.0f, 80.0f, 26.0f)) {
+        SmnBox B = smn_center_box(win_w, win_h, 760.0f, 472.0f);
+        float s = B.sc;
+        if (smn_pt_in(mx, my, B.px + B.pw - 98.0f * s, B.py + 10.0f * s, 84.0f * s, 28.0f * s)) {
             m->screen = SIM_MENU_MAIN;
             return SIM_MENU_ACT_CONSUMED;
         }
-        if (mods && smn_pt_in(mx, my, px + pw - 190.0f, py + 10.0f, 86.0f, 26.0f)) {
+        if (mods && smn_pt_in(mx, my, B.px + B.pw - 194.0f * s, B.py + 10.0f * s, 88.0f * s, 28.0f * s)) {
             sim_mods_rescan(mods);
             smn_set_status(m, "Rescanned mods/ & texturepacks/");
             return SIM_MENU_ACT_RELOAD_ASSETS;
         }
 
-        float half = (pw - 44.0f) * 0.5f;
-        float lx = px + 16.0f, rx = px + 28.0f + half;
+        float half = (B.pw - 44.0f * s) * 0.5f;
+        float lx = B.px + 16.0f * s, rx = B.px + 28.0f * s + half;
         if (mods) {
             for (uint32_t i = 0; i < mods->mod_count && i < 8U; ++i) {
-                float y = py + 74.0f + (float)i * 42.0f;
-                if (smn_pt_in(mx, my, lx, y, half, 38.0f)) {
+                float y = B.py + 74.0f * s + (float)i * 42.0f * s;
+                if (smn_pt_in(mx, my, lx, y, half, 38.0f * s)) {
                     sim_mods_toggle_mod(mods, i);
                     smn_set_status(m, mods->mods[i].enabled ? "Mod enabled" : "Mod disabled");
                     return SIM_MENU_ACT_RELOAD_ASSETS;
                 }
             }
-            if (smn_pt_in(mx, my, rx, py + 74.0f, half, 38.0f)) {
+            if (smn_pt_in(mx, my, rx, B.py + 74.0f * s, half, 38.0f * s)) {
                 sim_mods_select_pack(mods, -1);
                 smn_copy(m->settings.active_pack_name, sizeof(m->settings.active_pack_name), "Stock");
                 sim_settings_save(&m->settings, m->settings_path);
@@ -754,8 +938,8 @@ SimMenuAction sim_menu_handle_click(SimMenuState *m, SimModManager *mods, SimAud
                 return SIM_MENU_ACT_RELOAD_ASSETS;
             }
             for (uint32_t i = 0; i < mods->pack_count && i < 7U; ++i) {
-                float y = py + 116.0f + (float)i * 42.0f;
-                if (smn_pt_in(mx, my, rx, y, half, 38.0f)) {
+                float y = B.py + 116.0f * s + (float)i * 42.0f * s;
+                if (smn_pt_in(mx, my, rx, y, half, 38.0f * s)) {
                     sim_mods_select_pack(mods, (int32_t)i);
                     smn_copy(m->settings.active_pack_name, sizeof(m->settings.active_pack_name), mods->packs[i].name);
                     sim_settings_save(&m->settings, m->settings_path);
@@ -768,58 +952,60 @@ SimMenuAction sim_menu_handle_click(SimMenuState *m, SimModManager *mods, SimAud
     }
 
     if (m->screen == SIM_MENU_SETTINGS) {
-        float pw = 580.0f, ph = 472.0f;
-        float px = (win_w - pw) * 0.5f, py = (win_h - ph) * 0.5f;
-        if (smn_pt_in(mx, my, px + pw - 96.0f, py + 10.0f, 80.0f, 26.0f)) {
+        SmnBox B = smn_center_box(win_w, win_h, 600.0f, 480.0f);
+        float s = B.sc;
+        if (smn_pt_in(mx, my, B.px + B.pw - 98.0f * s, B.py + 10.0f * s, 84.0f * s, 28.0f * s)) {
             m->screen = SIM_MENU_MAIN;
             return SIM_MENU_ACT_CONSUMED;
         }
-        SimGameSettings *s = &m->settings;
+        SimGameSettings *gs = &m->settings;
+        float row_step = (B.ph - 108.0f * s) / 11.0f;
+        float row_h = fmaxf(row_step - 4.0f * s, 20.0f * s);
         for (int i = 0; i < 11; ++i) {
-            float y = py + 48.0f + (float)i * 32.0f;
-            if (smn_pt_in(mx, my, px + 16.0f, y, pw - 32.0f, 28.0f)) {
+            float y = B.py + 48.0f * s + (float)i * row_step;
+            if (smn_pt_in(mx, my, B.px + 16.0f * s, y, B.pw - 32.0f * s, row_h)) {
                 if (i == 0) {
                     sim_lang_toggle();
-                    s->language = (int32_t)sim_lang_get();
+                    gs->language = (int32_t)sim_lang_get();
                 } else if (i == 1) {
                     int next = 0;
                     for (int r = 0; r < 4; ++r) {
-                        if (s->window_w == SM_RES_W[r]) { next = (r + 1) % 4; break; }
+                        if (gs->window_w == SM_RES_W[r]) { next = (r + 1) % 4; break; }
                     }
-                    s->window_w = SM_RES_W[next];
-                    s->window_h = SM_RES_H[next];
+                    gs->window_w = SM_RES_W[next];
+                    gs->window_h = SM_RES_H[next];
                 } else if (i == 2) {
-                    s->fullscreen = !s->fullscreen;
+                    gs->fullscreen = !gs->fullscreen;
                 } else if (i == 3) {
-                    if (s->vsync) { s->vsync = false; s->fps_limit = 60; }
-                    else if (s->fps_limit == 60) { s->fps_limit = 120; }
-                    else if (s->fps_limit == 120) { s->fps_limit = 0; }
-                    else { s->vsync = true; s->fps_limit = 60; }
+                    if (gs->vsync) { gs->vsync = false; gs->fps_limit = 60; }
+                    else if (gs->fps_limit == 60) { gs->fps_limit = 120; }
+                    else if (gs->fps_limit == 120) { gs->fps_limit = 0; }
+                    else { gs->vsync = true; gs->fps_limit = 60; }
                 } else if (i == 4) {
-                    s->shadow_quality = (s->shadow_quality + 1) % 3;
+                    gs->shadow_quality = (gs->shadow_quality + 1) % 3;
                 } else if (i == 5) {
-                    s->bloom_enabled = !s->bloom_enabled;
+                    gs->bloom_enabled = !gs->bloom_enabled;
                 } else if (i == 6) {
-                    s->terrain_detail = (s->terrain_detail + 1) % 3;
+                    gs->terrain_detail = (gs->terrain_detail + 1) % 3;
                 } else if (i == 7 && mods) {
                     int32_t np = mods->active_pack_idx + 1;
                     if (np >= (int32_t)mods->pack_count) np = -1;
                     sim_mods_select_pack(mods, np);
-                    smn_copy(s->active_pack_name, sizeof(s->active_pack_name),
+                    smn_copy(gs->active_pack_name, sizeof(gs->active_pack_name),
                              (np >= 0) ? mods->packs[np].name : "Stock");
                 } else if (i == 8) {
-                    s->master_vol = (s->master_vol >= 0.99f) ? 0.0f : sim_clampf(s->master_vol + 0.15f, 0.0f, 1.0f);
+                    gs->master_vol = (gs->master_vol >= 0.99f) ? 0.0f : sim_clampf(gs->master_vol + 0.15f, 0.0f, 1.0f);
                 } else if (i == 9) {
-                    s->sfx_vol    = (s->sfx_vol    >= 0.99f) ? 0.0f : sim_clampf(s->sfx_vol    + 0.15f, 0.0f, 1.0f);
+                    gs->sfx_vol    = (gs->sfx_vol    >= 0.99f) ? 0.0f : sim_clampf(gs->sfx_vol    + 0.15f, 0.0f, 1.0f);
                 } else if (i == 10) {
-                    s->music_vol  = (s->music_vol  >= 0.99f) ? 0.0f : sim_clampf(s->music_vol  + 0.15f, 0.0f, 1.0f);
+                    gs->music_vol  = (gs->music_vol  >= 0.99f) ? 0.0f : sim_clampf(gs->music_vol  + 0.15f, 0.0f, 1.0f);
                 }
-                if (audio) sim_audio_set_volumes(audio, s->master_vol, s->sfx_vol, s->music_vol);
+                if (audio) sim_audio_set_volumes(audio, gs->master_vol, gs->sfx_vol, gs->music_vol);
                 return SIM_MENU_ACT_SETTINGS_CHANGED;
             }
         }
-        if (smn_pt_in(mx, my, px + 18.0f, py + ph - 50.0f, pw - 36.0f, 34.0f)) {
-            sim_settings_save(s, m->settings_path);
+        if (smn_pt_in(mx, my, B.px + 18.0f * s, B.py + B.ph - 50.0f * s, B.pw - 36.0f * s, 36.0f * s)) {
+            sim_settings_save(gs, m->settings_path);
             smn_set_status(m, SIM_TR("Saved settings.cfg", "Настройки сохранены"));
             return SIM_MENU_ACT_SETTINGS_CHANGED;
         }
@@ -832,7 +1018,7 @@ SimMenuAction sim_menu_handle_click(SimMenuState *m, SimModManager *mods, SimAud
 SimMenuAction sim_menu_handle_char(SimMenuState *m, char ch) {
     if (!m || m->screen == SIM_MENU_HIDDEN) return SIM_MENU_ACT_NONE;
 
-    if (ch == 27) { /* ESC */
+    if (ch == 27) {
         if (m->typing_world_name) { m->typing_world_name = false; return SIM_MENU_ACT_CONSUMED; }
         if (m->screen != SIM_MENU_MAIN) { m->screen = SIM_MENU_MAIN; return SIM_MENU_ACT_CONSUMED; }
         if (m->has_active_session) { m->screen = SIM_MENU_HIDDEN; return SIM_MENU_ACT_CONTINUE; }

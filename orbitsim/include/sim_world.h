@@ -17,13 +17,27 @@
 #define SIM_WORLD_MAX_PARTICLES 1024U
 #define SIM_RCS_NOZZLE_COUNT   16U
 #define SIM_WORLD_SAVE_MAGIC   0x444C574FU /* "OWLD" */
-#define SIM_WORLD_SAVE_VERSION 3U
+#define SIM_WORLD_SAVE_VERSION 5U
+
+typedef enum {
+    SIM_MISSION_MOON_ROVER = 0,   /* Lunokhod-X1 + parked Selena-2 Lander on Moon */
+    SIM_MISSION_MARS_ROVER,       /* Perseverance-X + Mars Lander on Red Planet */
+    SIM_MISSION_ISS_LEO,          /* International Space Station (408 km) + Crew Ship */
+    SIM_MISSION_LUNAR_GATEWAY,    /* Lunar Gateway Station (120 km) + Selena-2 Lander */
+    SIM_MISSION_APOLLO_DESCENT,   /* Selena-2 Lander at 15 km over Moon craters */
+    SIM_MISSION_MARS_FLYBY,       /* Low 25 km orbital pass over Martian canyons */
+    SIM_MISSION_EUROPA_ROVER,     /* Cryo-Rover on Jupiter's icy moon Europa */
+    SIM_MISSION_EARTH_PAD,        /* Heavy Selena-2 launchpad rollout on Earth */
+    SIM_MISSION_COUNT
+} SimMissionId;
 
 typedef enum {
     SIM_ENTITY_VESSEL = 0,
     SIM_ENTITY_STAGE_DEBRIS,
     SIM_ENTITY_BOOSTER_DEBRIS,
-    SIM_ENTITY_FAIRING_DEBRIS
+    SIM_ENTITY_FAIRING_DEBRIS,
+    SIM_ENTITY_WRECK_DEBRIS,
+    SIM_ENTITY_ROCK_DEBRIS
 } SimEntityKind;
 
 typedef enum {
@@ -76,6 +90,8 @@ typedef struct {
     double lat_rad;
     double lon_rad;
     float radius_m;
+    float depth_m;
+    float rim_h_m;
     double ut_s;
     bool is_crater;
     char label[32];
@@ -125,6 +141,13 @@ typedef struct {
 
 /* Initializes a fresh independent world with a vessel spawned on Earth launchpad */
 void sim_world_init(SimWorld *w, const char *world_name, int32_t initial_preset_idx);
+void sim_world_load_mission(SimWorld *w, SimMissionId mission);
+int32_t sim_world_spawn_rover(SimWorld *w, int32_t body_idx, uint8_t rover_variant,
+                              double lat_rad, double lon_rad, double heading_rad,
+                              const char *custom_name, bool make_active);
+int32_t sim_world_spawn_station(SimWorld *w, int32_t body_idx, double alt_m,
+                                uint8_t station_variant, double angle_offset_rad,
+                                const char *custom_name, bool make_active);
 
 /* Returns pointer to currently controlled entity (or NULL if none active) */
 SimWorldEntity *sim_world_active(SimWorld *w);
@@ -168,6 +191,9 @@ bool sim_world_dump_fuel_part(SimWorld *w, int32_t part_idx);
 /* Records a crater or landing site on a celestial body */
 int32_t sim_world_record_site(SimWorld *w, int32_t body_idx, double lat_rad, double lon_rad,
                               float radius_m, bool is_crater, const char *label);
+int32_t sim_world_record_crater(SimWorld *w, int32_t body_idx, double lat_rad, double lon_rad,
+                                float radius_m, float depth_m, float rim_h_m, const char *label);
+void sim_world_sync_terrain_craters(const SimWorld *w);
 
 /* Emits a particle into the fixed ring pool (zero dynamic allocation) */
 void sim_world_emit_particle(SimWorld *w, SimParticleKind kind, int32_t soi_body,

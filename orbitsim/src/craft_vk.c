@@ -848,12 +848,12 @@ static bool cvk_init_descriptors_and_pipelines(CraftVk *c, VkRenderPass main_ren
 
     VkResult r_pt = vkCreateGraphicsPipelines(c->device, VK_NULL_HANDLE, 1, &pbr_pci, NULL, &c->particle_pipeline);
 
-    /* Dark multiplicative smoke pipeline (ZERO + ONE_MINUS_SRC_COLOR): thick black soot smoke with zero rim seam */
-    cb_att.srcColorBlendFactor = VK_BLEND_FACTOR_ZERO;
-    cb_att.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_COLOR;
+    /* Volumetric lit smoke/steam/dust pipeline (SRC_ALPHA + ONE_MINUS_SRC_ALPHA) */
+    cb_att.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+    cb_att.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
     cb_att.colorBlendOp = VK_BLEND_OP_ADD;
-    cb_att.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
-    cb_att.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+    cb_att.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+    cb_att.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
     cb_att.alphaBlendOp = VK_BLEND_OP_ADD;
     VkResult r_sm = vkCreateGraphicsPipelines(c->device, VK_NULL_HANDLE, 1, &pbr_pci, NULL, &c->smoke_pipeline);
 
@@ -1019,6 +1019,11 @@ bool craft_vk_update_shadows(CraftVk *c, uint32_t frame_idx, const SimCraftShado
  * Stage 5 Multi-Vessel, Live TVC & 3D Billboard Particle Synchronization
  * ============================================================================ */
 
+typedef struct {
+    uint16_t idx;
+    float dist2;
+} CvkPartSortItem;
+
 static void cvk_build_particles_cpu(CraftVk *c, uint32_t f, const SimWorld *world,
                                     Vec3d cam_pos_m, const Mat4f *view_mat) {
     if (!c->particle_scratch || !view_mat) {
@@ -1029,77 +1034,156 @@ static void cvk_build_particles_cpu(CraftVk *c, uint32_t f, const SimWorld *worl
 
     Vec3d right = vec3d_make((double)view_mat->m[0], (double)view_mat->m[4], (double)view_mat->m[8]);
     Vec3d up    = vec3d_make((double)view_mat->m[1], (double)view_mat->m[5], (double)view_mat->m[9]);
+    Vec3d fwd   = vec3d_make(-(double)view_mat->m[2], -(double)view_mat->m[6], -(double)view_mat->m[10]);
 
-    /* Precomputed 8-gon unit circle for soft radial billboard puffs */
-    static const float c8[9] = { 1.0f, 0.7071f, 0.0f, -0.7071f, -1.0f, -0.7071f, 0.0f, 0.7071f, 1.0f };
-    static const float s8[9] = { 0.0f, 0.7071f, 1.0f,  0.7071f,  0.0f, -0.7071f,-1.0f,-0.7071f, 0.0f };
+    /* Sun direction in camera billboard space for 3D spherical cloud shading in unlit.frag */
+    const SimWorldEntity *act = sim_world_active_const(world);
+    Vec3d ref_p = act ? act->vessel.pos_m : cam_pos_m;
+    Vec3d sun_w = vec3d_norm(vec3d_sub(world->solar.bodies[SIM_BODY_SUN].pos_m, ref_p));
+    c->smoke_sun_view[0] = (float)vec3d_dot(sun_w, right);
+    c->smoke_sun_view[1] = (float)vec3d_dot(sun_w, up);
+    c->smoke_sun_view[2] = (float)(-vec3d_dot(sun_w, fwd));
+    c->smoke_sun_view[3] = (float)fmod(world->solar.sim_time_s, 1000.0);
+
+    /* Active engine plume world position & intensity -> warm flickering underglow on nearby smoke! */
+    bool has_plume_glow = false;
+    Vec3d plume_wp = vec3d_make(0.0, 0.0, 0.0);
+    float plume_int = 0.0f;
+    float plume_rgb[3] = { 1.0f, 0.54f, 0.14f };
+    if (act && act->vessel.current_thrust_n > 10.0) {
+        Vec3d nose_w = quatd_rotate_vec3(act->vessel.att, vec3d_make(0.0, 1.0, 0.0));
+        plume_wp = vec3d_sub(act->vessel.pos_m, vec3d_scale(nose_w, 4.5));
+        float p_f = sim_clampf((float)act->vessel.atmo_pressure_atm, 0.0f, 1.0f);
+        plume_int = sim_clampf((float)act->vessel.throttle * 1.65f, 0.30f, 1.75f);
+        plume_rgb[0] = sim_lerpf(0.65f, 1.00f, p_f);
+        plume_rgb[1] = sim_lerpf(0.76f, 0.54f, p_f);
+        plume_rgb[2] = sim_lerpf(1.00f, 0.14f, p_f);
+        has_plume_glow = true;
+    }
+
+    CvkPartSortItem smoke_list[CRAFT_MAX_RENDER_PARTS];
+    CvkPartSortItem glow_list[CRAFT_MAX_RENDER_PARTS];
+    uint32_t smoke_n = 0U, glow_n = 0U;
+
+    for (uint32_t i = 0; i < SIM_WORLD_MAX_PARTICLES; ++i) {
+        const SimParticle *p = &world->particles[i];
+        if (!p->active || p->soi_body < 0 || p->soi_body >= SIM_BODY_COUNT) continue;
+        Vec3d wp = vec3d_add(world->solar.bodies[p->soi_body].pos_m, p->rel_pos_m);
+        Vec3d rel = vec3d_sub(wp, cam_pos_m);
+        double d2 = vec3d_dot(rel, rel);
+        if (d2 < 0.12 || d2 > 28000.0 * 28000.0) continue;
+
+        bool is_glow = (p->kind == SIM_PARTICLE_PYRO_SPARK ||
+                        p->kind == SIM_PARTICLE_REENTRY_PLASMA ||
+                        p->kind == SIM_PARTICLE_RCS_GAS);
+        if (is_glow) {
+            if (glow_n < CRAFT_MAX_RENDER_PARTS) {
+                glow_list[glow_n].idx = (uint16_t)i;
+                glow_list[glow_n].dist2 = (float)d2;
+                glow_n++;
+            }
+        } else {
+            if (smoke_n < CRAFT_MAX_RENDER_PARTS) {
+                smoke_list[smoke_n].idx = (uint16_t)i;
+                smoke_list[smoke_n].dist2 = (float)d2;
+                smoke_n++;
+            }
+        }
+    }
+
+    /* Back-to-front shell sort on smoke clouds (clean alpha layering, < 0.05 ms for <= 512 puffs) */
+    for (uint32_t gap = smoke_n >> 1; gap > 0U; gap >>= 1) {
+        for (uint32_t i = gap; i < smoke_n; ++i) {
+            CvkPartSortItem tmp = smoke_list[i];
+            uint32_t j = i;
+            while (j >= gap && smoke_list[j - gap].dist2 < tmp.dist2) {
+                smoke_list[j] = smoke_list[j - gap];
+                j -= gap;
+            }
+            smoke_list[j] = tmp;
+        }
+    }
 
     uint32_t vc = 0;
-    uint32_t rendered = 0;
+    const uint32_t max_parts = CRAFT_MAX_RENDER_PARTS;
+    uint32_t emitted = 0;
 
-    /* Pass 0: Thick dark charcoal explosion smoke (drawn with multiplicative darkening blend)
-     * Pass 1: Bright fireball flash, glowing sparks, pyro smoke, launch steam & RCS gas (Screen blend) */
     for (int pass = 0; pass < 2; ++pass) {
-        bool dark_pass = (pass == 0);
-        for (uint32_t i = 0; i < SIM_WORLD_MAX_PARTICLES && rendered < CRAFT_MAX_RENDER_PARTS; ++i) {
-            const SimParticle *p = &world->particles[i];
-            if (!p->active) continue;
-            bool is_dark_smoke = (p->kind == SIM_PARTICLE_IMPACT_DEBRIS);
-            if (is_dark_smoke != dark_pass) continue;
-            if (p->soi_body < 0 || p->soi_body >= SIM_BODY_COUNT) continue;
+        bool is_smoke_pass = (pass == 0);
+        const CvkPartSortItem *list = is_smoke_pass ? smoke_list : glow_list;
+        uint32_t cnt = is_smoke_pass ? smoke_n : glow_n;
 
-            Vec3d wp = vec3d_add(world->solar.bodies[p->soi_body].pos_m, p->rel_pos_m);
+        for (uint32_t li = 0; li < cnt && emitted < max_parts; ++li) {
+            uint32_t idx = list[li].idx;
+            const SimParticle *p = &world->particles[idx];
+            const SimCelestialBody *b = &world->solar.bodies[p->soi_body];
+            Vec3d wp = vec3d_add(b->pos_m, p->rel_pos_m);
             Vec3d rel = vec3d_sub(wp, cam_pos_m);
-            double dist2 = vec3d_dot(rel, rel);
-            if (dist2 < 0.09 || dist2 > 25000.0 * 25000.0) continue;
 
             float life = sim_clampf(1.0f - (p->age_s / fmaxf(p->max_age_s, 0.05f)), 0.0f, 1.0f);
-            float fade_in = sim_smoothstepf(0.0f, 0.08f, 1.0f - life);
-            bool emissive_pt = (p->kind == SIM_PARTICLE_PYRO_SPARK || p->kind == SIM_PARTICLE_REENTRY_PLASMA);
-            float alpha = p->color[3] * fade_in * life * (emissive_pt ? 1.15f : sqrtf(life));
+            float fade_in = 0.35f + 0.65f * sim_smoothstepf(0.0f, 0.05f, 1.0f - life);
+            float alpha = p->color[3] * fade_in * (is_smoke_pass ? (life * sqrtf(life)) : (life * 1.15f));
             if (alpha < 0.015f) continue;
 
-            float cr, cg, cb;
-            if (dark_pass) {
-                /* Encode darkening opacity in sRGB so unlit.frag pow(2.2) yields exact linear extinction */
-                float ext = sim_clampf(alpha * (0.94f - p->color[0] * 0.45f), 0.0f, 0.92f);
-                float enc = powf(ext, 1.0f / 2.2f);
-                cr = sim_clampf(enc * 0.96f, 0.0f, 1.0f);
-                cg = sim_clampf(enc * 0.98f, 0.0f, 1.0f);
-                cb = sim_clampf(enc,         0.0f, 1.0f);
+            float cr = p->color[0], cg = p->color[1], cb = p->color[2];
+            if (is_smoke_pass) {
+                Vec3d up_p = vec3d_norm(p->rel_pos_m);
+                float day_lit = sim_smoothstepf(-0.16f, 0.24f, (float)vec3d_dot(up_p, sun_w));
+                float sun_mul = 0.04f + 0.96f * day_lit;
+                cr *= sun_mul;
+                cg *= sun_mul;
+                cb *= sun_mul;
+
+                /* Warm flickering orange firelight illuminating exhaust steam & dust from inside! */
+                if (has_plume_glow) {
+                    Vec3d dp = vec3d_sub(wp, plume_wp);
+                    double d2p = vec3d_dot(dp, dp);
+                    if (d2p < 85.0 * 85.0) {
+                        float glow = plume_int / (1.0f + (float)d2p * 0.0075f);
+                        float alb_l = sim_clampf(0.32f + 0.62f * p->color[0], 0.28f, 0.95f);
+                        cr = fminf(cr + plume_rgb[0] * glow * alb_l, 1.0f);
+                        cg = fminf(cg + plume_rgb[1] * glow * alb_l, 1.0f);
+                        cb = fminf(cb + plume_rgb[2] * glow * alb_l, 1.0f);
+                    }
+                }
             } else {
-                cr = sim_clampf(p->color[0] * alpha, 0.0f, 1.0f);
-                cg = sim_clampf(p->color[1] * alpha, 0.0f, 1.0f);
-                cb = sim_clampf(p->color[2] * alpha, 0.0f, 1.0f);
+                cr = sim_clampf(cr * alpha, 0.0f, 1.0f);
+                cg = sim_clampf(cg * alpha, 0.0f, 1.0f);
+                cb = sim_clampf(cb * alpha, 0.0f, 1.0f);
             }
+
+            float spin_ang = (float)(idx * 73U & 255U) * (6.283185f / 256.0f) + p->age_s * (is_smoke_pass ? 0.35f : 0.0f);
+            float cs = cosf(spin_ang), ss = sinf(spin_ang);
+            float sz = p->size_m;
+            Vec3d r_rot = vec3d_add(vec3d_scale(right, (double)(cs * sz)), vec3d_scale(up, (double)(ss * sz)));
+            Vec3d u_rot = vec3d_add(vec3d_scale(right, (double)(-ss * sz)), vec3d_scale(up, (double)(cs * sz)));
 
             float cx = (float)rel.x, cy = (float)rel.y, cz = (float)rel.z;
-            float rx = (float)right.x * p->size_m, ry = (float)right.y * p->size_m, rz = (float)right.z * p->size_m;
-            float ux = (float)up.x    * p->size_m, uy = (float)up.y    * p->size_m, uz = (float)up.z    * p->size_m;
+            float rx = (float)r_rot.x, ry = (float)r_rot.y, rz = (float)r_rot.z;
+            float ux = (float)u_rot.x, uy = (float)u_rot.y, uz = (float)u_rot.z;
 
-            for (int k = 0; k < 8; ++k) {
-                SimVertex *v0 = &c->particle_scratch[vc++];
-                v0->pos[0] = cx; v0->pos[1] = cy; v0->pos[2] = cz;
-                v0->normal[0] = 0.0f; v0->normal[1] = 1.0f; v0->normal[2] = 0.0f;
-                v0->color[0] = cr; v0->color[1] = cg; v0->color[2] = cb;
+            static const float qx[4] = { -1.0f,  1.0f,  1.0f, -1.0f };
+            static const float qy[4] = { -1.0f, -1.0f,  1.0f,  1.0f };
+            static const int   qi[6] = { 0, 1, 2, 0, 2, 3 };
+            float packed_a = sim_clampf(alpha, 0.0f, 0.98f);
 
-                SimVertex *v1 = &c->particle_scratch[vc++];
-                v1->pos[0] = cx + rx * c8[k] + ux * s8[k];
-                v1->pos[1] = cy + ry * c8[k] + uy * s8[k];
-                v1->pos[2] = cz + rz * c8[k] + uz * s8[k];
-                v1->normal[0] = 0.0f; v1->normal[1] = 1.0f; v1->normal[2] = 0.0f;
-                v1->color[0] = 0.0f; v1->color[1] = 0.0f; v1->color[2] = 0.0f;
-
-                SimVertex *v2 = &c->particle_scratch[vc++];
-                v2->pos[0] = cx + rx * c8[k + 1] + ux * s8[k + 1];
-                v2->pos[1] = cy + ry * c8[k + 1] + uy * s8[k + 1];
-                v2->pos[2] = cz + rz * c8[k + 1] + uz * s8[k + 1];
-                v2->normal[0] = 0.0f; v2->normal[1] = 1.0f; v2->normal[2] = 0.0f;
-                v2->color[0] = 0.0f; v2->color[1] = 0.0f; v2->color[2] = 0.0f;
+            for (int t = 0; t < 6; ++t) {
+                int ci = qi[t];
+                SimVertex *vt = &c->particle_scratch[vc++];
+                vt->pos[0]    = cx + rx * qx[ci] + ux * qy[ci];
+                vt->pos[1]    = cy + ry * qx[ci] + uy * qy[ci];
+                vt->pos[2]    = cz + rz * qx[ci] + uz * qy[ci];
+                vt->normal[0] = qx[ci];
+                vt->normal[1] = qy[ci];
+                vt->normal[2] = packed_a;
+                vt->color[0]  = cr;
+                vt->color[1]  = cg;
+                vt->color[2]  = cb;
             }
-            rendered++;
+            emitted++;
         }
-        if (dark_pass) {
+
+        if (is_smoke_pass) {
             c->particle_smoke_count[f] = vc;
         }
     }
@@ -1275,6 +1359,8 @@ void craft_vk_record_shadow_pass_world(const CraftVk *c,
                                        VkCommandBuffer cmd,
                                        uint32_t frame_idx,
                                        const SimCraftShadowUBO *ubo,
+                                       const SimWorld *world,
+                                       Vec3d shadow_anchor_m,
                                        bool draw_pad) {
     uint32_t f = frame_idx % CRAFT_VK_FRAMES;
     VkClearValue clr = {0};
@@ -1307,6 +1393,27 @@ void craft_vk_record_shadow_pass_world(const CraftVk *c,
         memcpy(sp.light_mvp, ubo->light_mvp[0], sizeof(sp.light_mvp));
         vkCmdPushConstants(cmd, c->shadow_pipe_layout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(sp), &sp);
         cvk_draw_active_buf(c, cmd, f);
+    }
+    if (world) {
+        int cast_cnt = 0;
+        for (uint32_t i = 0; i < SIM_WORLD_MAX_VESSELS && cast_cnt < 14; ++i) {
+            if ((int32_t)i == world->active_idx) continue;
+            const SimWorldEntity *e = &world->entities[i];
+            if (!e->active) continue;
+            const CraftEntityGpuSlot *slot = &c->entity_slots[i];
+            if (slot->mesh.index_count == 0 || slot->entity_id != e->id) continue;
+            Vec3d da = vec3d_sub(e->vessel.pos_m, shadow_anchor_m);
+            if (vec3d_dot(da, da) > 180.0 * 180.0) continue;
+
+            Vec3d rel_l = vec3d_sub(e->vessel.pos_m, c->shadow_light_eye_m);
+            Mat4f mod_l = mat4f_mul(mat4f_translate((float)rel_l.x, (float)rel_l.y, (float)rel_l.z),
+                                    sim_mat4f_from_quatd(e->vessel.att));
+            Mat4f e_lmvp = mat4f_mul(c->shadow_light_vp, mod_l);
+            memcpy(sp.light_mvp, e_lmvp.m, sizeof(sp.light_mvp));
+            vkCmdPushConstants(cmd, c->shadow_pipe_layout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(sp), &sp);
+            cvk_draw_mesh(cmd, &slot->mesh);
+            cast_cnt++;
+        }
     }
 
     vkCmdEndRenderPass(cmd);
@@ -1591,21 +1698,25 @@ void craft_vk_draw_craters(const CraftVk *c,
         Vec3d n_loc = vec3d_make(cl * sin(s->lon_rad),
                                  sin(s->lat_rad),
                                  cl * cos(s->lon_rad));
-        double terr_h = sim_terrain_height_dir_m(s->body_idx, b->surface_type, b->radius_m, n_loc);
+        /* Seat recessed 3D crater flush with pre-carve bedrock elevation & local slope normal */
+        double base_h = sim_terrain_height_dir_base_m(s->body_idx, b->surface_type, b->radius_m, n_loc);
         Vec3d up_w = quatd_rotate_vec3(b->rot_quat, n_loc);
-        Vec3d site_pos_m = vec3d_add(b->pos_m, vec3d_scale(up_w, b->radius_m + terr_h + 0.18));
+        /* Seat crater rim flush with bedrock (-0.08m sink prevents any floating edge on slopes!) */
+        Vec3d site_pos_m = vec3d_add(b->pos_m, vec3d_scale(up_w, b->radius_m + base_h - 0.08));
         Vec3d rel = vec3d_sub(site_pos_m, cam_pos_m);
-        if (vec3d_dot(rel, rel) > 22000.0 * 22000.0) continue;
+        if (vec3d_dot(rel, rel) > 28000.0 * 28000.0) continue;
 
+        /* Align crater plane to host terrain slope so craters on crater walls/hills sit flush! */
+        Vec3d slope_n = sim_rb_terrain_normal_world(s->body_idx, b, n_loc, base_h);
         Vec3d pole = quatd_rotate_vec3(b->rot_quat, vec3d_make(0.0, 1.0, 0.0));
-        Vec3d east = vec3d_cross(pole, up_w);
+        Vec3d east = vec3d_cross(pole, slope_n);
         if (vec3d_len(east) < 1.0e-5) east = vec3d_make(1.0, 0.0, 0.0);
         else east = vec3d_norm(east);
-        Vec3d north = vec3d_norm(vec3d_cross(up_w, east));
-        Quatd q_site = sim_quatd_from_basis(north, up_w, east);
+        Vec3d north = vec3d_norm(vec3d_cross(slope_n, east));
+        Quatd q_site = sim_quatd_from_basis(north, slope_n, east);
 
-        float rad = (s->radius_m > 3.0f) ? s->radius_m : 14.0f;
-        float hy  = fminf(rad * 0.28f, 4.5f);
+        float rad = (s->radius_m > 3.0f) ? s->radius_m : 16.0f;
+        float hy  = (s->depth_m > 0.4f)  ? s->depth_m  : fminf(rad * 0.22f, 12.0f);
         Mat4f model = mat4f_mul(
             mat4f_mul(mat4f_translate((float)rel.x, (float)rel.y, (float)rel.z),
                       sim_mat4f_from_quatd(q_site)),
@@ -1617,26 +1728,32 @@ void craft_vk_draw_craters(const CraftVk *c,
         Vec3d l_loc = quatd_rotate_vec3(inv_q, sun_dir_w);
         Vec3d c_loc = quatd_rotate_vec3(inv_q, vec3d_sub(cam_pos_m, site_pos_m));
         double age_s = fmax(0.0, world->solar.sim_time_s - s->ut_s);
-        float ember = (float)exp(-age_s / 18.0);
+        float ember = (float)exp(-age_s / 24.0);
+        if (b->surface_type == SIM_SURF_VOLCANIC_IO) ember = fmaxf(ember, 0.82f);
+        if (b->surface_type == SIM_SURF_VENUS_CLOUD) ember = fmaxf(ember, 0.35f);
+        if (b->surface_type == SIM_SURF_ICE_EUROPA)  ember *= 0.12f;
 
         double rho = 0.0, patm = 0.0;
         sim_sample_atmosphere(s->body_idx, 0.0, &rho, &patm);
+        float atmo_vis = (b->surface_type == SIM_SURF_MARS_LIKE) ? sim_clampf((float)(patm / 0.006) * 0.50f, 0.0f, 0.55f)
+                       : ((b->atmo_height_m > 100.0) ? sim_clampf((float)patm, 0.0f, 1.0f) : 0.0f);
 
         SimCraftPush cpc = {0};
         memcpy(cpc.mvp, mvp.m, sizeof(cpc.mvp));
         cpc.light_dir[0] = (float)l_loc.x;
         cpc.light_dir[1] = (float)l_loc.y;
         cpc.light_dir[2] = (float)l_loc.z;
-        cpc.light_dir[3] = ember; /* Glowing hot embers in crater pit right after impact */
+        cpc.light_dir[3] = ember;
         cpc.cam_pos[0]   = (float)c_loc.x / rad;
         cpc.cam_pos[1]   = (float)c_loc.y / fmaxf(hy, 0.5f);
         cpc.cam_pos[2]   = (float)c_loc.z / rad;
-        cpc.cam_pos[3]   = 1.0f; /* Mode 1: ground/crater */
+        /* Mode >= 2.0: planetary-geology impact crater & rim boulders (surfType = floor(camPos.w - 1.5)) */
+        cpc.cam_pos[3]   = 2.0f + (float)b->surface_type;
         cpc.up_dir[0]    = 0.0f; cpc.up_dir[1] = 1.0f; cpc.up_dir[2] = 0.0f;
-        cpc.up_dir[3]    = sim_clampf((float)patm, 0.0f, 1.0f);
+        cpc.up_dir[3]    = atmo_vis;
         cpc.fx_params[0] = time_s;
-        cpc.fx_params[1] = 0.0f; /* No shadow map projection on distant impact craters */
-        cpc.fx_params[2] = 1.0f / (float)SIM_SHADOW_MAP_SIZE;
+        cpc.fx_params[1] = 0.0f;
+        cpc.fx_params[2] = (float)s->body_idx;
         cpc.fx_params[3] = 0.0022f;
 
         if (!bound) {
@@ -1703,7 +1820,11 @@ void craft_vk_draw_particles(const CraftVk *c,
 
     SimUnlitPush upc = {0};
     memcpy(upc.mvp, vp_local->m, sizeof(upc.mvp));
-    upc.tint[0] = 1.0f; upc.tint[1] = 1.0f; upc.tint[2] = 1.0f; upc.tint[3] = 1.0f;
+    upc.light_dir[0] = c->smoke_sun_view[0];
+    upc.light_dir[1] = c->smoke_sun_view[1];
+    upc.light_dir[2] = c->smoke_sun_view[2];
+    upc.light_dir[3] = c->smoke_sun_view[3];
+    upc.tint[0] = 1.0f; upc.tint[1] = 1.0f; upc.tint[2] = 1.0f;
 
     VkDeviceSize off = 0;
     vkCmdBindVertexBuffers(cmd, 0, 1, &c->particle_vb[f].buffer, &off);
@@ -1711,8 +1832,9 @@ void craft_vk_draw_particles(const CraftVk *c,
     uint32_t smoke_n = c->particle_smoke_count[f];
     uint32_t glow_n  = (c->particle_vert_count[f] > smoke_n) ? (c->particle_vert_count[f] - smoke_n) : 0U;
 
-    /* 1. Thick dark charcoal explosion smoke first */
+    /* 1. Volumetric 3D-lit smoke, launch steam, SRB trails & planetary dust (tint.a = -1.0) */
     if (smoke_n > 0 && c->smoke_pipeline) {
+        upc.tint[3] = -1.0f;
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, c->smoke_pipeline);
         vkCmdPushConstants(cmd, c->particle_pipe_layout,
                            VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
@@ -1720,8 +1842,9 @@ void craft_vk_draw_particles(const CraftVk *c,
         vkCmdDraw(cmd, smoke_n, 1, 0, 0);
     }
 
-    /* 2. Glowing orange-white fireball, sparks, pyro puffs & RCS cold gas on top */
+    /* 2. Incandescent fireballs, sparks, reentry plasma & glowing RCS jets (tint.a = -2.0) */
     if (glow_n > 0) {
+        upc.tint[3] = -2.0f;
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, c->particle_pipeline);
         vkCmdPushConstants(cmd, c->particle_pipe_layout,
                            VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,

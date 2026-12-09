@@ -17,7 +17,8 @@
 
 typedef enum {
     SIM_MENU_HIDDEN = 0,
-    SIM_MENU_MAIN,              /* Title + CONTINUE / WORLDS / VAB / MODS & PACKS / SETTINGS / QUIT */
+    SIM_MENU_MAIN,              /* Title + CONTINUE / MISSIONS / WORLDS / VAB / MODS / SETTINGS / QUIT */
+    SIM_MENU_MISSIONS,          /* Rovers (Moon/Mars/Europa), Stations (ISS/Gateway) & Orbital Scenarios */
     SIM_MENU_WORLDS,            /* Saved worlds manager + New World creator */
     SIM_MENU_MODS,              /* Installed mods [ON/OFF] + Texturepacks selector */
     SIM_MENU_SETTINGS           /* Video, Shadows, Bloom, Terrain, Pack & Audio volumes */
@@ -36,6 +37,7 @@ typedef enum {
     SIM_MENU_ACT_OPEN_VAB,      /* Jump straight into 3D VAB/SPH hangar */
     SIM_MENU_ACT_LOAD_WORLD,    /* Load menu->action_world_name */
     SIM_MENU_ACT_CREATE_WORLD,  /* Create & launch menu->action_world_name w/ new_difficulty */
+    SIM_MENU_ACT_LAUNCH_MISSION,/* Launch curated scenario menu->action_mission (Rovers, ISS, Stations) */
     SIM_MENU_ACT_SETTINGS_CHANGED,
     SIM_MENU_ACT_RELOAD_ASSETS, /* Mod or texturepack changed -> hot-reload textures/audio */
     SIM_MENU_ACT_QUIT
@@ -91,8 +93,9 @@ typedef struct {
     bool typing_world_name;
     SimDifficulty new_difficulty;
 
-    /* Output payload for LOAD_WORLD / CREATE_WORLD actions */
+    /* Output payload for LOAD_WORLD / CREATE_WORLD / LAUNCH_MISSION actions */
     char action_world_name[SIM_WORLD_NAME_MAX];
+    SimMissionId action_mission;
 
     /* Live 3D orbital background camera phase & autosave timer */
     double bg_orbit_angle_rad;

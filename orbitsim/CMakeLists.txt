@@ -747,7 +747,11 @@ file(WRITE "${SHADER_SRC_DIR}/vessel.vert" [=[
 #version 450
 
 layout(set = 0, binding = 0) uniform ShadowUBO {
-    mat4 lightMVP[2];
+    mat4 lightMVP[3];
+    vec4 plumeLightPad;
+    vec4 plumeLightTer;
+    vec4 plumeLightVes;
+    vec4 plumeColor;
 } uShadow;
 
 layout(push_constant) uniform CraftPC {
@@ -801,7 +805,7 @@ void main() {
     fragLocalPos = pos;
     fragUV = inUV;
 
-    int objIdx = (pc.camPos.w > 0.5) ? 1 : 0;
+    int objIdx = (pc.camPos.w > 0.5 && pc.camPos.w < 1.5) ? 1 : 0;
     vec4 sc = uShadow.lightMVP[objIdx] * vec4(pos, 1.0);
     fragShadowCoord = vec4(sc.xy * 0.5 + 0.5, sc.z, sc.w);
 }
@@ -811,7 +815,11 @@ file(WRITE "${SHADER_SRC_DIR}/vessel.frag" [=[
 #version 450
 
 layout(set = 0, binding = 0) uniform ShadowUBO {
-    mat4 lightMVP[2];
+    mat4 lightMVP[3];
+    vec4 plumeLightPad;
+    vec4 plumeLightTer;
+    vec4 plumeLightVes;
+    vec4 plumeColor;
 } uShadow;
 
 layout(set = 0, binding = 1) uniform sampler2D uAtlasAlbedo;
@@ -895,7 +903,7 @@ float evalShadowAdaptive(vec4 sc, float ndl, float camDist) {
     if (pc.fxParams.y < 0.5) {
         return 1.0;
     }
-    if (pc.camPos.w > 0.5 && dot(fragLocalPos.xz, fragLocalPos.xz) > 10000.0) {
+    if (pc.camPos.w > 0.5 && dot(fragLocalPos.xz, fragLocalPos.xz) > 36000.0) {
         return 1.0;
     }
     vec3 proj = sc.xyz / max(sc.w, 1e-5);
@@ -939,23 +947,85 @@ void main() {
     bool isMatteGround = false;
     vec3 emissive = vec3(0.0);
 
-    if (pc.camPos.w > 0.5 && fragTangent.w < -2.5) {
-        /* Charred explosion impact crater on planet surface (unit-radius mesh, soft outer blend) */
+    if (fragTangent.w < -3.8) {
+        /* Planetary Bedrock / Regolith / Cryo-Ice / Volcanic Boulder (rim blocks & flying 6-DOF rocks!) */
         isMatteGround = true;
-        float rNorm = clamp(fragUV.x, 0.0, 1.0);
-        float n1 = vnoise2(fragLocalPos.xz * 7.5 + vec2(fragUV.y * 5.0));
-        float n2 = vnoise2(fragLocalPos.xz * 22.0);
-        vec3 ashCore  = vec3(0.015, 0.013, 0.012);
-        vec3 scorchRim = vec3(0.068, 0.056, 0.044);
-        baseCol = mix(ashCore, scorchRim, smoothstep(0.32, 0.85, rNorm)) * (0.78 + 0.44 * n1);
-        nMap = normalize(vec3((n1 - 0.5) * 0.35, (n2 - 0.5) * 0.35, 1.0));
-        ormSample = vec4(mix(0.45, 1.0, rNorm), 0.94, 0.0, 0.0);
-        /* Subtle glowing hot embers in crater pit right after explosion (pc.lightDir.w = emberHeat) */
-        if (pc.lightDir.w > 0.02) {
-            float ember = exp(-rNorm * rNorm * 7.0) * smoothstep(0.42, 0.82, n2) * pc.lightDir.w;
-            emissive += vec3(2.8, 0.55, 0.06) * ember;
+        int stype = (pc.camPos.w > 1.5) ? int(floor(pc.camPos.w - 1.5))
+                                        : int(floor(-fragTangent.w - 4.5 + 0.5));
+        float n1 = vnoise2(fragLocalPos.xz * 4.5 + fragLocalPos.xy * 3.1);
+        float n2 = vnoise2(fragLocalPos.yz * 11.0 + vec2(1.7, 3.3));
+        float rockRough = 0.92;
+        if (stype == 4) {
+            baseCol = mix(vec3(0.11, 0.046, 0.024), vec3(0.42, 0.18, 0.075), n1) * (0.75 + 0.50 * n2);
+        } else if (stype == 7) {
+            baseCol = mix(vec3(0.24, 0.44, 0.58), vec3(0.76, 0.86, 0.94), n1 * 0.7 + n2 * 0.3);
+            rockRough = 0.24;
+        } else if (stype == 6) {
+            baseCol = mix(vec3(0.05, 0.04, 0.03), vec3(0.68, 0.52, 0.10), smoothstep(0.35, 0.82, n1));
+            float crack = smoothstep(0.72, 0.94, n2);
+            emissive += vec3(2.6, 0.42, 0.04) * crack * (0.45 + 0.55 * pc.lightDir.w);
+        } else if (stype == 3) {
+            baseCol = mix(vec3(0.08, 0.075, 0.068), vec3(0.22, 0.21, 0.19), n1) * (0.76 + 0.48 * n2);
+        } else if (stype == 2) {
+            baseCol = mix(vec3(0.12, 0.07, 0.03), vec3(0.34, 0.20, 0.09), n1) * (0.78 + 0.44 * n2);
+        } else {
+            baseCol = mix(vec3(0.065, 0.064, 0.062), vec3(0.26, 0.255, 0.248), n1) * (0.72 + 0.56 * n2);
         }
-        outAlpha = 1.0 - smoothstep(0.76, 0.99, rNorm + (n1 - 0.5) * 0.14);
+        nMap = normalize(vec3((n1 - 0.5) * 0.65, (n2 - 0.5) * 0.65, 1.0));
+        ormSample = vec4(0.78 + 0.22 * n1, rockRough, 0.0, 0.0);
+    } else if (pc.camPos.w > 0.5 && fragTangent.w < -2.5) {
+        /* Planetary-Geology Recessed 3D Impact Crater (rNorm in [0..1.68]: <1 pit, ~1 rim, >1 ejecta rays) */
+        isMatteGround = true;
+        int stype = (pc.camPos.w > 1.5) ? int(floor(pc.camPos.w - 1.5)) : 3;
+        float rNorm = clamp(fragUV.x, 0.0, 1.68);
+        float ang   = fragUV.y * 6.2831853;
+        float n1    = vnoise2(fragLocalPos.xz * 5.2 + vec2(ang * 1.1));
+        float n2    = vnoise2(fragLocalPos.xz * 17.5);
+        float rays  = 0.5 + 0.5 * sin(ang * 9.0 + n1 * 4.0) * cos(ang * 13.0 - n2 * 3.0);
+
+        vec3 pitCol, wallCol, ejectaCol;
+        float crRough = 0.94;
+        if (stype == 1) {
+            pitCol    = vec3(0.026, 0.026, 0.025);
+            wallCol   = vec3(0.240, 0.236, 0.230);
+            ejectaCol = vec3(0.320, 0.315, 0.308);
+        } else if (stype == 4) {
+            pitCol    = vec3(0.036, 0.020, 0.014);
+            wallCol   = vec3(0.340, 0.140, 0.055);
+            ejectaCol = vec3(0.520, 0.255, 0.115);
+        } else if (stype == 7) {
+            pitCol    = vec3(0.060, 0.220, 0.360);
+            wallCol   = vec3(0.380, 0.620, 0.780);
+            ejectaCol = vec3(0.760, 0.860, 0.940);
+            crRough   = 0.28;
+        } else if (stype == 6) {
+            pitCol    = vec3(0.035, 0.025, 0.020);
+            wallCol   = vec3(0.420, 0.240, 0.050);
+            ejectaCol = vec3(0.780, 0.600, 0.120);
+        } else if (stype == 2) {
+            pitCol    = vec3(0.030, 0.020, 0.015);
+            wallCol   = vec3(0.260, 0.145, 0.060);
+            ejectaCol = vec3(0.460, 0.290, 0.120);
+        } else {
+            pitCol    = vec3(0.014, 0.012, 0.011);
+            wallCol   = vec3(0.088, 0.068, 0.048);
+            ejectaCol = vec3(0.125, 0.105, 0.078);
+        }
+
+        vec3 c0 = mix(pitCol, wallCol, smoothstep(0.20, 0.88, rNorm));
+        baseCol = mix(c0, ejectaCol, smoothstep(0.84, 1.24, rNorm) * (0.55 + 0.45 * rays))
+                  * (0.74 + 0.52 * mix(n1, n2, 0.45));
+        nMap = normalize(vec3((n1 - 0.5) * 0.52, (n2 - 0.5) * 0.52, 1.0));
+        ormSample = vec4(mix(0.32, 1.0, smoothstep(0.0, 1.05, rNorm)), crRough, 0.0, 0.0);
+
+        if (pc.lightDir.w > 0.02) {
+            float pitMask = exp(-rNorm * rNorm * ((stype == 6) ? 3.8 : 7.5));
+            float crackM  = (stype == 6) ? smoothstep(0.22, 0.72, n2) : smoothstep(0.44, 0.84, n2);
+            vec3 glowC    = (stype == 7) ? vec3(0.4, 0.85, 1.2) : vec3(3.1, 0.58, 0.06);
+            emissive += glowC * pitMask * crackM * pc.lightDir.w;
+        }
+        float rayExt = 1.18 + 0.42 * rays;
+        outAlpha = 1.0 - smoothstep(rayExt - 0.34, rayExt + 0.08, rNorm + (n1 - 0.5) * 0.16);
         if (outAlpha < 0.01) discard;
     } else if (pc.camPos.w > 0.5 && fragTangent.w < -1.5) {
         /* World-space tiled reinforced concrete launchpad apron & crawlerway stub (6.5 m slabs) */
@@ -1067,9 +1137,15 @@ void main() {
     float atmoF = clamp(pc.upDir.w, 0.0, 1.0);
     float daySun = smoothstep(-0.18, 0.28, dot(U, L));
 
-    vec3 skyAmb = mix(vec3(0.008, 0.011, 0.018), vec3(0.18, 0.34, 0.62) * daySun, atmoF);
-    vec3 earthshine = vec3(0.095, 0.175, 0.320) * daySun;
-    vec3 gndAmb = mix(earthshine, vec3(0.12, 0.14, 0.09) * daySun, atmoF);
+    int cStype = (pc.camPos.w > 1.5) ? int(floor(pc.camPos.w - 1.5))
+                                     : ((fragTangent.w < -3.8) ? int(floor(-fragTangent.w - 4.5 + 0.5)) : 3);
+    vec3 skyDay = (cStype == 4) ? vec3(0.22, 0.105, 0.050)
+                : ((cStype == 2) ? vec3(0.32, 0.21, 0.08) : vec3(0.18, 0.34, 0.62));
+    vec3 gndDay = (cStype == 4) ? vec3(0.10, 0.045, 0.022) : vec3(0.12, 0.14, 0.09);
+    vec3 vacSky = isMatteGround ? vec3(0.004, 0.004, 0.005) : vec3(0.008, 0.011, 0.018);
+    vec3 vacGnd = isMatteGround ? vec3(0.002, 0.002, 0.003) : (vec3(0.095, 0.175, 0.320) * daySun);
+    vec3 skyAmb = mix(vacSky, skyDay * daySun, atmoF);
+    vec3 gndAmb = mix(vacGnd, gndDay * daySun, atmoF);
     vec3 hemiAmb = mix(gndAmb, skyAmb, upDot);
     vec3 sunRadiance = vec3(3.15, 3.02, 2.82);
 
@@ -1101,10 +1177,31 @@ void main() {
         col = direct + ambient + emissive;
     }
 
+    /* Dynamic Engine Fire Point-Light illuminating launchpad concrete/tower & lower rocket hull! */
+    float plInt = uShadow.plumeLightPad.w;
+    if (plInt > 0.02 && pc.camPos.w < 1.5) {
+        vec3 plPos = (pc.camPos.w > 0.5) ? uShadow.plumeLightPad.xyz : uShadow.plumeLightVes.xyz;
+        float plRad = max(uShadow.plumeLightTer.w, 20.0);
+        vec3 toPl = plPos - fragLocalPos;
+        float d2 = dot(toPl, toPl);
+        if (d2 < plRad * plRad * 2.2) {
+            float d = sqrt(max(d2, 0.25));
+            vec3 Lp = toPl / d;
+            float att = clamp(1.0 - d / (plRad * 1.45), 0.0, 1.0);
+            att = (att * att) / (1.0 + d2 * 0.0085);
+            /* Soft wrap diffuse so nozzles, legs & flame trench glow realistically */
+            float wrapN = clamp((dot(N, Lp) + 0.35) / 1.35, 0.0, 1.0);
+            float hullMul = (pc.camPos.w <= 0.5) ? 0.65 : 1.15;
+            col += baseCol * uShadow.plumeColor.rgb * (plInt * att * wrapN * hullMul);
+        }
+    }
+
     if (pc.camPos.w > 0.5 && atmoF > 0.01) {
-        float fog = 1.0 - exp(-camDist * 0.000085 * atmoF);
-        vec3 fogCol = mix(vec3(0.02, 0.03, 0.06), vec3(0.36, 0.56, 0.80), daySun);
-        col = mix(col, fogCol, clamp(fog, 0.0, 0.82));
+        float fog = 1.0 - exp(-camDist * 0.000022 * atmoF);
+        vec3 fogDay = (cStype == 4) ? vec3(0.60, 0.31, 0.16)
+                    : ((cStype == 2) ? vec3(0.68, 0.46, 0.18) : vec3(0.36, 0.56, 0.80));
+        vec3 fogCol = mix(vec3(0.018, 0.020, 0.032), fogDay, daySun);
+        col = mix(col, fogCol, clamp(fog, 0.0, 0.72));
     }
 
     outColor = vec4(acesToneMap(col), outAlpha);
@@ -1114,6 +1211,14 @@ void main() {
 
 file(WRITE "${SHADER_SRC_DIR}/terrain.vert" [=[
 #version 450
+
+layout(set = 0, binding = 0) uniform ShadowUBO {
+    mat4 lightMVP[3];
+    vec4 plumeLightPad;
+    vec4 plumeLightTer;
+    vec4 plumeLightVes;
+    vec4 plumeColor;
+} uShadow;
 
 layout(push_constant) uniform CraftPC {
     mat4 mvp;
@@ -1125,13 +1230,14 @@ layout(push_constant) uniform CraftPC {
 
 layout(location = 0) in vec3 inPos;
 layout(location = 1) in vec3 inNormal;
-layout(location = 2) in vec4 inTangent; /* xy = patch-consistent planet-fixed meters (mod 8192), w = -4 - biome */
+layout(location = 2) in vec4 inTangent; /* xy = planet-fixed meters, z = 3D horizon sunVis, w = -4 - biome */
 layout(location = 3) in vec2 inUV;
 
 layout(location = 0) out vec3 fragNormal;
 layout(location = 1) out vec4 fragTangent;
 layout(location = 2) out vec3 fragLocalPos;
 layout(location = 3) out vec2 fragUV;
+layout(location = 4) out vec4 fragShadowCoord;
 
 void main() {
     gl_Position = pc.mvp * vec4(inPos, 1.0);
@@ -1139,12 +1245,24 @@ void main() {
     fragTangent = inTangent;
     fragLocalPos = inPos;
     fragUV = inUV;
+
+    vec4 sc = uShadow.lightMVP[2] * vec4(inPos, 1.0);
+    fragShadowCoord = vec4(sc.xy * 0.5 + 0.5, sc.z, sc.w);
 }
 ]=])
 
 file(WRITE "${SHADER_SRC_DIR}/terrain.frag" [=[
 #version 450
 
+layout(set = 0, binding = 0) uniform ShadowUBO {
+    mat4 lightMVP[3];
+    vec4 plumeLightPad;
+    vec4 plumeLightTer;
+    vec4 plumeLightVes;
+    vec4 plumeColor;
+} uShadow;
+
+layout(set = 0, binding = 4) uniform sampler2DShadow uShadowMap;
 layout(set = 0, binding = 5) uniform sampler2D uTerrainDetail; /* 512x512 REPEAT micro regolith/boulders */
 layout(set = 0, binding = 6) uniform sampler2D uTerrainMacro;  /* 512x512 REPEAT macro Apollo craters/ridges */
 
@@ -1160,6 +1278,7 @@ layout(location = 0) in vec3 fragNormal;
 layout(location = 1) in vec4 fragTangent; /* xy = planet-fixed wrapped (u,v) m, z = 3D horizon sunVis, w = -4 - biome */
 layout(location = 2) in vec3 fragLocalPos;
 layout(location = 3) in vec2 fragUV;      /* x = signed elev_m, y = radial_norm [0..1] */
+layout(location = 4) in vec4 fragShadowCoord;
 
 layout(location = 0) out vec4 outColor;
 
@@ -1169,6 +1288,25 @@ const mat2 ROT_M23 = mat2( 0.9205049,  0.3907311, -0.3907311,  0.9205049);
 
 vec3 acesToneMap(vec3 x) {
     return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
+}
+
+/* Crisp 4-tap PCF rocket/debris shadow directly on Moon, Mars & Earth 3D craters! */
+float evalTerrainShadow(vec4 sc, float ndl) {
+    if (uShadow.plumeLightVes.w < 0.5 || ndl <= 0.01) return 1.0;
+    vec3 proj = sc.xyz / max(sc.w, 1e-5);
+    if (proj.x <= 0.002 || proj.x >= 0.998 || proj.y <= 0.002 || proj.y >= 0.998 || proj.z <= 0.0 || proj.z >= 1.0) {
+        return 1.0;
+    }
+    float edge = min(min(proj.x, 1.0 - proj.x), min(proj.y, 1.0 - proj.y));
+    float fade = smoothstep(0.0, 0.07, edge);
+    float bias = max(0.0026 * (1.0 - ndl), 0.00075);
+    float d = proj.z - bias;
+    vec2 h = vec2(uShadow.plumeColor.w * 0.70);
+    float s0 = texture(uShadowMap, vec3(proj.xy + vec2(-h.x, -h.y), d));
+    float s1 = texture(uShadowMap, vec3(proj.xy + vec2( h.x, -h.y), d));
+    float s2 = texture(uShadowMap, vec3(proj.xy + vec2(-h.x,  h.y), d));
+    float s3 = texture(uShadowMap, vec3(proj.xy + vec2( h.x,  h.y), d));
+    return mix(1.0, (s0 + s1 + s2 + s3) * 0.25, fade);
 }
 
 void main() {
@@ -1268,13 +1406,14 @@ void main() {
     bool isVacuumDust = false;
 
     if (surfType == 3) {
-        if (elevM < -0.1) {
-            float depthN = clamp(-elevM / 900.0, 0.0, 1.0);
+        if (elevM < -9999.0) {
+            float wDepth = max(-elevM - 10000.0, 0.0);
+            float depthN = clamp(wDepth / 900.0, 0.0, 1.0);
             vec2 tShift = vec2(pc.fxParams.x * 0.025, -pc.fxParams.x * 0.016);
             vec4 wv = texture(uTerrainDetail, pPlan * (1.0 / 96.0) + tShift);
             baseCol = mix(vec3(0.016, 0.115, 0.215), vec3(0.005, 0.028, 0.095), smoothstep(0.02, 0.65, depthN))
                       * (0.88 + 0.24 * wv.a);
-            float foam = smoothstep(14.0, 0.5, -elevM) * smoothstep(0.56, 0.84, wv.a);
+            float foam = smoothstep(14.0, 0.5, wDepth) * smoothstep(0.56, 0.84, wv.a);
             baseCol = mix(baseCol, vec3(0.68, 0.76, 0.82), foam * 0.50);
             gradUV = (wv.rg * 2.0 - 1.0) * 0.22;
             specAmt = 0.72;
@@ -1372,9 +1511,11 @@ void main() {
     float atmoF  = clamp(pc.upDir.w, 0.0, 1.0);
     float daySun = smoothstep(-0.14, 0.24, dot(U, L));
 
+    float craftShadow = evalTerrainShadow(fragShadowCoord, max(rawNdl, 0.0));
+
     vec3 col;
     if (isVacuumDust) {
-        float totalShadow = smoothstep(-0.025, 0.040, rawNdl) * sunVis * microShadow;
+        float totalShadow = smoothstep(-0.025, 0.040, rawNdl) * sunVis * microShadow * craftShadow;
         float litNdl = ndl * totalShadow;
         float ls = (litNdl / max(litNdl + ndv * 0.68, 0.08)) * smoothstep(0.0, 0.07, litNdl);
         float diff = (surfType == 1) ? mix(litNdl, ls, 0.58) : litNdl;
@@ -1397,7 +1538,7 @@ void main() {
             gndAmb = mix(vec3(0.012, 0.014, 0.016), vec3(0.11, 0.13, 0.09) * daySun, atmoF);
         }
         vec3 hemiAmb = mix(gndAmb, skyAmb, dot(N, U) * 0.5 + 0.5);
-        float totalShadow = smoothstep(-0.04, 0.06, rawNdl) * mix(0.24, 1.0, sunVis * microShadow);
+        float totalShadow = smoothstep(-0.04, 0.06, rawNdl) * mix(0.24, 1.0, sunVis * microShadow) * craftShadow;
         col = baseCol * (vec3(3.20, 3.06, 2.86) * (ndl * totalShadow * INV_PI) * microAO + hemiAmb * microAO) + emissive;
     }
 
@@ -1412,6 +1553,22 @@ void main() {
         float f1 = 1.0 - max(dot(N, V), 0.0);
         float f2 = f1 * f1;
         col += vec3(1.0, 0.96, 0.90) * (sp * specAmt * (0.35 + 0.65 * f2 * f2) * ndl * sunVis);
+    }
+
+    /* Dynamic Engine Fire Point-Light directly illuminating craters, lunar dust & Mars rocks underneath! */
+    float plInt = uShadow.plumeLightPad.w;
+    if (plInt > 0.02) {
+        vec3 toPl = uShadow.plumeLightTer.xyz - fragLocalPos;
+        float plRad = max(uShadow.plumeLightTer.w, 22.0);
+        float d2 = dot(toPl, toPl);
+        if (d2 < plRad * plRad * 2.5) {
+            float d = sqrt(max(d2, 0.4));
+            vec3 Lp = toPl / d;
+            float att = clamp(1.0 - d / (plRad * 1.55), 0.0, 1.0);
+            att = (att * att) / (1.0 + d2 * 0.0055);
+            float ndp = clamp((dot(N, Lp) + 0.25) / 1.25, 0.0, 1.0);
+            col += baseCol * uShadow.plumeColor.rgb * (plInt * att * ndp * 1.45) * microAO;
+        }
     }
 
     if (atmoF > 0.01) {
@@ -1517,24 +1674,34 @@ void main() {
     float tailFade = pow(1.0 - axial, mix(1.15, 2.35, layer));
     float shape = headFade * tailFade * edge * (0.64 + 0.56 * turb);
 
-    /* Sea-level RP-1/LOX incandescent golden-white vs vacuum ionized cyan-violet expansion */
-    vec3 slCore   = vec3(2.85, 2.55, 2.15);
-    vec3 slMid    = vec3(2.45, 0.96, 0.20);
-    vec3 slOuter  = vec3(1.50, 0.30, 0.04);
+    bool isSRB = (pc.camPos.w < 0.0);
 
-    vec3 vacCore  = vec3(1.45, 1.95, 3.00);
-    vec3 vacMid   = vec3(0.42, 0.68, 2.30);
-    vec3 vacOuter = vec3(0.36, 0.16, 1.20);
+    /* Authentic rocket exhaust spectra:
+     *   - SRB: blinding white-yellow aluminum-oxide core + fiery amber skirt
+     *   - Sea-level RP-1/LOX: incandescent white-gold throat + vivid Mach diamonds + orange-red outer shear
+     *   - Vacuum hydrolox/hypergolic: translucent wide blue-violet/white ionized bell */
+    vec3 slCore   = isSRB ? vec3(3.60, 3.20, 2.55) : vec3(3.10, 2.65, 2.05);
+    vec3 slMid    = isSRB ? vec3(2.90, 1.55, 0.38) : vec3(2.55, 0.96, 0.18);
+    vec3 slOuter  = isSRB ? vec3(1.90, 0.55, 0.08) : vec3(1.60, 0.28, 0.03);
 
-    vec3 cCore  = mix(vacCore,  slCore,  pAtm);
-    vec3 cMid   = mix(vacMid,   slMid,   pAtm);
-    vec3 cOuter = mix(vacOuter, slOuter, pAtm);
+    vec3 vacCore  = vec3(1.75, 2.15, 3.10);
+    vec3 vacMid   = vec3(0.52, 0.78, 2.40);
+    vec3 vacOuter = vec3(0.42, 0.18, 1.30);
 
-    vec3 col = mix(cCore, cMid, smoothstep(0.0, 0.52, layer + axial * 0.44));
-    col = mix(col, cOuter, smoothstep(0.42, 1.0, layer + axial * 0.48));
-    col += mix(vec3(1.1, 1.5, 2.6), vec3(2.9, 2.1, 1.2), pAtm) * (diamonds * 1.85 + throatGlow * 0.95);
+    float specMix = isSRB ? max(pAtm, 0.85) : pAtm;
+    vec3 cCore  = mix(vacCore,  slCore,  specMix);
+    vec3 cMid   = mix(vacMid,   slMid,   specMix);
+    vec3 cOuter = mix(vacOuter, slOuter, specMix);
 
-    float intensity = shape * (0.35 + 0.90 * thr) * mix(1.08, 0.40, layer) * mix(0.58, 1.05, pAtm);
+    /* Smooth radial silhouette + high-frequency supersonic shear flicker */
+    float coreT = smoothstep(0.0, 0.48, layer + axial * 0.42);
+    float outT  = smoothstep(0.38, 0.96, layer + axial * 0.46);
+    vec3 col = mix(cCore, cMid, coreT);
+    col = mix(col, cOuter, outT);
+    float dBoost = isSRB ? 0.65 : 2.15;
+    col += mix(vec3(1.2, 1.6, 2.7), vec3(3.2, 2.3, 1.25), specMix) * (diamonds * dBoost + throatGlow * 1.15);
+
+    float intensity = shape * (0.38 + 0.95 * thr) * mix(1.12, 0.36, layer) * mix(0.60, 1.12, specMix);
     outColor = vec4(col * intensity, 1.0);
 }
 ]=])
@@ -1554,11 +1721,13 @@ layout(location = 2) in vec3 inColor;
 
 layout(location = 0) out vec3 fragColor;
 layout(location = 1) out vec3 fragLocalPos;
+layout(location = 2) out vec3 fragNormal;
 
 void main() {
     gl_Position = pc.mvp * vec4(inPos, 1.0);
     fragColor = inColor;
     fragLocalPos = inPos;
+    fragNormal = inNormal;
 }
 ]=])
 
@@ -1573,6 +1742,7 @@ layout(push_constant) uniform UnlitPC {
 
 layout(location = 0) in vec3 fragColor;
 layout(location = 1) in vec3 fragLocalPos;
+layout(location = 2) in vec3 fragNormal;
 
 layout(location = 0) out vec4 outColor;
 
@@ -1581,6 +1751,47 @@ vec3 acesToneMap(vec3 x) {
 }
 
 void main() {
+    /* Mode A: Volumetric 3D-lit billowing smoke / steam / lunar & Martian dust (tint.a ~ -1.0) */
+    if (pc.tint.a < -0.5 && pc.tint.a > -1.5) {
+        vec2 uv = fragNormal.xy;
+        float r2 = dot(uv, uv);
+        if (r2 >= 1.0) discard;
+
+        /* Organic billowing cloud silhouette (ZERO polygon edges, ZERO loops -> 60 FPS V3D!) */
+        float ang = atan(uv.y, uv.x);
+        float w1 = sin(ang * 3.0 + uv.x * 2.4) * cos(ang * 2.0 - uv.y * 2.8);
+        float w2 = sin(uv.x * 5.2 - uv.y * 4.7) * 0.5 + 0.5;
+        float rEff = sqrt(r2) - w1 * 0.12 - (w2 - 0.5) * 0.08;
+        float puff = smoothstep(0.96, 0.22, rEff);
+        float alpha = puff * clamp(fragNormal.z, 0.0, 1.0);
+        if (alpha < 0.01) discard;
+
+        /* True 3D spherical hemisphere cloud lighting facing the Sun */
+        float nz = sqrt(max(1.0 - r2, 0.06));
+        vec3 Np = normalize(vec3(uv.x + w1 * 0.22, uv.y - w1 * 0.18, nz));
+        vec3 Lv = normalize(pc.lightDir.xyz + vec3(0.0, 0.0, 0.001));
+        float wrapLit = clamp(dot(Np, Lv) * 0.52 + 0.62, 0.22, 1.18);
+        /* Soft self-shadowed cloud core + bright sunlit billowing edge */
+        float densityShade = mix(0.84, 1.08, w2);
+
+        vec3 baseLin = pow(clamp(fragColor, 0.0, 1.0), vec3(2.2));
+        vec3 litCol = acesToneMap(baseLin * wrapLit * densityShade * 1.15);
+        outColor = vec4(litCol, alpha);
+        return;
+    }
+
+    /* Mode B: Incandescent fireball, spark, reentry plasma & cold-gas RCS glow (tint.a < -1.5) */
+    if (pc.tint.a <= -1.5) {
+        vec2 uv = fragNormal.xy;
+        float r2 = dot(uv, uv);
+        if (r2 >= 1.0) discard;
+        float core = exp(-r2 * 3.6) * (1.0 - r2);
+        vec3 col = pow(clamp(fragColor, 0.0, 1.0), vec3(2.2)) * (core * 1.55);
+        outColor = vec4(col, 1.0);
+        return;
+    }
+
+    /* Standard Unlit Solid / Lines / Saturn Rings / Orion IVA Emissives */
     vec3 col = pow(clamp(fragColor, 0.0, 1.0), vec3(2.2)) * pc.tint.rgb;
     if (pc.lightDir.w > 0.5) {
         vec3 L = normalize(pc.lightDir.xyz);

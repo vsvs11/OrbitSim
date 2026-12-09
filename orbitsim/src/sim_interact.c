@@ -230,7 +230,7 @@ void sim_cam_ctrl_zoom(SimCamController *c, double wheel_y) {
     } else {
         if (wheel_y > 0.0) c->orbit_dist_m *= 0.86;
         if (wheel_y < 0.0) c->orbit_dist_m *= 1.16;
-        if (c->orbit_dist_m < 10.0)   c->orbit_dist_m = 10.0;
+        if (c->orbit_dist_m < 4.5)    c->orbit_dist_m = 4.5;
         if (c->orbit_dist_m > 4500.0) c->orbit_dist_m = 4500.0;
     }
 }
@@ -341,7 +341,8 @@ void sim_cam_ctrl_compute_view(const SimCamController *c, const SimWorld *w,
     if (clamped_pan < pan_lo) clamped_pan = pan_lo;
     if (clamped_pan > pan_hi) clamped_pan = pan_hi;
     Vec3d nose_w = quatd_rotate_vec3(v->att, vec3d_make(0.0, 1.0, 0.0));
-    Vec3d target_m = vec3d_add(v->pos_m, vec3d_scale(nose_w, active_h * 0.42 + clamped_pan));
+    double tgt_h = v->is_rover ? 1.15 : (active_h * 0.42);
+    Vec3d target_m = vec3d_add(v->pos_m, vec3d_scale(nose_w, tgt_h + clamped_pan));
 
     /* Subtle tactile buffeting shake during reentry plasma, Max-Q, liftoff & impacts */
     if (!w->solar.paused && w->cam_shake_amp > 0.015) {
@@ -377,8 +378,23 @@ void sim_cam_ctrl_compute_view(const SimCamController *c, const SimWorld *w,
         vec3d_scale(east,  c->orbit_dist_m * cp * sin(c->orbit_yaw)),
         vec3d_add(vec3d_scale(up, c->orbit_dist_m * sin(c->orbit_pitch)),
                   vec3d_scale(north, c->orbit_dist_m * cp * cos(c->orbit_yaw))));
-    *out_cam_pos_m = vec3d_add(target_m, off);
-    *out_view_mat = mat4f_look_dir_origin(vec3d_sub(target_m, *out_cam_pos_m), up);
+    Vec3d cp_m = vec3d_add(target_m, off);
+    const SimCelestialBody *cb = &w->solar.bodies[v->soi_body];
+    if (sim_body_is_solid(cb->surface_type) && v->altitude_m < 5000.0) {
+        Vec3d crel = vec3d_sub(cp_m, cb->pos_m);
+        double cr = vec3d_len(crel);
+        if (cr > 100.0 && cr < cb->radius_m + 5200.0) {
+            Vec3d cu_w = vec3d_scale(crel, 1.0 / cr);
+            Vec3d cu_l = quatd_rotate_vec3(sim_quatd_conj(cb->rot_quat), cu_w);
+            double gh = sim_terrain_height_dir_m(v->soi_body, cb->surface_type, cb->radius_m, cu_l);
+            double min_cr = cb->radius_m + gh + 1.25;
+            if (cr < min_cr) {
+                cp_m = vec3d_add(cb->pos_m, vec3d_scale(cu_w, min_cr));
+            }
+        }
+    }
+    *out_cam_pos_m = cp_m;
+    *out_view_mat = mat4f_look_dir_origin(vec3d_sub(target_m, cp_m), up);
 }
 
 /* ============================================================================

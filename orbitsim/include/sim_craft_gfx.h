@@ -54,9 +54,13 @@ typedef struct {
     float light_mvp[16];
 } SimShadowPush;
 
-/* 128 bytes: craft scene UBO holding light-space MVPs for rocket (0) and pad (1) */
+/* 256 bytes std140: craft & terrain shadow MVPs + dynamic engine plume point-light */
 typedef struct {
-    float light_mvp[2][16];
+    float light_mvp[3][16];    /* [0]=active rocket, [1]=launchpad, [2]=local planetary terrain */
+    float plume_light_pad[4];  /* xyz = plume light pos (pad-local m),     w = intensity [0..3] */
+    float plume_light_ter[4];  /* xyz = plume light pos (terrain-local m), w = radius_m */
+    float plume_light_ves[4];  /* xyz = plume light pos (rocket-local m),  w = terrainShadowOn [0/1] */
+    float plume_color[4];      /* rgb = engine fire color,                 w = 1/SIM_SHADOW_MAP_SIZE */
 } SimCraftShadowUBO;
 
 /* 128 bytes exact: main PBR craft push constant */
@@ -155,11 +159,14 @@ static inline Mat4f sim_mat4f_ortho_vk(float half_extent, float znear, float zfa
     return r;
 }
 
-static inline void sim_shadow_build_matrices(Vec3d sun_dir_w, Vec3d anchor_pos_m,
-                                             Vec3d rocket_pos_m, Quatd rocket_att,
-                                             Vec3d pad_pos_m, Quatd pad_att,
-                                             double half_extent_m, double depth_span_m,
-                                             SimCraftShadowUBO *out_ubo) {
+static inline void sim_shadow_build_matrices_ex(Vec3d sun_dir_w, Vec3d anchor_pos_m,
+                                                Vec3d rocket_pos_m, Quatd rocket_att,
+                                                Vec3d pad_pos_m, Quatd pad_att,
+                                                bool has_terrain, Vec3d ter_pos_m, Quatd ter_att,
+                                                double half_extent_m, double depth_span_m,
+                                                SimCraftShadowUBO *out_ubo,
+                                                Vec3d *out_light_eye_m, Mat4f *out_light_vp) {
+    memset(out_ubo, 0, sizeof(*out_ubo));
     Vec3d L = vec3d_norm(sun_dir_w);
     if (vec3d_len(L) < 0.5) L = vec3d_make(0.0, 1.0, 0.0);
 
@@ -180,7 +187,7 @@ static inline void sim_shadow_build_matrices(Vec3d sun_dir_w, Vec3d anchor_pos_m
     Mat4f lp = sim_mat4f_ortho_vk((float)half_extent_m, 1.0f, (float)depth_span_m);
     Mat4f lvp = mat4f_mul(lp, lv);
 
-    /* Object 0: Rocket (relative to snapped light_eye in double precision) */
+    /* Object 0: Active Rocket */
     Vec3d r_rel = vec3d_sub(rocket_pos_m, light_eye);
     Mat4f r_mod = mat4f_mul(mat4f_translate((float)r_rel.x, (float)r_rel.y, (float)r_rel.z),
                             sim_mat4f_from_quatd(rocket_att));
@@ -193,6 +200,32 @@ static inline void sim_shadow_build_matrices(Vec3d sun_dir_w, Vec3d anchor_pos_m
                             sim_mat4f_from_quatd(pad_att));
     Mat4f p_lmvp = mat4f_mul(lvp, p_mod);
     memcpy(out_ubo->light_mvp[1], p_lmvp.m, sizeof(p_lmvp.m));
+
+    /* Object 2: Local 3D Planetary Terrain Patch (real rocket shadows on Moon/Mars/Earth/etc.!) */
+    if (has_terrain) {
+        Vec3d t_rel = vec3d_sub(ter_pos_m, light_eye);
+        Mat4f t_mod = mat4f_mul(mat4f_translate((float)t_rel.x, (float)t_rel.y, (float)t_rel.z),
+                                sim_mat4f_from_quatd(ter_att));
+        Mat4f t_lmvp = mat4f_mul(lvp, t_mod);
+        memcpy(out_ubo->light_mvp[2], t_lmvp.m, sizeof(t_lmvp.m));
+    } else {
+        Mat4f id = mat4f_identity();
+        memcpy(out_ubo->light_mvp[2], id.m, sizeof(id.m));
+    }
+
+    out_ubo->plume_color[3] = 1.0f / (float)SIM_SHADOW_MAP_SIZE;
+    if (out_light_eye_m) *out_light_eye_m = light_eye;
+    if (out_light_vp)    *out_light_vp    = lvp;
+}
+
+static inline void sim_shadow_build_matrices(Vec3d sun_dir_w, Vec3d anchor_pos_m,
+                                             Vec3d rocket_pos_m, Quatd rocket_att,
+                                             Vec3d pad_pos_m, Quatd pad_att,
+                                             double half_extent_m, double depth_span_m,
+                                             SimCraftShadowUBO *out_ubo) {
+    sim_shadow_build_matrices_ex(sun_dir_w, anchor_pos_m, rocket_pos_m, rocket_att,
+                                 pad_pos_m, pad_att, false, pad_pos_m, pad_att,
+                                 half_extent_m, depth_span_m, out_ubo, NULL, NULL);
 }
 
 /* ============================================================================
@@ -1191,6 +1224,293 @@ static inline void sim_craft_add_radial_decoupler(SimCraftMesh *m, float cx, flo
     sim_craft_add_strut(m, p_hi, q_hi, rad_m * 0.24f, 6, SIM_TILE_INTERSTAGE);
 }
 
+
+/* Faceted angular 3D planetary rock / cryo-ice / volcanic boulder (tagged tangent.w = -4.5 - surfType) */
+static inline void sim_craft_add_rock_boulder(SimCraftMesh *m, float cx, float cy, float cz,
+                                              float rx, float ry, float rz,
+                                              uint32_t seed, int surf_type) {
+    const uint32_t stacks = 5U;
+    const uint32_t slices = 9U;
+    uint32_t base = m->vertex_count;
+    float tag_w = -4.5f - (float)surf_type;
+
+    for (uint32_t iy = 0; iy <= stacks; ++iy) {
+        float v = (float)iy / (float)stacks;
+        float theta = v * (float)SIM_PI;
+        float st = sinf(theta), ct = cosf(theta);
+        for (uint32_t ix = 0; ix <= slices; ++ix) {
+            uint32_t ix_w = (ix == slices) ? 0U : ix;
+            float u = (float)ix_w / (float)slices;
+            float phi = u * (float)(2.0 * SIM_PI);
+            float dx = st * cosf(phi);
+            float dy = ct;
+            float dz = st * sinf(phi);
+
+            /* Angular multi-frequency rock faceting unique per boulder seed */
+            float ph1 = (float)(seed & 63U) * 0.37f;
+            float ph2 = (float)((seed >> 6) & 63U) * 0.51f;
+            float n = 0.76f
+                    + 0.16f * sinf(dx * 3.2f + dy * 2.5f + ph1) * cosf(dz * 2.9f - ph2)
+                    + 0.12f * cosf(dx * 5.4f - dz * 4.7f + ph2)
+                    + 0.08f * sinf(dy * 6.8f + ph1);
+            if (dy < -0.35f) n *= 0.78f; /* Slightly flatter base so boulders seat naturally */
+
+            SimCraftVertex *vt = &m->vertices[m->vertex_count++];
+            vt->pos[0] = cx + dx * rx * n;
+            vt->pos[1] = cy + dy * ry * n;
+            vt->pos[2] = cz + dz * rz * n;
+            vt->normal[0] = dx;
+            vt->normal[1] = dy;
+            vt->normal[2] = dz;
+            vt->tangent[0] = -sinf(phi);
+            vt->tangent[1] = 0.0f;
+            vt->tangent[2] = cosf(phi);
+            vt->tangent[3] = tag_w;
+            vt->uv[0] = u;
+            vt->uv[1] = v;
+        }
+    }
+
+    for (uint32_t iy = 0; iy < stacks; ++iy) {
+        for (uint32_t ix = 0; ix < slices; ++ix) {
+            uint32_t a = base + iy * (slices + 1U) + ix;
+            uint32_t b = a + (slices + 1U);
+            m->indices[m->index_count++] = a;
+            m->indices[m->index_count++] = b + 1U;
+            m->indices[m->index_count++] = a + 1U;
+            m->indices[m->index_count++] = a;
+            m->indices[m->index_count++] = b;
+            m->indices[m->index_count++] = b + 1U;
+        }
+    }
+}
+
+/* Twisted, charred 3D rocket hull wreckage fragments (4 distinct structural silhouettes) */
+static inline void sim_craft_add_wreck_chunk(SimCraftMesh *m, const SimPartSpec *p) {
+    int variant = ((int)p->top_radius_m) & 3;
+    float r = fmaxf(p->radius_m, 0.55f);
+    float h = fmaxf(p->height_m, 0.90f);
+    SimCraftTileId hull_tile = (p->color[0] > 0.75f && p->color[1] < 0.55f) ? SIM_TILE_ORANGE
+                             : ((p->color[0] < 0.30f) ? SIM_TILE_INTERSTAGE : SIM_TILE_HULL_WHITE);
+
+    if (variant == 0) {
+        /* 0: Crushed rocket engine bell + torn turbopump manifold & bent pipes */
+        sim_craft_add_parabolic_nozzle_tvc(m, 0.0f, 0.0f, 0.0f, r * 0.85f, h * 0.78f, 12, 0.22f, -0.18f);
+        sim_craft_add_box(m, 0.12f * r, h * 0.82f, -0.08f * r, r * 1.15f, h * 0.26f, r * 0.95f, SIM_TILE_INTERSTAGE);
+        Vec3f p0 = { -r * 0.6f, h * 0.3f, 0.2f * r }, p1 = { r * 0.7f, h * 0.98f, -0.35f * r };
+        sim_craft_add_strut(m, p0, p1, r * 0.09f, 6, SIM_TILE_STEEL);
+    } else if (variant == 1) {
+        /* 1: Torn curved propellant tank fuselage plate + jagged exposed internal stringer ribs */
+        Vec3f c0 = { 0.0f, h * 0.45f, 0.0f };
+        Vec3f ax = { 0.94f, 0.18f, -0.29f }, ay = { -0.16f, 0.98f, 0.10f }, az = { 0.30f, -0.05f, 0.95f };
+        sim_craft_add_obox(m, c0, ax, ay, az, r * 1.75f, h * 0.44f, r * 0.22f, hull_tile);
+        Vec3f c1 = { r * 0.48f, h * 0.58f, r * 0.32f };
+        Vec3f bx = { 0.62f, -0.22f, 0.75f }, by = { 0.20f, 0.97f, 0.12f }, bz = { -0.76f, 0.08f, 0.65f };
+        sim_craft_add_obox(m, c1, bx, by, bz, r * 1.15f, h * 0.36f, r * 0.16f, SIM_TILE_STEEL);
+        Vec3f s0 = { -r * 0.8f, h * 0.12f, -r * 0.2f }, s1 = { r * 0.95f, h * 0.92f, r * 0.45f };
+        Vec3f s2 = { -r * 0.5f, h * 0.85f,  r * 0.3f }, s3 = { r * 0.70f, h * 0.15f, -r * 0.35f };
+        sim_craft_add_strut(m, s0, s1, r * 0.07f, 6, SIM_TILE_INTERSTAGE);
+        sim_craft_add_strut(m, s2, s3, r * 0.06f, 6, SIM_TILE_STEEL);
+    } else if (variant == 2) {
+        /* 2: Shattered interstage ring bulkhead + torn flange + protruding cables/trusses */
+        sim_craft_add_frustum(m, 0.0f, 0.0f, 0.0f, r * 0.95f, r * 0.82f, h * 0.48f, 10, SIM_TILE_INTERSTAGE, true, true);
+        sim_craft_add_box(m, r * 0.55f, h * 0.42f, 0.0f, r * 0.85f, h * 0.52f, r * 0.28f, hull_tile);
+        Vec3f t0 = { -r * 0.6f, h * 0.25f, 0.0f }, t1 = { -r * 1.1f, h * 0.95f, r * 0.35f };
+        Vec3f t2 = {  r * 0.3f, h * 0.25f, -r * 0.5f }, t3 = { r * 0.8f, h * 1.02f, -r * 0.9f };
+        sim_craft_add_strut(m, t0, t1, r * 0.08f, 6, SIM_TILE_STEEL);
+        sim_craft_add_strut(m, t2, t3, r * 0.07f, 6, SIM_TILE_ORANGE);
+    } else {
+        /* 3: Cracked capsule/fairing nose shell + sheared avionics box */
+        sim_craft_add_frustum(m, 0.0f, 0.0f, 0.0f, r * 0.92f, r * 0.36f, h * 0.86f, 9, SIM_TILE_CAPSULE, true, true);
+        sim_craft_add_box(m, -r * 0.35f, h * 0.30f, r * 0.35f, r * 0.55f, h * 0.32f, r * 0.48f, SIM_TILE_STEEL);
+        Vec3f a0 = { 0.0f, h * 0.72f, 0.0f }, a1 = { r * 0.65f, h * 1.15f, -r * 0.40f };
+        sim_craft_add_strut(m, a0, a1, r * 0.055f, 6, SIM_TILE_STEEL);
+    }
+}
+
+
+/* Detailed 6-Wheel Planetary Rover (0=Lunokhod-X1 Moon, 1=Perseverance-X Mars, 2=Europa Cryo) */
+static inline void sim_craft_add_rover_mesh(SimCraftMesh *m, const SimVessel *v) {
+    float steer = (float)v->rover_steer_rad;
+    float spin  = (float)v->rover_wheel_phase;
+    float sol_f = sim_clampf((float)v->solar_deploy, 0.0f, 1.0f);
+    uint8_t var = v->rover_variant;
+
+    SimCraftTileId body_tile = (var == 1U) ? SIM_TILE_HULL_WHITE
+                             : ((var == 2U) ? SIM_TILE_STEEL : SIM_TILE_ORANGE);
+    SimCraftTileId deck_tile = (var == 1U) ? SIM_TILE_STEEL : SIM_TILE_HULL_WHITE;
+    SimCraftTileId spoke_tile = (var == 1U) ? SIM_TILE_STEEL : SIM_TILE_ORANGE;
+
+    sim_craft_add_box(m, 0.0f, 0.96f, -0.05f, 1.40f, 0.46f, 2.34f, body_tile);
+    sim_craft_add_box(m, 0.0f, 1.24f, -0.05f, 1.48f, 0.09f, 2.44f, deck_tile);
+    sim_craft_add_box(m, 0.0f, 0.71f, -0.05f, 1.24f, 0.08f, 2.16f, SIM_TILE_INTERSTAGE);
+    sim_craft_add_box(m, 0.0f, 0.88f,  1.20f, 1.36f, 0.10f, 0.12f, SIM_TILE_STEEL);
+    sim_craft_add_box(m,  0.48f, 1.04f, 1.16f, 0.22f, 0.14f, 0.08f, SIM_TILE_TOWER_WHT);
+    sim_craft_add_box(m, -0.48f, 1.04f, 1.16f, 0.22f, 0.14f, 0.08f, SIM_TILE_TOWER_WHT);
+    sim_craft_add_box(m, 0.0f, 1.10f, -1.36f, 0.56f, 0.44f, 0.52f, SIM_TILE_INTERSTAGE);
+    for (int f = -1; f <= 1; f += 2) {
+        sim_craft_add_box(m, (float)f * 0.38f, 1.12f, -1.42f, 0.22f, 0.40f, 0.05f, SIM_TILE_STEEL);
+        sim_craft_add_box(m, (float)f * 0.56f, 1.04f, -1.24f, 0.14f, 0.10f, 0.06f, SIM_TILE_TOWER_RED);
+    }
+
+    if (var == 1U) {
+        Vec3f sh = { -0.42f, 0.96f, 1.18f };
+        Vec3f el = { -0.68f, 1.28f, 1.64f };
+        Vec3f wr = { -0.18f, 1.10f, 1.98f };
+        sim_craft_add_strut(m, sh, el, 0.055f, 8, SIM_TILE_STEEL);
+        sim_craft_add_strut(m, el, wr, 0.050f, 8, SIM_TILE_HULL_WHITE);
+        sim_craft_add_box(m, wr.x, wr.y, wr.z, 0.30f, 0.26f, 0.26f, SIM_TILE_ORANGE);
+        sim_craft_add_frustum(m, 0.42f, 1.28f, 0.72f, 0.075f, 0.060f, 1.12f, 10, SIM_TILE_HULL_WHITE, true, true);
+        sim_craft_add_box(m, 0.42f, 2.48f, 0.78f, 0.48f, 0.26f, 0.28f, SIM_TILE_HULL_WHITE);
+        sim_craft_add_box(m, 0.42f, 2.50f, 0.94f, 0.16f, 0.16f, 0.06f, SIM_TILE_CAPSULE);
+        if (sol_f > 0.05f) {
+            float ww = 0.68f * sol_f;
+            for (int sg = -1; sg <= 1; sg += 2) {
+                sim_craft_add_box(m, (float)sg * (0.76f + ww * 0.5f), 1.24f, -0.22f, ww, 0.04f, 1.24f, SIM_TILE_SOLAR_CELL);
+            }
+        }
+    } else {
+        float open_ang = 0.08f + sol_f * 0.44f;
+        float co = cosf(open_ang), so = sinf(open_ang);
+        Vec3f ax = { 1.0f, 0.0f, 0.0f };
+        Vec3f ay = { 0.0f,  co, -so };
+        Vec3f az = { 0.0f,  so,  co };
+        Vec3f hinge = { 0.0f, 1.30f, -1.08f };
+        Vec3f c_pan = { hinge.x, hinge.y + az.y * 0.84f + ay.y * 0.03f, hinge.z + az.z * 0.84f + ay.z * 0.03f };
+        sim_craft_add_obox(m, c_pan, ax, ay, az, 1.40f, 0.05f, 1.70f, SIM_TILE_SOLAR_CELL);
+        if (sol_f > 0.05f) {
+            float wing_w = 0.74f * sol_f;
+            for (int sg = -1; sg <= 1; sg += 2) {
+                Vec3f wc = { (float)sg * (0.74f + wing_w * 0.5f), c_pan.y, c_pan.z };
+                sim_craft_add_obox(m, wc, ax, ay, az, wing_w, 0.04f, 1.48f, SIM_TILE_SOLAR_CELL);
+            }
+        }
+        sim_craft_add_frustum(m, 0.44f, 1.28f, 0.76f, 0.065f, 0.055f, 0.96f, 10, SIM_TILE_STEEL, true, true);
+        sim_craft_add_box(m, 0.44f, 2.30f, 0.82f, 0.44f, 0.22f, 0.24f, SIM_TILE_HULL_WHITE);
+        sim_craft_add_box(m, 0.56f, 2.30f, 0.95f, 0.10f, 0.10f, 0.05f, SIM_TILE_CAPSULE);
+        sim_craft_add_box(m, 0.32f, 2.30f, 0.95f, 0.10f, 0.10f, 0.05f, SIM_TILE_CAPSULE);
+    }
+
+    sim_craft_add_frustum(m, -0.46f, 1.28f, -0.78f, 0.05f, 0.04f, 0.64f, 8, SIM_TILE_STEEL, true, true);
+    sim_craft_add_frustum(m, -0.46f, 1.92f, -0.78f, 0.08f, 0.46f, 0.18f, 16, SIM_TILE_HULL_WHITE, true, true);
+    sim_craft_add_frustum(m, -0.46f, 2.02f, -0.78f, 0.04f, 0.02f, 0.24f, 8, SIM_TILE_ORANGE, true, true);
+
+    const float wz[3]     = {  1.15f,  0.00f, -1.15f };
+    const float w_rad     = 0.43f;
+    const float w_width   = 0.29f;
+    const float w_track_x = 1.08f;
+
+    for (int side = -1; side <= 1; side += 2) {
+        float sx = (float)side;
+        float xw = sx * w_track_x;
+        float xh = sx * 0.72f;
+
+        Vec3f pivot  = { xh, 0.94f,  0.20f };
+        Vec3f bogie  = { sx * 0.88f, 0.78f, -0.58f };
+        Vec3f wf_hub = { xw, w_rad, wz[0] };
+        Vec3f wm_hub = { xw, w_rad, wz[1] };
+        Vec3f wr_hub = { xw, w_rad, wz[2] };
+        sim_craft_add_strut(m, pivot, wf_hub, 0.054f, 8, SIM_TILE_STEEL);
+        sim_craft_add_strut(m, pivot, bogie,  0.054f, 8, SIM_TILE_STEEL);
+        sim_craft_add_strut(m, bogie, wm_hub, 0.050f, 8, SIM_TILE_STEEL);
+        sim_craft_add_strut(m, bogie, wr_hub, 0.050f, 8, SIM_TILE_STEEL);
+        for (int a = 0; a < 3; ++a) {
+            Vec3f top_k = { xw, w_rad + 0.34f, wz[a] };
+            Vec3f bot_k = { xw, w_rad,         wz[a] };
+            sim_craft_add_strut(m, top_k, bot_k, 0.046f, 8, SIM_TILE_INTERSTAGE);
+        }
+
+        for (int a = 0; a < 3; ++a) {
+            float st_ang = (a == 0) ? steer : ((a == 2) ? (-steer * 0.45f) : 0.0f);
+            float cs = cosf(st_ang), ss = sinf(st_ang);
+            Vec3f ax = {  cs, 0.0f, -ss };
+            Vec3f uy = { 0.0f, 1.0f, 0.0f };
+            Vec3f fz = {  ss, 0.0f,  cs };
+            Vec3f wc = { xw, w_rad, wz[a] };
+
+            for (int sp = 0; sp < 4; ++sp) {
+                float th = spin + (float)sp * (float)(SIM_PI * 0.25);
+                float ct = cosf(th), st = sinf(th);
+                Vec3f r_y = { fz.x * st + uy.x * ct, fz.y * st + uy.y * ct, fz.z * st + uy.z * ct };
+                Vec3f r_z = { fz.x * ct - uy.x * st, fz.y * ct - uy.y * st, fz.z * ct - uy.z * st };
+                sim_craft_add_obox(m, wc, ax, r_y, r_z, w_width, w_rad * 1.96f, w_rad * 0.44f, SIM_TILE_NOZZLE);
+            }
+            float ct0 = cosf(spin), st0 = sinf(spin);
+            Vec3f sy_a = { fz.x * st0 + uy.x * ct0, fz.y * st0 + uy.y * ct0, fz.z * st0 + uy.z * ct0 };
+            Vec3f sz_a = { fz.x * ct0 - uy.x * st0, fz.y * ct0 - uy.y * st0, fz.z * ct0 - uy.z * st0 };
+            sim_craft_add_obox(m, wc, ax, sy_a, sz_a, w_width + 0.04f, w_rad * 1.15f, 0.09f, SIM_TILE_STEEL);
+            sim_craft_add_obox(m, wc, ax, sz_a, sy_a, w_width + 0.04f, w_rad * 1.15f, 0.09f, spoke_tile);
+        }
+    }
+}
+
+/* Detailed Modular Orbital Space Stations (0 = ISS 38m, 1 = Lunar Gateway 24m) */
+static inline void sim_craft_add_station_mesh(SimCraftMesh *m, const SimVessel *v) {
+    float sol_f = sim_clampf((float)v->solar_deploy, 0.05f, 1.0f);
+
+    if (v->station_variant == 1U) {
+        sim_craft_add_frustum(m, 0.0f, 0.0f, 0.0f, 1.55f, 1.65f, 4.4f, 20, SIM_TILE_ORANGE, true, true);
+        sim_craft_add_parabolic_nozzle(m,  0.55f, -0.75f,  0.0f, 0.35f, 0.80f, 10);
+        sim_craft_add_parabolic_nozzle(m, -0.55f, -0.75f,  0.0f, 0.35f, 0.80f, 10);
+        sim_craft_add_frustum(m, 0.0f, 4.4f, 0.0f, 1.65f, 1.65f, 5.8f, 24, SIM_TILE_HULL_WHITE, true, true);
+        sim_craft_add_frustum(m, 0.0f, 4.4f, 0.0f, 1.72f, 1.72f, 0.35f, 24, SIM_TILE_STEEL, true, true);
+        sim_craft_add_frustum(m, 0.0f, 9.8f, 0.0f, 1.72f, 1.72f, 0.35f, 24, SIM_TILE_STEEL, true, true);
+        sim_craft_add_box(m, 0.0f, 7.2f,  2.4f, 1.35f, 1.35f, 1.9f, SIM_TILE_STEEL);
+        sim_craft_add_box(m, 0.0f, 7.2f, -2.2f, 1.20f, 1.20f, 1.6f, SIM_TILE_INTERSTAGE);
+        sim_craft_add_frustum(m, 0.0f, 10.2f, 0.0f, 1.75f, 1.75f, 4.6f, 24, SIM_TILE_HULL_WHITE, true, true);
+        sim_craft_add_frustum(m, 0.0f, 14.8f, 0.0f, 1.15f, 0.82f, 1.1f, 20, SIM_TILE_STEEL, true, true);
+        float wing_len = 11.2f * sol_f;
+        for (int sg = -1; sg <= 1; sg += 2) {
+            float sx = (float)sg;
+            sim_craft_add_box(m, sx * 2.2f, 2.6f, 0.0f, 1.6f, 0.42f, 0.42f, SIM_TILE_STEEL);
+            sim_craft_add_box(m, sx * (2.6f + wing_len * 0.5f), 2.6f, 0.0f, wing_len, 0.08f, 3.2f, SIM_TILE_SOLAR_CELL);
+            sim_craft_add_box(m, sx * (2.6f + wing_len * 0.5f), 2.6f, 0.0f, wing_len, 0.14f, 0.18f, SIM_TILE_STEEL);
+        }
+        sim_craft_add_frustum(m, 0.0f, 3.2f, 2.3f, 0.10f, 0.95f, 0.35f, 16, SIM_TILE_HULL_WHITE, true, true);
+        sim_craft_add_box(m,  3.4f, 8.2f, 0.0f, 3.6f, 0.06f, 1.6f, SIM_TILE_TOWER_WHT);
+        sim_craft_add_box(m, -3.4f, 8.2f, 0.0f, 3.6f, 0.06f, 1.6f, SIM_TILE_TOWER_WHT);
+        return;
+    }
+
+    sim_craft_add_frustum(m, 0.0f,  0.0f, 0.0f, 1.55f, 1.85f, 5.2f, 22, SIM_TILE_HULL_WHITE, true, true);
+    sim_craft_add_frustum(m, 0.0f,  5.2f, 0.0f, 1.75f, 1.75f, 4.6f, 22, SIM_TILE_STEEL,      true, true);
+    sim_craft_add_sphere(m,  0.0f, 11.2f, 0.0f, 2.15f, 10, 14, SIM_TILE_HULL_WHITE);
+    sim_craft_add_frustum(m, 0.0f, 12.6f, 0.0f, 1.95f, 1.95f, 5.4f, 24, SIM_TILE_HULL_WHITE, true, true);
+    sim_craft_add_frustum(m, 0.0f, 18.0f, 0.0f, 1.90f, 1.90f, 3.4f, 24, SIM_TILE_STEEL,      true, true);
+    sim_craft_add_frustum(m, 0.0f, 21.4f, 0.0f, 1.25f, 0.85f, 1.2f, 18, SIM_TILE_INTERSTAGE, true, true);
+    sim_craft_add_box(m,  3.8f, 19.6f, 0.0f, 4.6f, 2.4f, 2.4f, SIM_TILE_HULL_WHITE);
+    sim_craft_add_box(m, -4.4f, 19.6f, 0.0f, 5.8f, 2.6f, 2.6f, SIM_TILE_HULL_WHITE);
+    sim_craft_add_frustum(m, 0.0f, 11.2f, -2.5f, 1.05f, 0.72f, 0.85f, 12, SIM_TILE_CAPSULE, true, true);
+
+    sim_craft_add_box(m, 0.0f, 13.8f, 1.85f, 36.0f, 1.45f, 1.45f, SIM_TILE_STEEL);
+    for (int t = -3; t <= 3; ++t) {
+        sim_craft_add_box(m, (float)t * 5.2f, 13.8f, 1.85f, 0.45f, 1.95f, 1.95f, SIM_TILE_INTERSTAGE);
+    }
+
+    const float array_x[4] = { -16.8f, -12.6f, 12.6f, 16.8f };
+    float wing_h = 10.8f * sol_f;
+    for (int a = 0; a < 4; ++a) {
+        float ax = array_x[a];
+        sim_craft_add_box(m, ax, 13.8f, 1.85f, 0.85f, 2.1f, 2.1f, SIM_TILE_ORANGE);
+        sim_craft_add_box(m, ax, 13.8f + 1.2f + wing_h * 0.5f, 1.85f, 2.55f, wing_h, 0.09f, SIM_TILE_SOLAR_CELL);
+        sim_craft_add_box(m, ax, 13.8f - 1.2f - wing_h * 0.5f, 1.85f, 2.55f, wing_h, 0.09f, SIM_TILE_SOLAR_CELL);
+        sim_craft_add_box(m, ax, 13.8f + 1.2f + wing_h * 0.5f, 1.85f, 0.22f, wing_h, 0.16f, SIM_TILE_STEEL);
+        sim_craft_add_box(m, ax, 13.8f - 1.2f - wing_h * 0.5f, 1.85f, 0.22f, wing_h, 0.16f, SIM_TILE_STEEL);
+    }
+
+    const float rad_x[2] = { -5.8f, 5.8f };
+    for (int r = 0; r < 2; ++r) {
+        sim_craft_add_box(m, rad_x[r], 13.8f - 4.4f, 2.15f, 2.4f, 6.2f, 0.07f, SIM_TILE_TOWER_WHT);
+        sim_craft_add_box(m, rad_x[r], 13.8f + 4.4f, 2.15f, 2.4f, 5.0f, 0.07f, SIM_TILE_TOWER_WHT);
+    }
+
+    float rus_w = 4.6f * sol_f;
+    for (int sg = -1; sg <= 1; sg += 2) {
+        sim_craft_add_box(m, (float)sg * (2.0f + rus_w * 0.5f), 2.8f, 0.0f, rus_w, 1.55f, 0.07f, SIM_TILE_SOLAR_CELL);
+        sim_craft_add_box(m, (float)sg * (2.0f + rus_w * 0.5f), 7.2f, 0.0f, rus_w * 0.85f, 1.35f, 0.07f, SIM_TILE_SOLAR_CELL);
+    }
+}
+
 static inline bool sim_craft_build_vessel_mesh_tvc(const SimVessel *v, const SimTvcState *tvc, SimCraftMesh *out) {
     memset(out, 0, sizeof(*out));
     float y_shift = (float)sim_vessel_active_bottom_y(v);
@@ -1198,6 +1518,17 @@ static inline bool sim_craft_build_vessel_mesh_tvc(const SimVessel *v, const Sim
     float gp_base = tvc ? sim_clampf(tvc->pitch_rad, -max_g, max_g) : 0.0f;
     float gy_base = tvc ? sim_clampf(tvc->yaw_rad,   -max_g, max_g) : 0.0f;
     float gr_base = tvc ? sim_clampf(tvc->roll_rad,  -max_g, max_g) : 0.0f;
+
+    if (v->is_rover) {
+        if (!sim_craft_mesh_reserve(out, 2048U, 4096U)) return false;
+        sim_craft_add_rover_mesh(out, v);
+        return (out->index_count > 0);
+    }
+    if (v->is_station) {
+        if (!sim_craft_mesh_reserve(out, 3072U, 6144U)) return false;
+        sim_craft_add_station_mesh(out, v);
+        return (out->index_count > 0);
+    }
 
     for (int i = 0; i < v->bp.part_count; ++i) {
         const SimPartSpec *p = &v->bp.parts[i];
@@ -1211,7 +1542,18 @@ static inline bool sim_craft_build_vessel_mesh_tvc(const SimVessel *v, const Sim
             float cx = p->radial_offset_m * (float)cos(ang);
             float cz = p->radial_offset_m * (float)sin(ang);
 
-            if (p->type == SIM_PART_ENGINE) {
+            if (p->type == SIM_PART_WRECK_CHUNK) {
+                sim_craft_add_wreck_chunk(out, p);
+                continue;
+            } else if (p->type == SIM_PART_ROCK_BOULDER) {
+                uint32_t bseed = (uint32_t)(p->top_radius_m * 131.0f) + 17U;
+                int stype = (int)(p->isp_sl_s + 0.5);
+                float r = fmaxf(p->radius_m, 0.35f);
+                float hy = fmaxf(p->height_m * 0.5f, r * 0.72f);
+                if (!sim_craft_mesh_reserve(out, out->vertex_count + 80U, out->index_count + 320U)) return false;
+                sim_craft_add_rock_boulder(out, 0.0f, hy, 0.0f, r * 1.12f, hy, r * 0.92f, bseed, stype);
+                continue;
+            } else if (p->type == SIM_PART_ENGINE) {
                 bool active_eng = (p->stage_idx == v->current_stage);
                 /* Check if an interstage decoupler below fully shrouds this upper-stage engine */
                 bool shrouded = false;
@@ -1697,15 +2039,21 @@ static inline bool sim_craft_build_launchpad_mesh(SimCraftMesh *out) {
     return (out->vertex_count > 0 && out->index_count > 0);
 }
 
-/* Unit-radius charred impact crater mesh (scaled by site->radius_m; tangent.w = -3.0 in vessel.frag) */
+/* Unit-radius 3D recessed impact crater mesh (scaled by (R, depth_m, R)):
+ *   - True excavated parabolic pit (-1.00 at center) + jagged upturned rim (+0.38 at r=1.0)
+ *   - Tapering ejecta skirt out to r=1.68 (blends seamlessly into carved CDLOD terrain!)
+ *   - 14 integrated angular planetary rim boulders (tangent.w = -4.2) */
 static inline bool sim_craft_build_crater_mesh(SimCraftMesh *out) {
     memset(out, 0, sizeof(*out));
-    const uint32_t rings = 6U;
-    const uint32_t segs  = 24U;
-    const float r_prof[7] = { 0.00f, 0.22f, 0.46f, 0.66f, 0.80f, 0.92f, 1.00f };
-    const float y_prof[7] = { 0.04f, 0.06f, 0.11f, 0.19f, 0.14f, 0.04f, -0.14f };
+    const uint32_t rings = 10U;
+    const uint32_t segs  = 32U;
+    const float r_prof[11] = { 0.00f, 0.16f, 0.34f, 0.54f, 0.72f, 0.88f, 1.00f, 1.14f, 1.32f, 1.50f, 1.68f };
+    const float y_prof[11] = {-0.96f,-0.92f,-0.80f,-0.58f,-0.28f, 0.12f, 0.38f, 0.24f, 0.11f, 0.04f, 0.00f };
 
-    if (!sim_craft_mesh_reserve(out, (rings + 1U) * (segs + 1U), rings * segs * 6U)) return false;
+    const uint32_t boulder_cnt = 14U;
+    uint32_t need_v = (rings + 1U) * (segs + 1U) + boulder_cnt * 64U;
+    uint32_t need_i = rings * segs * 6U + boulder_cnt * 300U;
+    if (!sim_craft_mesh_reserve(out, need_v, need_i)) return false;
 
     for (uint32_t ir = 0; ir <= rings; ++ir) {
         float rr = r_prof[ir];
@@ -1721,16 +2069,28 @@ static inline bool sim_craft_build_crater_mesh(SimCraftMesh *out) {
             double a = 2.0 * SIM_PI * (double)ia_w / (double)segs;
             float ca = (float)cos(a), sa = (float)sin(a);
 
+            /* Natural angular jaggedness on crater wall & raised ejecta rim */
+            float jag = 0.07f * sinf((float)a * 5.0f + 0.6f) + 0.045f * cosf((float)a * 9.0f - 1.1f);
+            float r_eff = (ir == 0U) ? 0.0f : (rr * (1.0f + jag * sim_smoothstepf(0.15f, 1.0f, rr)));
+            float y_eff = yy + jag * 0.22f * sim_smoothstepf(0.45f, 1.05f, rr) * (1.0f - sim_smoothstepf(1.10f, 1.65f, rr));
+
             float nx = -slope * ca, ny = 1.0f, nz = -slope * sa;
             float ninv = 1.0f / sqrtf(nx * nx + ny * ny + nz * nz);
             nx *= ninv; ny *= ninv; nz *= ninv;
 
             SimCraftVertex *v = &out->vertices[out->vertex_count++];
-            v->pos[0] = rr * ca; v->pos[1] = yy; v->pos[2] = rr * sa;
-            v->normal[0] = nx; v->normal[1] = ny; v->normal[2] = nz;
-            /* tangent.w = -3.0 signals charred impact crater shader branch in vessel.frag */
-            v->tangent[0] = -sa; v->tangent[1] = 0.0f; v->tangent[2] = ca; v->tangent[3] = -3.0f;
-            v->uv[0] = rr;
+            v->pos[0] = r_eff * ca;
+            v->pos[1] = y_eff;
+            v->pos[2] = r_eff * sa;
+            v->normal[0] = nx;
+            v->normal[1] = ny;
+            v->normal[2] = nz;
+            /* tangent.w = -3.0 signals planetary-geology impact crater shader in vessel.frag */
+            v->tangent[0] = -sa;
+            v->tangent[1] = 0.0f;
+            v->tangent[2] = ca;
+            v->tangent[3] = -3.0f;
+            v->uv[0] = rr; /* [0..1.68]: <1 inside pit, ~1 rim crest, >1 ejecta blanket */
             v->uv[1] = (float)ia / (float)segs;
         }
     }
@@ -1741,6 +2101,25 @@ static inline bool sim_craft_build_crater_mesh(SimCraftMesh *out) {
             uint32_t v10 = (ir + 1U) * (segs + 1U) + ia;
             out->indices[out->index_count++] = v00; out->indices[out->index_count++] = v00 + 1U; out->indices[out->index_count++] = v10 + 1U;
             out->indices[out->index_count++] = v00; out->indices[out->index_count++] = v10 + 1U; out->indices[out->index_count++] = v10;
+        }
+    }
+
+    /* 14 scattered jagged planetary rim boulders & ejecta blocks around the crater rim! */
+    for (uint32_t b = 0; b < boulder_cnt; ++b) {
+        uint32_t h = (b * 2654435761U) ^ 0x9E3779B9U;
+        double ang = 2.0 * SIM_PI * ((double)b / (double)boulder_cnt) + (double)(h & 255U) * (0.30 / 255.0);
+        float rad_b = 0.88f + 0.56f * (float)((h >> 8) & 255U) * (1.0f / 255.0f);
+        float sz    = 0.055f + 0.065f * (float)((h >> 16) & 255U) * (1.0f / 255.0f);
+        float bx = rad_b * (float)cos(ang);
+        float bz = rad_b * (float)sin(ang);
+        /* Seat boulder cleanly onto the raised rim slope */
+        float by = (rad_b < 1.05f) ? 0.34f : (0.34f * (1.0f - (rad_b - 1.05f) / 0.65f));
+        if (by < 0.03f) by = 0.03f;
+        /* Use surf_type = 0 here; vessel.frag decodes the real planet surfType from pc.camPos.w! */
+        uint32_t v0_b = out->vertex_count;
+        sim_craft_add_rock_boulder(out, bx, by + sz * 0.45f, bz, sz * 1.15f, sz * 1.55f, sz * 0.90f, h, 0);
+        for (uint32_t vi = v0_b; vi < out->vertex_count; ++vi) {
+            out->vertices[vi].tangent[3] = -4.2f; /* Crater-embedded planetary boulder tag */
         }
     }
     return (out->vertex_count > 0 && out->index_count > 0);

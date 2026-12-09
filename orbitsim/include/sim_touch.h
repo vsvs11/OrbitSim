@@ -32,7 +32,8 @@ typedef enum {
     SIM_TOUCH_ACT_IVA_VIEW_1,
     SIM_TOUCH_ACT_IVA_VIEW_2,
     SIM_TOUCH_ACT_IVA_VIEW_3,
-    SIM_TOUCH_ACT_IVA_VIEW_4
+    SIM_TOUCH_ACT_IVA_VIEW_4,
+    SIM_TOUCH_ACT_SWITCH_VESSEL
 } SimTouchAction;
 
 typedef struct {
@@ -58,6 +59,8 @@ typedef struct {
     int64_t thr_finger;
     bool thr_active;
     float thr_value;    /* [0..1] */
+    bool rover_brake_toggle;
+    bool rover_turbo_toggle;
 
     /* Multi-touch tracking for 2-finger pinch zoom & UI-ownership filtering */
     SimTouchFinger fingers[SIM_TOUCH_MAX_FINGERS];
