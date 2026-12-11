@@ -906,6 +906,10 @@ vec3 fresnelSchlick(float cosTheta, vec3 F0) {
     return F0 + (1.0 - F0) * pow(clamp(1.0 - cosTheta, 0.0, 1.0), 5.0);
 }
 
+vec3 fresnelSchlickRoughness(float cosTheta, vec3 F0, float roughness) {
+    return F0 + (max(vec3(1.0 - roughness), F0) - F0) * pow(clamp(1.0 - cosTheta, 0.0, 1.0), 5.0);
+}
+
 vec2 clampAtlasGrad(vec2 g) {
     float m = max(abs(g.x), abs(g.y));
     return (m > MAX_ATLAS_GRAD) ? (g * (MAX_ATLAS_GRAD / m)) : g;
@@ -1177,25 +1181,36 @@ void main() {
         vec3 ambient = baseCol * hemiAmb * ao;
         col = direct + ambient + emissive;
     } else {
+        /* Tactile KSP-Restock micro-grain weathering & roughness modulation (eliminates plastic look!) */
+        float microG = vnoise2(fragLocalPos.xy * 11.5 + fragLocalPos.xz * 7.3);
+        float effRough = clamp(roughness + (microG - 0.5) * 0.09, 0.08, 0.96);
+        float microAo  = ao * (0.93 + 0.09 * microG);
+
         vec3 H = normalize(L + V);
         float ndh = max(dot(N, H), 0.0);
         float hdv = max(dot(H, V), 0.0);
 
-        vec3 F0 = mix(vec3(0.04), baseCol, metallic);
-        float D = distGGX(ndh, roughness);
-        float k = ((roughness + 1.0) * (roughness + 1.0)) * 0.125;
+        vec3 F0 = mix(vec3(0.032), baseCol, metallic);
+        float D = distGGX(ndh, effRough);
+        float k = ((effRough + 1.0) * (effRough + 1.0)) * 0.125;
         float G = geomSchlick(ndv, k) * geomSchlick(ndl, k);
         vec3 F = fresnelSchlick(hdv, F0);
 
-        vec3 specBRDF = (D * G * F) / max(4.0 * ndv * ndl, 0.001);
+        /* Softly dampen direct specular on matte painted surfaces so broad highlights stay natural */
+        float specEnergy = mix(0.68, 1.0, metallic) * (1.0 - 0.35 * effRough * effRough);
+        vec3 specBRDF = ((D * G * F) / max(4.0 * ndv * ndl, 0.001)) * specEnergy;
         vec3 kD = (vec3(1.0) - F) * (1.0 - metallic);
         vec3 direct = (kD * baseCol / PI + specBRDF) * sunRadiance * ndl * shadow;
 
+        /* Roughness-aware Fresnel & quadratic IBL attenuation -> ZERO fake plastic rim on matte parts! */
         vec3 R = reflect(-V, N);
         float rUp = dot(R, U) * 0.5 + 0.5;
-        vec3 envRefl = mix(gndAmb * 1.45, skyAmb * 2.25, smoothstep(0.35, 0.70, rUp));
-        vec3 Fenv = fresnelSchlick(ndv, F0);
-        vec3 ambient = (kD * baseCol * hemiAmb + Fenv * envRefl * (1.0 - roughness * 0.72)) * ao;
+        float rHorizon = smoothstep(0.28, 0.74, rUp);
+        vec3 envRefl = mix(gndAmb * 1.10, skyAmb * 1.45, rHorizon);
+        vec3 Fenv = fresnelSchlickRoughness(ndv, F0, effRough);
+        float envSpecAtten = (1.0 - effRough) * (1.0 - effRough);
+        vec3 kD_env = (vec3(1.0) - Fenv) * (1.0 - metallic);
+        vec3 ambient = (kD_env * baseCol * (hemiAmb * 1.12) + Fenv * envRefl * envSpecAtten) * microAo;
         col = direct + ambient + emissive;
     }
 
@@ -1503,7 +1518,7 @@ void main() {
             gradUV = (gA * 0.20 + gB * 0.24 + gC * 0.28 + gD * 0.36 + gE * 0.42) * rk;
             baseCol = col * (0.78 + 0.44 * aAvg);
             if (snowW > 0.5) {
-                specAmt = 0.24 * snowW;
+                specAmt = 0.12 * snowW;
                 specSharp = 1.0;
             }
         }
@@ -1557,7 +1572,7 @@ void main() {
         float crW = smoothstep(0.45, 0.85, biome);
         baseCol = mix(vec3(0.56, 0.64, 0.72), vec3(0.24, 0.13, 0.08), crW) * (0.78 + 0.44 * aAvg);
         gradUV = gA * 0.30 + gB * 0.36 + gC * 0.40 + gD * 0.42;
-        specAmt = mix(0.46, 0.06, crW);
+        specAmt = mix(0.28, 0.04, crW);
         specSharp = 1.0;
     } else {
         vec3 c0 = (surfType == 2) ? vec3(0.28, 0.16, 0.06) : vec3(0.28, 0.34, 0.42);

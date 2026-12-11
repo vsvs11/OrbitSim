@@ -10,7 +10,7 @@
 #include <stdint.h>
 
 #define SIM_VAB_NAME_MAX        40U
-#define SIM_VAB_MAX_OVERLAY_V   2048U
+#define SIM_VAB_MAX_OVERLAY_V   4096U
 #define SIM_VAB_UNDO_CAP        12U
 
 /* Action Group bitmask constants (AG 1..10 + Gear G + Lights U) */
@@ -48,6 +48,8 @@ typedef struct {
     SimPartSkin skin;
     uint16_t action_groups;     /* Bitmask of SIM_AG_* */
     float angle_offset_deg;     /* Radial placement azimuth */
+    float fuel_fill_pct;        /* KSP Tweakable: tank/booster propellant fill [0..100] */
+    float thrust_limit_pct;     /* KSP Tweakable: engine/booster thrust limiter [10..100] */
     double eject_force_kn;
     double lift_area_m2;
     double monoprop_kg;
@@ -117,6 +119,12 @@ typedef struct {
         int32_t selected_part;
     } undo_stack[SIM_VAB_UNDO_CAP];
     int32_t undo_count;
+    struct {
+        SimVabPart parts[SIM_MAX_PARTS];
+        int32_t part_count;
+        int32_t selected_part;
+    } redo_stack[SIM_VAB_UNDO_CAP];
+    int32_t redo_count;
 
     /* Builder Tools */
     SimPartCategory active_cat;
@@ -131,8 +139,11 @@ typedef struct {
     bool show_col;
     bool show_cot;
     bool show_load_drawer;
+    bool show_preset_drawer;    /* KSP Preset Blueprint Browser modal */
     int32_t load_scroll;
-    int32_t active_ag_tab;      /* -1 = Staging view, 0..11 = Action Group editor */
+    int32_t active_ag_tab;      /* -1 = Staging view, >=0 = Action Group editor */
+    int32_t ref_body_idx;       /* Reference planet for TWR (0=Earth, 1=Moon, 2=Mars, 3=Venus, 4=Europa) */
+    bool ref_vacuum_mode;       /* False = Sea-Level/Atmo, True = Vacuum dV/TWR readout */
 
     /* Stage 7 Advanced Hangar Mechanics: Attach Mode + Live Leg/Solar Animation Preview */
     int32_t attach_mode;        /* 0 = AUTO/STACK TOP, 1 = INSERT ABOVE SEL, 2 = FORCE RADIAL */
@@ -140,6 +151,9 @@ typedef struct {
     double preview_gear_deploy;
     bool preview_solar_deployed;
     double preview_solar_deploy;
+    bool preview_chute_deployed;
+    double preview_chute_deploy;
+    bool show_ruler;            /* 3D vertical height meter ruler & gizmo axes */
 
     /* Live Engineer Report & Status Banner */
     SimVabReport report;
@@ -163,11 +177,19 @@ void sim_vab_load_preset(SimVabState *vab, const SimModManager *mods, int32_t pr
 
 /* Easy & Advanced Builder helpers: stage builder, clone, nudge, resize, focus, anim preview */
 bool sim_vab_undo(SimVabState *vab);
+bool sim_vab_redo(SimVabState *vab);
+bool sim_vab_tweak_fuel(SimVabState *vab, float delta_pct);
+bool sim_vab_tweak_thrust(SimVabState *vab, float delta_pct);
+bool sim_vab_scale_selected_height(SimVabState *vab, int32_t dir);
+bool sim_vab_nudge_selected_radial(SimVabState *vab, float dr_m);
+void sim_vab_cycle_ref_body(SimVabState *vab);
 bool sim_vab_move_part(SimVabState *vab, int32_t part_idx, int32_t delta);
 bool sim_vab_clone_part(SimVabState *vab, int32_t part_idx);
 bool sim_vab_nudge_selected_y(SimVabState *vab, float dy_m);
 bool sim_vab_scale_selected_radius(SimVabState *vab, int32_t dir);
 void sim_vab_focus_selected(SimVabState *vab);
+void sim_vab_fit_camera(SimVabState *vab);
+void sim_vab_set_cam_view(SimVabState *vab, int32_t view_id); /* 0=FIT, 1=FRONT, 2=SIDE, 3=TOP, 4=ENGINES */
 bool sim_vab_add_quick_stage(SimVabState *vab, const SimModManager *mods);
 bool sim_vab_auto_fix(SimVabState *vab, const SimModManager *mods);
 

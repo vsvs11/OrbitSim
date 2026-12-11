@@ -253,7 +253,7 @@ typedef struct {
 
     /* 6-Wheel Planetary Rover & Modular Space Station State */
     bool    is_rover;
-    uint8_t rover_variant;       /* 0 = Lunokhod-X1 (Moon), 1 = Perseverance-X (Mars), 2 = Cryo-Rover (Europa) */
+    uint8_t rover_variant;       /* 0 = Lunokhod-X1, 1 = Perseverance-X, 2 = Europa Cryo, 3 = Apollo LRV Moon Buggy */
     bool    rover_grounded;
     bool    rover_brake;
     bool    rover_turbo;
@@ -467,6 +467,62 @@ static inline void sim_bp_build_preset(SimCraftBlueprint *bp, int32_t preset_idx
     }
 
 
+    if (preset_idx == 11) {
+        /* Preset 11: Apollo LRV ("Moon Buggy" 4x4 Lunar Roving Vehicle w/ 2 Astronauts, ~460 kg loaded) */
+        bp->name = "Apollo LRV";
+        sim_bp_add_part(bp, SIM_PART_ROVER, 0, 1.15f, 1.15f, 2.30f, 0.0f, 0.0f, 1,
+                        0.86f, 0.72f, 0.24f, 460.0, 0.0, 0, 0, 0, 0);
+        sim_bp_finalize(bp);
+        return;
+    }
+    if (preset_idx == 12) {
+        /* Preset 12: Apollo LM "Eagle" (Authentic 2-Stage Lunar Module: Gold Descent Stage + Faceted Ascent Stage!) */
+        bp->name = "Apollo LM Eagle";
+        /* Stage 0: Octagonal Gold Kapton Descent Stage (DPS 45 kN, Isp 311s, 4 Spider Legs, ~2.45 km/s lunar dV) */
+        sim_bp_add_part(bp, SIM_PART_ENGINE, 0, 0.82f, 1.15f, 1.05f, 0.0f, 0.0f, 1,
+                        0.24f, 0.25f, 0.28f, 340.0, 0.0, 38.0e3, 45.0e3, 280.0, 311.0);
+        sim_bp_add_part(bp, SIM_PART_TANK,   0, 2.05f, 2.05f, 1.85f, 1.05f, 0.0f, 1,
+                        0.88f, 0.62f, 0.16f, 1820.0, 8200.0, 0.0, 0.0, 0.0, 0.0);
+        sim_bp_add_part(bp, SIM_PART_LANDING_LEG, 0, 0.24f, 0.16f, 2.65f, 1.35f, 2.05f, 4,
+                        0.86f, 0.64f, 0.22f, 95.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+        sim_bp_add_part(bp, SIM_PART_DECOUPLER, 0, 1.85f, 1.65f, 0.24f, 2.90f, 0.0f, 1,
+                        0.18f, 0.19f, 0.22f, 90.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+
+        /* Stage 1: Faceted Grumman Ascent Stage (APS 16 kN, Isp 311s, Cabin + Docking Port, ~2.22 km/s lunar ascent dV!) */
+        sim_bp_add_part(bp, SIM_PART_ENGINE, 1, 0.46f, 0.85f, 0.65f, 3.14f, 0.0f, 1,
+                        0.24f, 0.25f, 0.28f, 160.0, 0.0, 13.5e3, 16.5e3, 280.0, 311.0);
+        sim_bp_add_part(bp, SIM_PART_TANK,   1, 1.48f, 1.48f, 0.95f, 3.79f, 0.0f, 1,
+                        0.58f, 0.60f, 0.64f, 420.0, 2380.0, 0.0, 0.0, 0.0, 0.0);
+        sim_bp_add_part(bp, SIM_PART_CAPSULE, 1, 1.56f, 1.05f, 1.85f, 4.74f, 0.0f, 1,
+                        0.56f, 0.58f, 0.62f, 1550.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+        sim_bp_add_part(bp, SIM_PART_DOCKING_PORT, 1, 0.52f, 0.46f, 0.36f, 6.59f, 0.0f, 1,
+                        0.66f, 0.68f, 0.72f, 80.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+        sim_bp_finalize(bp);
+        return;
+    }
+    if (preset_idx == 13) {
+        /* Preset 13: Apollo CSM "Odyssey" (Authentic 2-Stage Service Module + Reentry Command Module w/ Real Chute!) */
+        bp->name = "Apollo CSM";
+        /* Stage 0: Silver Aluminum Service Module (SPS 91 kN vacuum engine, ~2.8 km/s dV) */
+        sim_bp_add_part(bp, SIM_PART_ENGINE, 0, 1.25f, 1.65f, 2.25f, 0.0f, 0.0f, 1,
+                        0.22f, 0.24f, 0.27f, 650.0, 0.0, 62.0e3, 92.0e3, 250.0, 314.0);
+        sim_bp_add_part(bp, SIM_PART_TANK,   0, 1.95f, 1.95f, 4.45f, 2.25f, 0.0f, 1,
+                        0.62f, 0.64f, 0.68f, 5200.0, 17800.0, 0.0, 0.0, 0.0, 0.0);
+        sim_bp_add_part(bp, SIM_PART_DECOUPLER, 0, 1.95f, 1.95f, 0.32f, 6.70f, 0.0f, 1,
+                        0.18f, 0.19f, 0.22f, 180.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+
+        /* Stage 1: Conical Apollo Command Module (Heat Shield + 5.2t Capsule + Docking Probe + 3-Chute Equivalent Pack) */
+        sim_bp_add_part(bp, SIM_PART_HEAT_SHIELD, 1, 1.98f, 1.95f, 0.42f, 7.02f, 0.0f, 1,
+                        0.34f, 0.22f, 0.14f, 620.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+        sim_bp_add_part(bp, SIM_PART_CAPSULE, 1, 1.95f, 0.54f, 3.15f, 7.44f, 0.0f, 1,
+                        0.58f, 0.60f, 0.64f, 4450.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+        sim_bp_add_part(bp, SIM_PART_DOCKING_PORT, 1, 0.56f, 0.48f, 0.42f, 10.59f, 0.0f, 1,
+                        0.66f, 0.68f, 0.72f, 140.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+        sim_bp_add_part(bp, SIM_PART_PARACHUTE, 1, 0.48f, 0.32f, 0.48f, 11.01f, 0.0f, 1,
+                        0.86f, 0.40f, 0.14f, 180.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+        sim_bp_finalize(bp);
+        return;
+    }
     if (preset_idx == 1) {
         /* Preset 1: Lunar-V (3-Stage Heavy Moon Launcher, ~13.4 km/s vac dv) */
         bp->name = "Lunar-V Heavy";
@@ -1383,7 +1439,7 @@ static inline void sim_vessel_spawn_rover(SimVessel *v, const SimSolarSystem *sy
                                           int32_t body_idx, uint8_t rover_variant,
                                           double lat_rad, double lon_rad, double heading_rad) {
     memset(v, 0, sizeof(*v));
-    int32_t preset = (rover_variant == 1U) ? 5 : ((rover_variant == 2U) ? 8 : 4);
+    int32_t preset = (rover_variant == 1U) ? 5 : ((rover_variant == 2U) ? 8 : ((rover_variant == 3U) ? 11 : 4));
     v->preset_idx = preset;
     sim_bp_build_preset(&v->bp, preset);
     sim_vessel_reset_fuels(v);
@@ -1663,8 +1719,8 @@ static inline void sim_rb_build_hull(const SimVessel *v, SimRbHull *h) {
     if (v->bp.part_count == 1 &&
         (v->bp.parts[0].type == SIM_PART_WRECK_CHUNK || v->bp.parts[0].type == SIM_PART_ROCK_BOULDER || v->is_chute_debris)) {
         const SimPartSpec *p = &v->bp.parts[0];
-        double r = fmax((double)p->radius_m, 0.35);
-        double ht = fmax((double)p->height_m, r * 1.4);
+        double r = v->is_chute_debris ? 1.8 : fmax((double)p->radius_m, 0.35);
+        double ht = v->is_chute_debris ? 0.85 : fmax((double)p->height_m, r * 1.4);
         h->mass_kg  = fmax(p->dry_mass_kg, 40.0);
         h->active_h = ht;
         h->com_y    = ht * 0.5;
@@ -2008,7 +2064,7 @@ static inline void sim_vessel_step(SimVessel *v, SimSolarSystem *sys, double dt_
                 double v_fwd = vec3d_dot(v_surf, slope_fwd);
                 double v_lat = vec3d_dot(v_surf, slope_left);
 
-                double max_fwd = turbo_on ? 26.0 : 16.0;
+                double max_fwd = (v->rover_variant == 3U) ? (turbo_on ? 22.0 : 13.5) : (turbo_on ? 26.0 : 16.0);
                 double max_rev = -8.0;
                 double accel   = (turbo_on ? 10.5 : 6.2) * (0.55 + 0.45 * grip_k);
 
@@ -2035,7 +2091,7 @@ static inline void sim_vessel_step(SimVessel *v, SimSolarSystem *sys, double dt_
                 double yaw_rate = 0.0;
                 if (fabs(v_fwd) > 0.35) {
                     double eff_v = (v_fwd > 0.0) ? fmin(v_fwd, 14.5) : fmax(v_fwd, -8.0);
-                    yaw_rate = (eff_v / 3.2) * tan(v->rover_steer_rad);
+                    yaw_rate = (eff_v / ((v->rover_variant == 3U) ? 2.15 : 3.2)) * tan(v->rover_steer_rad);
                 } else if (fabs(steer_in) > 0.05 && !brake_on) {
                     yaw_rate = steer_in * 0.90;
                 }
@@ -2082,7 +2138,7 @@ static inline void sim_vessel_step(SimVessel *v, SimSolarSystem *sys, double dt_
                     v->att.z + (target_att.z - v->att.z) * a_slew
                 });
 
-                double w_rad_eff = (v->rover_variant == 1U) ? 0.46 : ((v->rover_variant == 2U) ? 0.45 : 0.44);
+                double w_rad_eff = (v->rover_variant == 3U) ? 0.41 : ((v->rover_variant == 1U) ? 0.46 : ((v->rover_variant == 2U) ? 0.45 : 0.44));
                 double v_left  = v_fwd - yaw_rate * 1.08;
                 double v_right = v_fwd + yaw_rate * 1.08;
                 v->rover_speed_mps     = v_fwd;
@@ -2139,7 +2195,7 @@ static inline void sim_vessel_step(SimVessel *v, SimSolarSystem *sys, double dt_
                     v->att.y + (lvl_q.y - v->att.y) * air_slew,
                     v->att.z + (lvl_q.z - v->att.z) * air_slew
                 });
-                double w_rad_eff = (v->rover_variant == 1U) ? 0.46 : ((v->rover_variant == 2U) ? 0.45 : 0.44);
+                double w_rad_eff = (v->rover_variant == 3U) ? 0.41 : ((v->rover_variant == 1U) ? 0.46 : ((v->rover_variant == 2U) ? 0.45 : 0.44));
                 v->rover_speed_mps     = vec3d_dot(v_surf, fwd_h);
                 v->rover_wheel_spin_l += (v->rover_speed_mps / w_rad_eff) * h_dt * 0.45;
                 v->rover_wheel_spin_r += (v->rover_speed_mps / w_rad_eff) * h_dt * 0.45;
@@ -2217,7 +2273,14 @@ static inline void sim_vessel_step(SimVessel *v, SimSolarSystem *sys, double dt_
             v->ang_vel_rad = vec3d_make(0.0, 0.0, 0.0);
             v->engine_heat = fmax(0.0, v->engine_heat - 0.25 * dt_real_s);
             v->chute_wind_w = sim_sample_wind_world(sys, v->soi_body, v->rel_pos_m, 0.0, sys->sim_time_s);
-            if (v->chute_state == SIM_CHUTE_COLLAPSING && v->chute_deploy > 0.01) {
+            if (v->is_chute_debris && v->chute_state == SIM_CHUTE_COLLAPSING && v->chute_collapse < 1.0) {
+                double prev_c = v->chute_collapse;
+                v->chute_collapse = fmin(1.0, v->chute_collapse + 0.28 * dt_real_s);
+                if ((int)(v->chute_collapse * 6.0) != (int)(prev_c * 6.0) || v->chute_collapse >= 1.0) {
+                    v->mesh_dirty = true;
+                }
+            }
+            if (!v->is_chute_debris && v->chute_state == SIM_CHUTE_COLLAPSING && v->chute_deploy > 0.01) {
                 /* Smooth gravity-driven rag fall onto ground, then calmly settles to complete rest! */
                 if (v->chute_collapse < 1.0) {
                     double w_spd = vec3d_len(v->chute_wind_w);
@@ -2329,7 +2392,18 @@ static inline void sim_vessel_step(SimVessel *v, SimSolarSystem *sys, double dt_
     v->chute_wind_w = sim_sample_wind_world(sys, v->soi_body, v->rel_pos_m, v->altitude_m, sys->sim_time_s);
     if (v->is_chute_debris) {
         double w_spd = vec3d_len(v->chute_wind_w);
-        v->chute_flutter_phase += (4.2 + 0.45 * w_spd) * fmin(dt_real_s, 0.05);
+        if (v->chute_state == SIM_CHUTE_COLLAPSING) {
+            if (v->chute_collapse < 1.0) {
+                double prev_c = v->chute_collapse;
+                v->chute_collapse = fmin(1.0, v->chute_collapse + 0.28 * dt_real_s);
+                /* Trigger rebuild only at discrete ~16% steps so non-active debris never stalls GPU! */
+                if ((int)(v->chute_collapse * 6.0) != (int)(prev_c * 6.0) || v->chute_collapse >= 1.0) {
+                    v->mesh_dirty = true;
+                }
+            }
+        } else {
+            v->chute_flutter_phase += (4.2 + 0.45 * w_spd) * fmin(dt_real_s, 0.05);
+        }
     }
 
     /* Real-Physics Parachute System: Wind Drift, Pendulum Swing, Mass/Speed Load Tearing & Ground Collapse! */
@@ -2903,11 +2977,14 @@ static inline void sim_vessel_step(SimVessel *v, SimSolarSystem *sys, double dt_
             if (touched_water) {
                 v->in_water = true;
                 w_world = vec3d_scale(w_world, exp(-1.8 * h));
-                if (v->chute_state == SIM_CHUTE_REEFED || v->chute_state == SIM_CHUTE_DEPLOYED) {
+                if (v->chute_state == SIM_CHUTE_REEFED || v->chute_state == SIM_CHUTE_DEPLOYED ||
+                    (v->is_chute_debris && v->chute_state != SIM_CHUTE_COLLAPSING)) {
                     v->chute_state = SIM_CHUTE_COLLAPSING;
-                    v->chute_collapse = 0.08;
+                    v->chute_collapse = 0.10;
                     v->mesh_dirty = true;
-                    fprintf(stdout, "[CHUTE] Touchdown! Canopy deflating and billowing freely in wind.\n");
+                    if (!v->is_chute_debris) {
+                        fprintf(stdout, "[CHUTE] Touchdown! Canopy deflating cleanly onto 3D ground.\n");
+                    }
                 }
             }
 
@@ -2932,11 +3009,14 @@ static inline void sim_vessel_step(SimVessel *v, SimSolarSystem *sys, double dt_
                     v->last_impact_mps = max_impact_eff;
                     v->cam_shake = fmax(v->cam_shake, fmin(0.65, max_impact_eff * 0.045));
                 }
-                if (v->chute_state == SIM_CHUTE_REEFED || v->chute_state == SIM_CHUTE_DEPLOYED) {
+                if (v->chute_state == SIM_CHUTE_REEFED || v->chute_state == SIM_CHUTE_DEPLOYED ||
+                    (v->is_chute_debris && v->chute_state != SIM_CHUTE_COLLAPSING)) {
                     v->chute_state = SIM_CHUTE_COLLAPSING;
-                    v->chute_collapse = 0.08;
+                    v->chute_collapse = 0.10;
                     v->mesh_dirty = true;
-                    fprintf(stdout, "[CHUTE] Touchdown! Canopy deflating and billowing freely in wind.\n");
+                    if (!v->is_chute_debris) {
+                        fprintf(stdout, "[CHUTE] Touchdown! Canopy deflating cleanly onto 3D ground.\n");
+                    }
                 }
 
                 /* 4-Pass Split-Impulse PGS Solver (pure restitution + Coulomb friction -> zero micro-g catapult!) */

@@ -1805,7 +1805,7 @@ static bool vk_app_init(VkApp *app, const SimSolarSystem *sys, SimVessel *vessel
     uint32_t wflags = SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_SHOWN |
                       (init_fs ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0U);
     app->window = SDL_CreateWindow(
-        "OrbitSim [7.1.1-WindRag] | 3D VAB/SPH Hangar, Mods, Texturepacks & Orbital Docking",
+        "OrbitSim [7.2-ApolloLRV] | 3D VAB/SPH Hangar, Mods, Texturepacks & Orbital Docking",
         SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
         (init_w >= 640) ? init_w : 1280, (init_h >= 400) ? init_h : 720,
         wflags
@@ -2453,9 +2453,9 @@ static bool draw_frame(VkApp *app, const SimCamera *map_cam, SimWorld *world,
     }
 
     VkClearValue clears[2];
-    clears[0].color.float32[0] = in_vab ? 0.018f : 0.0f;
-    clears[0].color.float32[1] = in_vab ? 0.026f : 0.0f;
-    clears[0].color.float32[2] = in_vab ? 0.044f : 0.0f;
+    clears[0].color.float32[0] = in_vab ? 0.16f : 0.0f;
+    clears[0].color.float32[1] = in_vab ? 0.26f : 0.0f;
+    clears[0].color.float32[2] = in_vab ? 0.42f : 0.0f;
     clears[0].color.float32[3] = 1.0f;
     clears[1].depthStencil.depth = 1.0f;
     clears[1].depthStencil.stencil = 0;
@@ -2878,10 +2878,29 @@ static bool draw_frame(VkApp *app, const SimCamera *map_cam, SimWorld *world,
      * ======================================================================== */
     Mat4f vp_local = mat4f_identity();
     if (in_vab) {
-        Mat4f proj_vab = mat4f_perspective_vk((float)(fov_y_deg * SIM_DEG2RAD), aspect, 0.25f, 800.0f);
+        Mat4f proj_vab = mat4f_perspective_vk((float)(fov_y_deg * SIM_DEG2RAD), aspect, 0.25f, 900.0f);
         vp_local = mat4f_mul(proj_vab, view_mat);
 
-        /* Draw Hangar Floor Grid + 3D CoM (yellow) / CoL (cyan) / CoT (magenta) vectors */
+        /* 1. Draw 3D PBR Vehicle Assembly Building (VAB/SPH) Hangar Interior (140m x 140m x 142m)! */
+        {
+            Mat4f h_model = mat4f_translate((float)-cam_pos_m.x, (float)-cam_pos_m.y, (float)-cam_pos_m.z);
+            Mat4f h_mvp   = mat4f_mul(vp_local, h_model);
+            Vec3d h_key   = vec3d_norm(vec3d_make(0.32, 0.88, 0.36));
+            SimCraftPush hpc = {0};
+            memcpy(hpc.mvp, h_mvp.m, sizeof(hpc.mvp));
+            hpc.light_dir[0] = (float)h_key.x; hpc.light_dir[1] = (float)h_key.y; hpc.light_dir[2] = (float)h_key.z;
+            hpc.cam_pos[0]   = (float)cam_pos_m.x; hpc.cam_pos[1] = (float)cam_pos_m.y; hpc.cam_pos[2] = (float)cam_pos_m.z;
+            hpc.cam_pos[3]   = 1.0f; /* Pad/Hangar architectural material mode */
+            hpc.up_dir[0]    = 0.0f; hpc.up_dir[1] = 1.0f; hpc.up_dir[2] = 0.0f;
+            hpc.up_dir[3]    = 0.62f; /* Balanced matte-friendly studio fill */
+            hpc.fx_params[0] = (float)vstate->real_time_s;
+            hpc.fx_params[1] = 0.0f;
+            hpc.fx_params[2] = 1.0f / (float)SIM_SHADOW_MAP_SIZE;
+            hpc.fx_params[3] = 0.0022f;
+            craft_vk_draw_hangar(&app->craft, cmd, frame, &hpc);
+        }
+
+        /* 2. Draw Hangar Floor Grid, 3D Height Ruler, Selected Gizmo & CoM/CoL/CoT vectors */
         if (vab_overlay_cnt > 0) {
             Mat4f g_mvp = mat4f_mul(vp_local, mat4f_translate((float)-cam_pos_m.x, (float)-cam_pos_m.y, (float)-cam_pos_m.z));
             SimUnlitPush upc = {0};
@@ -2914,7 +2933,7 @@ static bool draw_frame(VkApp *app, const SimCamera *map_cam, SimWorld *world,
             cpc.cam_pos[0]   = (float)c_loc.x; cpc.cam_pos[1]   = (float)c_loc.y; cpc.cam_pos[2]   = (float)c_loc.z;
             cpc.cam_pos[3]   = 0.0f;
             cpc.up_dir[0]    = (float)u_loc.x; cpc.up_dir[1]    = (float)u_loc.y; cpc.up_dir[2]    = (float)u_loc.z;
-            cpc.up_dir[3]    = 0.85f; /* Bright indoor hangar hemisphere fill */
+            cpc.up_dir[3]    = 0.58f; /* Crisp KSP studio contrast */
             cpc.fx_params[0] = (float)vstate->real_time_s;
             cpc.fx_params[1] = 0.0f;
             cpc.fx_params[2] = 1.0f / (float)SIM_SHADOW_MAP_SIZE;
@@ -4105,7 +4124,7 @@ int main(int argc, char **argv) {
         bool in_menu = sim_menu_is_open(menu);
         bool in_vab  = (!in_menu && vab->open);
         bool in_flight = (!in_menu && !in_vab);
-        if (in_vab) {
+        if (in_vab && !vab->editing_name) {
             if (keys[SDL_SCANCODE_W] || keys[SDL_SCANCODE_UP])   sim_vab_cam_pan_y(vab,  24.0 * dt);
             if (keys[SDL_SCANCODE_S] || keys[SDL_SCANCODE_DOWN]) sim_vab_cam_pan_y(vab, -24.0 * dt);
             if (keys[SDL_SCANCODE_A] || keys[SDL_SCANCODE_LEFT])  sim_vab_cam_orbit(vab, -160.0 * dt, 0.0);
@@ -4250,7 +4269,7 @@ int main(int argc, char **argv) {
             act = sim_world_active(world);
             char title[256];
             snprintf(title, sizeof(title),
-                     "OrbitSim [7.1.1-WindRag] | %.0f FPS | %s (%u) | %s | %s | Shd:%s | Blm:%s",
+                     "OrbitSim [7.2-ApolloLRV] | %.0f FPS | %s (%u) | %s | %s | Shd:%s | Blm:%s",
                      vstate.fps, world->name, sim_world_count_active(world),
                      in_menu ? "MENU" : (in_vab ? "VAB/SPH" : (act ? act->name : "CRATER")),
                      sim_cam_mode_name(interact.cam.mode),

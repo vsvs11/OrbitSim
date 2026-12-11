@@ -978,6 +978,13 @@ bool craft_vk_init_ex(CraftVk *c,
     sim_craft_mesh_free(&pad_cpu);
     if (!ok_pad) return false;
 
+    SimCraftMesh hangar_cpu;
+    if (sim_craft_build_hangar_mesh(&hangar_cpu)) {
+        bool ok_h = cvk_upload_mesh(c, &hangar_cpu, &c->hangar_mesh);
+        sim_craft_mesh_free(&hangar_cpu);
+        if (!ok_h) return false;
+    }
+
     SimCraftMesh crater_cpu = {0};
     if (!sim_craft_build_crater_mesh(&crater_cpu)) return false;
     bool ok_cr = cvk_upload_mesh(c, &crater_cpu, &c->crater_mesh);
@@ -1214,7 +1221,7 @@ bool craft_vk_sync_world(CraftVk *c,
 
         if (need_rebuild) {
             sim_craft_mesh_free(&c->active_scratch);
-            if (!sim_craft_build_vessel_mesh_tvc(&act->vessel, &act->tvc, &c->active_scratch)) {
+            if (!sim_craft_build_vessel_mesh_sys(&act->vessel, &act->tvc, &world->solar, &c->active_scratch)) {
                 return false;
             }
             c->active_cached_id    = act->id;
@@ -1273,7 +1280,7 @@ bool craft_vk_sync_world(CraftVk *c,
                 cvk_destroy_mesh(c->device, &slot->mesh);
             }
             SimCraftMesh cpu = {0};
-            if (!sim_craft_build_vessel_mesh_tvc(&e->vessel, NULL, &cpu)) continue;
+            if (!sim_craft_build_vessel_mesh_sys(&e->vessel, NULL, &world->solar, &cpu)) continue;
             bool ok = cvk_upload_mesh(c, &cpu, &slot->mesh);
             sim_craft_mesh_free(&cpu);
             if (!ok) return false;
@@ -1429,6 +1436,18 @@ void craft_vk_draw_pad(const CraftVk *c, VkCommandBuffer cmd, uint32_t frame_idx
                        VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
                        0, sizeof(SimCraftPush), pc);
     cvk_draw_mesh(cmd, &c->pad_mesh);
+}
+
+void craft_vk_draw_hangar(const CraftVk *c, VkCommandBuffer cmd, uint32_t frame_idx, const SimCraftPush *pc) {
+    if (c->hangar_mesh.index_count == 0) return;
+    uint32_t f = frame_idx % CRAFT_VK_FRAMES;
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, c->pbr_pipeline);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, c->pbr_pipe_layout,
+                            0, 1, &c->desc_sets[f], 0, NULL);
+    vkCmdPushConstants(cmd, c->pbr_pipe_layout,
+                       VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                       0, sizeof(SimCraftPush), pc);
+    cvk_draw_mesh(cmd, &c->hangar_mesh);
 }
 
 void craft_vk_draw_vessel(const CraftVk *c, VkCommandBuffer cmd, uint32_t frame_idx, const SimCraftPush *pc) {
@@ -2035,6 +2054,7 @@ void craft_vk_shutdown(CraftVk *c) {
     }
     cvk_destroy_mesh(c->device, &c->vessel_mesh);
     cvk_destroy_mesh(c->device, &c->pad_mesh);
+    cvk_destroy_mesh(c->device, &c->hangar_mesh);
     cvk_destroy_mesh(c->device, &c->crater_mesh);
     cvk_destroy_mesh(c->device, &c->iva_static_mesh);
 

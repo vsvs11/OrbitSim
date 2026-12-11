@@ -130,6 +130,7 @@ typedef struct {
     /* Legacy single-vessel, compact launchpad & charred impact crater meshes */
     CraftGpuMesh vessel_mesh;
     CraftGpuMesh pad_mesh;
+    CraftGpuMesh hangar_mesh;
     CraftGpuMesh crater_mesh;
 
     /* Cached frame lighting for multi-entity shadow casting & lit volumetric smoke */
@@ -195,6 +196,11 @@ void craft_vk_draw_pad(const CraftVk *c,
                        VkCommandBuffer cmd,
                        uint32_t frame_idx,
                        const SimCraftPush *pc);
+
+void craft_vk_draw_hangar(const CraftVk *c,
+                          VkCommandBuffer cmd,
+                          uint32_t frame_idx,
+                          const SimCraftPush *pc);
 
 void craft_vk_draw_vessel(const CraftVk *c,
                           VkCommandBuffer cmd,

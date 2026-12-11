@@ -30,6 +30,10 @@ typedef enum {
     SIM_MISSION_EARTH_PAD,        /* Heavy Selena-2 launchpad rollout on Earth */
     SIM_MISSION_STARSHIP_PAD,     /* Stainless-steel Starship-Heavy on Earth pad */
     SIM_MISSION_SOYUZ_ISS,        /* Soyuz-MS on Earth pad + ISS overhead at 408 km */
+    SIM_MISSION_APOLLO15_LRV,     /* Apollo 15: 4x4 LRV Moon Buggy + Landed LM Falcon + CSM Orbit */
+    SIM_MISSION_APOLLO11_SATURN,  /* Apollo 11: Saturn V (Lunar-V) Heavy Rollout on Earth Pad */
+    SIM_MISSION_APOLLO13_RETURN,  /* Apollo 13: CSM Odyssey Atmospheric Reentry & Parachute Recovery */
+    SIM_MISSION_APOLLO17_VALLEY,  /* Apollo 17: LRV-3 + LM Challenger at Taurus-Littrow Crater Valley */
     SIM_MISSION_COUNT
 } SimMissionId;
 

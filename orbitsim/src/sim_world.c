@@ -229,6 +229,42 @@ static int32_t sw_spawn_parked_lander(SimWorld *w, int32_t body_idx, double lat,
     return slot;
 }
 
+static int32_t sw_spawn_parked_apollo_lm(SimWorld *w, int32_t body_idx, double lat, double lon,
+                                         const char *name) {
+    int32_t slot = sw_alloc_slot(w);
+    if (slot < 0) return -1;
+    const SimCelestialBody *b = &w->solar.bodies[body_idx];
+    SimWorldEntity *le = &w->entities[slot];
+    memset(le, 0, sizeof(*le));
+    sim_vessel_spawn_on_pad(&le->vessel, &w->solar, body_idx, 12);
+    le->vessel.current_stage  = 0;
+    le->vessel.stage_fuel_kg[0] = le->vessel.bp.stage_fuel_cap_kg[0] * 0.18;
+    le->vessel.on_launchpad   = false;
+    le->vessel.state          = SIM_FLIGHT_LANDED;
+    le->vessel.pad_lat_rad    = lat;
+    le->vessel.pad_lon_rad    = lon;
+    le->vessel.gear_deployed  = true;
+    le->vessel.gear_deploy    = 1.0;
+    le->vessel.mesh_dirty     = true;
+
+    double cl = cos(lat);
+    Vec3d nl = vec3d_make(cl * sin(lon), sin(lat), cl * cos(lon));
+    double lh = sim_terrain_height_dir_m(body_idx, b->surface_type, b->radius_m, nl);
+    Vec3d up_w = quatd_rotate_vec3(b->rot_quat, nl);
+    le->vessel.rel_pos_m   = vec3d_scale(up_w, b->radius_m + lh + 0.56);
+    le->vessel.rel_vel_mps = vec3d_cross(sim_vessel_body_omega(b), le->vessel.rel_pos_m);
+    Vec3d ee, nn, uu;
+    sim_vessel_enu_basis(&le->vessel, &w->solar, &ee, &nn, &uu);
+    le->vessel.att = sim_quatd_from_basis(nn, uu, ee);
+    Quatd inv_bq = sim_quatd_conj(b->rot_quat);
+    le->vessel.rest_pos_local = quatd_rotate_vec3(inv_bq, le->vessel.rel_pos_m);
+    le->vessel.rest_att_local = quatd_norm(quatd_mul(inv_bq, le->vessel.att));
+    sim_vessel_refresh_telemetry(&le->vessel, &w->solar);
+    sw_init_entity_defaults(le, name, SIM_ENTITY_VESSEL, w->next_entity_id++);
+    le->rcs.enabled = true;
+    return slot;
+}
+
 void sim_world_load_mission(SimWorld *w, SimMissionId mission) {
     if (!w) return;
     int32_t saved_diff = w->difficulty;
@@ -302,14 +338,22 @@ void sim_world_load_mission(SimWorld *w, SimMissionId mission) {
         break;
     }
     case SIM_MISSION_APOLLO_DESCENT: {
-        sw_sanitize_name("Apollo_Descent", w->name, sizeof(w->name));
-        int32_t c_slot = sim_world_spawn_in_orbit(w, SIM_BODY_MOON, 15000.0, 3, "Selena-2 Apollo", true);
-        if (c_slot >= 0) {
-            w->entities[c_slot].vessel.gear_deployed = true;
-            w->entities[c_slot].vessel.gear_deploy = 1.0;
-            w->entities[c_slot].vessel.solar_deployed = true;
-            w->entities[c_slot].vessel.solar_deploy = 1.0;
-            w->entities[c_slot].rcs.enabled = true;
+        sw_sanitize_name("Apollo_11_Eagle", w->name, sizeof(w->name));
+        int32_t csm_slot = sim_world_spawn_in_orbit(w, SIM_BODY_MOON, 110000.0, 13, "Apollo CSM Columbia", false);
+        int32_t lm_slot  = sim_world_spawn_in_orbit(w, SIM_BODY_MOON, 15000.0,  12, "Apollo LM Eagle", true);
+        if (lm_slot >= 0) {
+            w->entities[lm_slot].vessel.current_stage = 0;
+            w->entities[lm_slot].vessel.gear_deployed = true;
+            w->entities[lm_slot].vessel.gear_deploy   = 1.0;
+            w->entities[lm_slot].vessel.mesh_dirty    = true;
+            w->entities[lm_slot].rcs.enabled          = true;
+            sim_vessel_refresh_telemetry(&w->entities[lm_slot].vessel, &w->solar);
+        }
+        if (csm_slot >= 0) {
+            w->entities[csm_slot].vessel.current_stage = 0;
+            w->entities[csm_slot].vessel.mesh_dirty    = true;
+            sim_vessel_refresh_telemetry(&w->entities[csm_slot].vessel, &w->solar);
+            w->target_idx = csm_slot;
         }
         break;
     }
@@ -339,6 +383,62 @@ void sim_world_load_mission(SimWorld *w, SimMissionId mission) {
         int32_t s_slot = sim_world_spawn_station(w, SIM_BODY_EARTH, 408000.0, 0U, 0.0, "ISS Station", false);
         int32_t r_slot = sim_world_spawn_on_pad(w, SIM_BODY_EARTH, 10, "Soyuz-MS", true);
         if (s_slot >= 0 && r_slot >= 0) w->target_idx = s_slot;
+        break;
+    }
+    case SIM_MISSION_APOLLO15_LRV: {
+        sw_sanitize_name("Apollo_15_LRV", w->name, sizeof(w->name));
+        double lat = 0.0, lon = 0.0;
+        sw_pick_sunlit_site(w, SIM_BODY_MOON, 1.18, &lat, &lon);
+        double d_lon = 24.0 / fmax(w->solar.bodies[SIM_BODY_MOON].radius_m * cos(lat), 1000.0);
+        int32_t lm_slot  = sw_spawn_parked_apollo_lm(w, SIM_BODY_MOON, lat, lon + d_lon, "Apollo LM Falcon");
+        int32_t lrv_slot = sim_world_spawn_rover(w, SIM_BODY_MOON, 3U, lat, lon, 0.58, "Apollo LRV-1", true);
+        int32_t csm_slot = sim_world_spawn_in_orbit(w, SIM_BODY_MOON, 110000.0, 13, "Apollo CSM Endeavour", false);
+        if (csm_slot >= 0) {
+            w->entities[csm_slot].vessel.current_stage = 0;
+            w->entities[csm_slot].vessel.mesh_dirty = true;
+            sim_vessel_refresh_telemetry(&w->entities[csm_slot].vessel, &w->solar);
+        }
+        if (lm_slot >= 0 && lrv_slot >= 0) w->target_idx = lm_slot;
+        sim_world_record_site(w, SIM_BODY_MOON, lat, lon + d_lon, 14.0f, false, "Hadley Base");
+        break;
+    }
+    case SIM_MISSION_APOLLO11_SATURN: {
+        sw_sanitize_name("Apollo_11_SaturnV", w->name, sizeof(w->name));
+        sim_world_spawn_on_pad(w, SIM_BODY_EARTH, 1, "Apollo 11 Saturn V", true);
+        break;
+    }
+    case SIM_MISSION_APOLLO13_RETURN: {
+        sw_sanitize_name("Apollo_13_Reentry", w->name, sizeof(w->name));
+        int32_t c_slot = sim_world_spawn_in_orbit(w, SIM_BODY_EARTH, 74000.0, 13, "Apollo 13 Odyssey", true);
+        if (c_slot >= 0) {
+            SimVessel *cv = &w->entities[c_slot].vessel;
+            const SimCelestialBody *eb = &w->solar.bodies[SIM_BODY_EARTH];
+            cv->current_stage = 0;
+            cv->stage_fuel_kg[0] = cv->bp.stage_fuel_cap_kg[0] * 0.08;
+            Vec3d up_e = vec3d_norm(cv->rel_pos_m);
+            Vec3d pro  = vec3d_norm(cv->rel_vel_mps);
+            double v_orb = sqrt(eb->mu_m3s2 / vec3d_len(cv->rel_pos_m));
+            cv->rel_vel_mps = vec3d_add(vec3d_scale(pro, v_orb * 0.88), vec3d_scale(up_e, -920.0));
+            Vec3d retro = vec3d_scale(vec3d_norm(cv->rel_vel_mps), -1.0);
+            Vec3d ref_r = (fabs(retro.y) < 0.9) ? vec3d_make(0.0, 1.0, 0.0) : vec3d_make(1.0, 0.0, 0.0);
+            Vec3d rx = vec3d_norm(vec3d_cross(ref_r, retro));
+            Vec3d rz = vec3d_norm(vec3d_cross(retro, rx));
+            cv->att = sim_quatd_from_basis(rx, retro, rz);
+            cv->mesh_dirty = true;
+            w->entities[c_slot].rcs.enabled = true;
+            sim_vessel_refresh_telemetry(cv, &w->solar);
+        }
+        break;
+    }
+    case SIM_MISSION_APOLLO17_VALLEY: {
+        sw_sanitize_name("Apollo_17_Valley", w->name, sizeof(w->name));
+        double lat = 0.0, lon = 0.0;
+        sw_pick_sunlit_site(w, SIM_BODY_MOON, 1.38, &lat, &lon);
+        double d_lon = 28.0 / fmax(w->solar.bodies[SIM_BODY_MOON].radius_m * cos(lat), 1000.0);
+        int32_t lm_slot  = sw_spawn_parked_apollo_lm(w, SIM_BODY_MOON, lat, lon + d_lon, "Apollo LM Challenger");
+        int32_t lrv_slot = sim_world_spawn_rover(w, SIM_BODY_MOON, 3U, lat, lon, -0.45, "Apollo LRV-3", true);
+        if (lm_slot >= 0 && lrv_slot >= 0) w->target_idx = lm_slot;
+        sim_world_record_site(w, SIM_BODY_MOON, lat, lon + d_lon, 14.0f, false, "Taurus-Littrow");
         break;
     }
     case SIM_MISSION_EARTH_PAD:
