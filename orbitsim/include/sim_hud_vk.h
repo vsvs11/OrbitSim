@@ -77,6 +77,18 @@ bool sim_hud_vk_init(SimHudVk *h,
                      bool mip_blit_ok,
                      const char *shader_dir);
 
+bool sim_hud_vk_init_ex(SimHudVk *h,
+                        VkPhysicalDevice phys,
+                        VkDevice device,
+                        VkQueue graphics_queue,
+                        VkCommandPool cmd_pool,
+                        VkRenderPass hud_render_pass,
+                        VkRenderPass hdr_render_pass,
+                        bool aniso_ok,
+                        float max_aniso,
+                        bool mip_blit_ok,
+                        const char *shader_dir);
+
 /* Updates CPU HUD batch & uploads vertex data for the current frame */
 bool sim_hud_vk_prepare(SimHudVk *h,
                         uint32_t frame_idx,

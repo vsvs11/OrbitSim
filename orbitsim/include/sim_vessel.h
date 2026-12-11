@@ -30,6 +30,7 @@ typedef struct {
     float cam_up[4];     /* xyz = up,    w = tan(fov/2) */
     float cam_fwd[4];    /* xyz = fwd,   w = starVisibility [0..1] */
     float sun_dir[4];    /* xyz = sun,   w = milkyWayStrength */
+    float sky_params[4]; /* x = time_s, y = atmoTwinkle [0..1], z = nebulaStrength, w = starExposure */
 } SimSkyPush;
 
 /* 128 bytes exact (Vulkan 1.2 / ARM V3D guaranteed limit) */
@@ -41,11 +42,12 @@ typedef struct {
     float fx_params[4];  /* x = time, y = atmoPressureAtm, z = activeNozzleY, w = unused */
 } SimVesselPush;
 
-/* 96 bytes exact */
+/* 112 bytes exact (<= 128 B Vulkan min push constant guarantee on Pi 5 V3D & Android) */
 typedef struct {
     float mvp[16];
-    float cam_pos[4];      /* xyz = cam pos in plume-local space, w = scaleY */
-    float plume_params[4]; /* x = time, y = throttle, z = p_atm [0..1], w = vacFactor */
+    float cam_pos[4];      /* xyz = cam pos in local space, w = fuelType (0..5) or atmoChem (0..3) */
+    float plume_params[4]; /* x = time, y = throttle/intensity, z = p_atm [0..1], w = vacFlare/machNorm */
+    float extra[4];        /* x = mode (0=Plume, 1=ReentryShock, 2=VaporCone), y = expRate, z = mach, w = gain */
 } SimPlumePush;
 
 typedef struct {
@@ -3415,10 +3417,10 @@ static inline void sim_plume_append_layer(SimVertex *verts, uint32_t *v_cnt,
 }
 
 static inline bool sim_vessel_build_plume_mesh(SimMesh *out_mesh) {
-    const uint32_t rings = 10;
-    const uint32_t segs = 24;
-    uint32_t max_v = 3 * (rings + 1) * (segs + 1);
-    uint32_t max_i = 3 * rings * segs * 6;
+    const uint32_t rings = 16;
+    const uint32_t segs = 28;
+    uint32_t max_v = 4U * (rings + 1U) * (segs + 1U);
+    uint32_t max_i = 4U * rings * segs * 6U;
     out_mesh->vertices = (SimVertex *)calloc(max_v, sizeof(SimVertex));
     out_mesh->indices = (uint32_t *)calloc(max_i, sizeof(uint32_t));
     if (!out_mesh->vertices || !out_mesh->indices) {
@@ -3427,16 +3429,94 @@ static inline bool sim_vessel_build_plume_mesh(SimMesh *out_mesh) {
     }
 
     uint32_t vc = 0, ic = 0;
-    /* Layer 0 (0.0): Dense blinding inner Mach-diamond plasma core */
+    /* 4 Concentric Waterfall-Class Volumetric Shells (throat pinned flush at r_nozzle <= 1.02) */
     sim_plume_append_layer(out_mesh->vertices, &vc, out_mesh->indices, &ic,
-                           0.72f, 0.78f, 0.14f, 9.5f, 0.0f, rings, segs);
-    /* Layer 1 (0.5): Turbulent mid-flame column */
+                           0.62f, 0.68f, 0.10f,  9.5f, 0.00f, rings, segs);
     sim_plume_append_layer(out_mesh->vertices, &vc, out_mesh->indices, &ic,
-                           1.08f, 1.38f, 0.35f, 15.5f, 0.5f, rings, segs);
-    /* Layer 2 (1.0): Wide soft volumetric outer exhaust envelope */
+                           0.86f, 1.08f, 0.24f, 14.5f, 0.33f, rings, segs);
     sim_plume_append_layer(out_mesh->vertices, &vc, out_mesh->indices, &ic,
-                           1.32f, 2.05f, 0.75f, 22.0f, 1.0f, rings, segs);
+                           0.98f, 1.48f, 0.46f, 20.0f, 0.67f, rings, segs);
+    sim_plume_append_layer(out_mesh->vertices, &vc, out_mesh->indices, &ic,
+                           1.04f, 1.92f, 0.82f, 26.5f, 1.00f, rings, segs);
 
+    out_mesh->vertex_count = vc;
+    out_mesh->index_count = ic;
+    return true;
+}
+
+/* 3-Layer Parabolic 3D Bow-Shock & Trailing Plasma Wake Shell (local +Y = forward velocity,
+ * stagnation bow shock at y = +0.18..0.0, sweeping back to y = -1.0 * len_scale):
+ * Also drives the Mach 1.0 Prandtl-Glauert Transonic Vapor Cone with zero extra pipelines! */
+static inline void sim_reentry_append_shell(SimVertex *verts, uint32_t *v_cnt,
+                                            uint32_t *idxs, uint32_t *i_cnt,
+                                            float r_scale, float len_back, float nose_lead,
+                                            float layer_id, uint32_t rings, uint32_t segs) {
+    uint32_t base = *v_cnt;
+    for (uint32_t ry = 0; ry <= rings; ++ry) {
+        float t = (float)ry / (float)rings;
+        /* Smooth parabolic stagnation nose (t=0..0.22) flaring into hypersonic wake skirt (t=0.22..1.0) */
+        float y = nose_lead - t * (nose_lead + len_back);
+        float rad = r_scale * (powf(t, 0.48f) * (1.0f + 0.55f * t));
+        if (ry == 0U) rad = 0.002f;
+
+        float t_p = (t > 0.01f) ? (t - 0.01f) : 0.0f;
+        float t_n = (t < 0.99f) ? (t + 0.01f) : 1.0f;
+        float r_p = r_scale * (powf(t_p, 0.48f) * (1.0f + 0.55f * t_p));
+        float r_n = r_scale * (powf(t_n, 0.48f) * (1.0f + 0.55f * t_n));
+        float dy  = -(t_n - t_p) * (nose_lead + len_back);
+        float dr  = r_n - r_p;
+        float nl  = sqrtf(dy * dy + dr * dr + 1e-8f);
+        float nr  = (-dy) / nl;
+        float ny  = dr / nl;
+
+        for (uint32_t ix = 0; ix <= segs; ++ix) {
+            double a = 2.0 * SIM_PI * (double)ix / (double)segs;
+            float sa = (float)sin(a), ca = (float)cos(a);
+            SimVertex *v = &verts[(*v_cnt)++];
+            v->pos[0] = rad * sa;
+            v->pos[1] = y;
+            v->pos[2] = rad * ca;
+            v->normal[0] = nr * sa;
+            v->normal[1] = ny;
+            v->normal[2] = nr * ca;
+            v->color[0] = t;
+            v->color[1] = layer_id;
+            v->color[2] = 1.0f;
+        }
+    }
+    for (uint32_t ry = 0; ry < rings; ++ry) {
+        for (uint32_t ix = 0; ix < segs; ++ix) {
+            uint32_t v00 = base + ry * (segs + 1U) + ix;
+            uint32_t v10 = base + (ry + 1U) * (segs + 1U) + ix;
+            uint32_t v01 = v00 + 1U;
+            uint32_t v11 = v10 + 1U;
+            idxs[(*i_cnt)++] = v00; idxs[(*i_cnt)++] = v10; idxs[(*i_cnt)++] = v11;
+            idxs[(*i_cnt)++] = v00; idxs[(*i_cnt)++] = v11; idxs[(*i_cnt)++] = v01;
+        }
+    }
+}
+
+static inline bool sim_vessel_build_reentry_mesh(SimMesh *out_mesh) {
+    const uint32_t rings = 16;
+    const uint32_t segs = 28;
+    uint32_t max_v = 3U * (rings + 1U) * (segs + 1U);
+    uint32_t max_i = 3U * rings * segs * 6U;
+    out_mesh->vertices = (SimVertex *)calloc(max_v, sizeof(SimVertex));
+    out_mesh->indices = (uint32_t *)calloc(max_i, sizeof(uint32_t));
+    if (!out_mesh->vertices || !out_mesh->indices) {
+        sim_mesh_free(out_mesh);
+        return false;
+    }
+    uint32_t vc = 0, ic = 0;
+    /* Layer 0 (0.0): Tight white-hot bow-shock standoff plasma layer */
+    sim_reentry_append_shell(out_mesh->vertices, &vc, out_mesh->indices, &ic,
+                             1.06f, 4.2f, 0.22f, 0.0f, rings, segs);
+    /* Layer 1 (0.5): Turbulent fiery orange-gold shock cocoon */
+    sim_reentry_append_shell(out_mesh->vertices, &vc, out_mesh->indices, &ic,
+                             1.28f, 7.6f, 0.36f, 0.5f, rings, segs);
+    /* Layer 2 (1.0): Long ionized magenta/cyan atmospheric plasma wake tail */
+    sim_reentry_append_shell(out_mesh->vertices, &vc, out_mesh->indices, &ic,
+                             1.58f, 12.5f, 0.48f, 1.0f, rings, segs);
     out_mesh->vertex_count = vc;
     out_mesh->index_count = ic;
     return true;

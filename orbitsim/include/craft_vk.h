@@ -3,6 +3,7 @@
 
 #include "sim_craft_gfx.h"
 #include "sim_terrain.h"
+#include "sim_scatter.h"
 #include "sim_jobs.h"
 #include "sim_world.h"
 #include "sim_iva.h"
@@ -113,6 +114,14 @@ typedef struct {
     uint32_t terrain_sync_dirty_mask;
     SimTerrainPatch terrain_patch;
     SimTerrainMesh terrain_scratch;
+
+    CraftGpuBuf scatter_vb[CRAFT_VK_FRAMES];
+    CraftGpuBuf scatter_ib[CRAFT_VK_FRAMES];
+    uint32_t scatter_index_count[CRAFT_VK_FRAMES];
+    uint32_t scatter_sync_dirty_mask;
+    uint32_t scatter_built_track_ver;
+    SimScatterState scatter_state;
+    SimCraftMesh scatter_scratch;
 
     /* Split Static + Double-Buffered Dynamic 3D NASA Orion IVA Cockpit buffers (60 FPS V3D):
      *   iva_static_mesh : uploaded ONCE lazily (cone, hatch, 4 windows + 96 bolts, seats, struts, DU frames)
@@ -246,6 +255,23 @@ void craft_vk_draw_terrain(const CraftVk *c,
                            Vec3d cam_pos_m,
                            const Mat4f *vp_local,
                            Vec3d sun_pos_m,
+                           float time_s);
+
+bool craft_vk_sync_scatter(CraftVk *c,
+                           uint32_t frame_idx,
+                           const SimWorld *world,
+                           int32_t body_idx,
+                           Vec3d focus_pos_m,
+                           double focus_alt_m);
+
+void craft_vk_draw_scatter(const CraftVk *c,
+                           VkCommandBuffer cmd,
+                           uint32_t frame_idx,
+                           const SimSolarSystem *sys,
+                           Vec3d cam_pos_m,
+                           const Mat4f *vp_local,
+                           Vec3d sun_pos_m,
+                           bool run_shadows,
                            float time_s);
 
 /* Draws charred 3D impact craters recorded in world->sites[] with cooling glowing embers */

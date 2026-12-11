@@ -2614,11 +2614,12 @@ void sim_world_step(SimWorld *w, SimJobSystem *jobs, double dt_real_s,
         if (rb->surface_type == SIM_SURF_MARS_LIKE)       { dr = 0.70f; dg = 0.35f; db = 0.16f; }
         else if (rb->surface_type == SIM_SURF_ICE_EUROPA) { dr = 0.72f; dg = 0.88f; db = 0.98f; }
 
+        double trk_x = (rv->rover_variant == 3U) ? 0.92 : 1.08;
         for (int side = -1; side <= 1; side += 2) {
             Vec3d wpos = vec3d_add(rv->rel_pos_m,
-                         vec3d_add(vec3d_scale(r_left, (double)side * 1.06),
-                         vec3d_add(vec3d_scale(r_fwd,  sgn * 1.18),
-                                   vec3d_scale(r_up,   0.26))));
+                         vec3d_add(vec3d_scale(r_left, (double)side * trk_x),
+                         vec3d_add(vec3d_scale(r_fwd,  sgn * 1.16),
+                                   vec3d_scale(r_up,   0.24))));
             Vec3d dvel = vec3d_add(v_air,
                          vec3d_add(vec3d_scale(r_fwd, sgn * spd * 0.36),
                          vec3d_add(vec3d_scale(r_up,  1.2 + spd * 0.17),
@@ -2626,8 +2627,18 @@ void sim_world_step(SimWorld *w, SimJobSystem *jobs, double dt_real_s,
             float var = sw_rand_range(w, 0.85f, 1.12f);
             sim_world_emit_particle(w, SIM_PARTICLE_LAUNCH_SMOKE, rv->soi_body,
                                     wpos, dvel,
-                                    0.40f + 0.28f * df, 1.8f, sw_rand_range(w, 0.60f, 1.25f),
-                                    fminf(dr * var, 1.0f), fminf(dg * var, 1.0f), fminf(db * var, 1.0f), 0.46f * df);
+                                    0.38f + 0.34f * df, 2.0f, sw_rand_range(w, 0.55f, 1.35f),
+                                    fminf(dr * var, 1.0f), fminf(dg * var, 1.0f), fminf(db * var, 1.0f), 0.52f * df);
+            if (spd > 5.0 && (w->rng_state & 3U) == 0U) {
+                Vec3d clod_v = vec3d_add(v_air,
+                               vec3d_add(vec3d_scale(r_fwd, sgn * spd * 0.55),
+                               vec3d_add(vec3d_scale(r_up,  2.2 + spd * 0.28),
+                                         vec3d_scale(r_left, (double)side * sw_rand_range(w, 0.2f, 1.4f)))));
+                sim_world_emit_particle(w, SIM_PARTICLE_IMPACT_DEBRIS, rv->soi_body,
+                                        wpos, clod_v,
+                                        0.16f, 0.05f, sw_rand_range(w, 0.9f, 1.8f),
+                                        dr * 0.65f, dg * 0.65f, db * 0.65f, 0.85f);
+            }
         }
     }
 

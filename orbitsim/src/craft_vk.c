@@ -667,8 +667,8 @@ static bool cvk_init_descriptors_and_pipelines(CraftVk *c, VkRenderPass main_ren
     sh_rs.cullMode = VK_CULL_MODE_BACK_BIT;
     sh_rs.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
     sh_rs.depthBiasEnable = VK_TRUE;
-    sh_rs.depthBiasConstantFactor = 1.5f;
-    sh_rs.depthBiasSlopeFactor = 1.75f;
+    sh_rs.depthBiasConstantFactor = 1.15f;
+    sh_rs.depthBiasSlopeFactor = 1.45f;
     sh_rs.lineWidth = 1.0f;
 
     VkPipelineDepthStencilStateCreateInfo sh_ds = {0};
@@ -953,6 +953,10 @@ bool craft_vk_init_ex(CraftVk *c,
                             VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, hf, NULL, &c->terrain_vb[f]) ||
             !cvk_create_buf(c, (VkDeviceSize)SIM_TERRAIN_MAX_INDICES * sizeof(uint32_t),
                             VK_BUFFER_USAGE_INDEX_BUFFER_BIT, hf, NULL, &c->terrain_ib[f]) ||
+            !cvk_create_buf(c, (VkDeviceSize)SIM_SCATTER_MAX_VERTS * sizeof(SimCraftVertex),
+                            VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, hf, NULL, &c->scatter_vb[f]) ||
+            !cvk_create_buf(c, (VkDeviceSize)SIM_SCATTER_MAX_INDICES * sizeof(uint32_t),
+                            VK_BUFFER_USAGE_INDEX_BUFFER_BIT, hf, NULL, &c->scatter_ib[f]) ||
             !cvk_create_buf(c, (VkDeviceSize)CRAFT_IVA_MAX_VERTS * sizeof(SimCraftVertex),
                             VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, hf, NULL, &c->iva_vb[f]) ||
             !cvk_create_buf(c, (VkDeviceSize)CRAFT_IVA_MAX_INDICES * sizeof(uint32_t),
@@ -968,6 +972,7 @@ bool craft_vk_init_ex(CraftVk *c,
     if (!c->particle_scratch) return false;
     c->active_cached_stage = -1;
     sim_terrain_patch_reset(&c->terrain_patch);
+    sim_scatter_reset(&c->scatter_state);
 
     /* 5. Upload initial rocket & coastal spaceport meshes */
     if (vessel && !craft_vk_rebuild_vessel(c, vessel)) return false;
@@ -1423,6 +1428,15 @@ void craft_vk_record_shadow_pass_world(const CraftVk *c,
         }
     }
 
+    if (c->scatter_index_count[f] > 0 && c->terrain_patch.valid) {
+        memcpy(sp.light_mvp, ubo->light_mvp[2], sizeof(sp.light_mvp));
+        vkCmdPushConstants(cmd, c->shadow_pipe_layout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(sp), &sp);
+        VkDeviceSize off_sc = 0;
+        vkCmdBindVertexBuffers(cmd, 0, 1, &c->scatter_vb[f].buffer, &off_sc);
+        vkCmdBindIndexBuffer(cmd, c->scatter_ib[f].buffer, 0, VK_INDEX_TYPE_UINT32);
+        vkCmdDrawIndexed(cmd, c->scatter_index_count[f], 1, 0, 0, 0);
+    }
+
     vkCmdEndRenderPass(cmd);
 }
 
@@ -1524,7 +1538,7 @@ void craft_vk_draw_world_entities(const CraftVk *c,
         /* Encode shadowEnable (>= 0.5) + heatScorch [0..1] in fx_params[1] without growing push constants */
         cpc.fx_params[1] = (is_act && run_shadows) ? (1.0f + sc_clamped) : (-sc_clamped);
         cpc.fx_params[2] = 1.0f / (float)SIM_SHADOW_MAP_SIZE;
-        cpc.fx_params[3] = 0.0022f;
+        cpc.fx_params[3] = 0.0016f;
 
         vkCmdPushConstants(cmd, c->pbr_pipe_layout,
                            VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
@@ -1694,6 +1708,132 @@ void craft_vk_draw_terrain(const CraftVk *c,
     vkCmdDrawIndexed(cmd, c->terrain_index_count[f], 1, 0, 0, 0);
 }
 
+bool craft_vk_sync_scatter(CraftVk *c,
+                           uint32_t frame_idx,
+                           const SimWorld *world,
+                           int32_t body_idx,
+                           Vec3d focus_pos_m,
+                           double focus_alt_m) {
+    if (!c || !world) return true;
+    uint32_t f = frame_idx % CRAFT_VK_FRAMES;
+
+    sim_scatter_record_rover_tracks(&c->scatter_state, world);
+
+    if (!c->terrain_patch.valid || c->terrain_patch.body_idx != body_idx ||
+        body_idx < 0 || body_idx >= SIM_BODY_COUNT ||
+        focus_alt_m >= SIM_SCATTER_MAX_ALT_M ||
+        !sim_body_is_solid(world->solar.bodies[body_idx].surface_type)) {
+        c->scatter_index_count[f] = 0;
+        return true;
+    }
+
+    const SimCelestialBody *b = &world->solar.bodies[body_idx];
+    Vec3d rel_w = vec3d_sub(focus_pos_m, b->pos_m);
+    if (vec3d_len(rel_w) < 100.0) {
+        c->scatter_index_count[f] = 0;
+        return true;
+    }
+    Vec3d focus_dir_loc = quatd_rotate_vec3(sim_quatd_conj(b->rot_quat), vec3d_norm(rel_w));
+
+    if (sim_scatter_needs_rebuild(&c->scatter_state, body_idx, focus_dir_loc,
+                                  c->terrain_patch.anchor_dir_local, b->radius_m,
+                                  c->scatter_built_track_ver)) {
+        if (!sim_scatter_build_mesh(&c->scatter_state, body_idx, b, focus_dir_loc,
+                                    c->terrain_patch.anchor_dir_local, &c->scatter_scratch)) {
+            c->scatter_index_count[f] = 0;
+            return true;
+        }
+        c->scatter_built_track_ver = c->scatter_state.track_version;
+        c->scatter_sync_dirty_mask = (1U << CRAFT_VK_FRAMES) - 1U;
+    }
+
+    if ((c->scatter_sync_dirty_mask & (1U << f)) != 0) {
+        uint32_t vc = c->scatter_scratch.vertex_count;
+        uint32_t ic = c->scatter_scratch.index_count;
+        if (vc > SIM_SCATTER_MAX_VERTS)   vc = SIM_SCATTER_MAX_VERTS;
+        if (ic > SIM_SCATTER_MAX_INDICES) ic = SIM_SCATTER_MAX_INDICES;
+        if (vc > 0 && ic > 0) {
+            if (!cvk_update_buf(c->device, &c->scatter_vb[f], c->scatter_scratch.vertices,
+                                (VkDeviceSize)vc * sizeof(SimCraftVertex)) ||
+                !cvk_update_buf(c->device, &c->scatter_ib[f], c->scatter_scratch.indices,
+                                (VkDeviceSize)ic * sizeof(uint32_t))) {
+                return false;
+            }
+            c->scatter_index_count[f] = ic;
+        } else {
+            c->scatter_index_count[f] = 0;
+        }
+        c->scatter_sync_dirty_mask &= ~(1U << f);
+    }
+    return true;
+}
+
+void craft_vk_draw_scatter(const CraftVk *c,
+                           VkCommandBuffer cmd,
+                           uint32_t frame_idx,
+                           const SimSolarSystem *sys,
+                           Vec3d cam_pos_m,
+                           const Mat4f *vp_local,
+                           Vec3d sun_pos_m,
+                           bool run_shadows,
+                           float time_s) {
+    if (!c || !sys || !vp_local || !c->terrain_patch.valid) return;
+    uint32_t f = frame_idx % CRAFT_VK_FRAMES;
+    if (c->scatter_index_count[f] == 0) return;
+
+    int32_t bidx = c->terrain_patch.body_idx;
+    if (bidx < 0 || bidx >= SIM_BODY_COUNT) return;
+    const SimCelestialBody *b = &sys->bodies[bidx];
+
+    Vec3d anchor_pos_m, up_w;
+    Quatd q_patch;
+    sim_terrain_patch_basis(b, c->terrain_patch.anchor_dir_local, &anchor_pos_m, &q_patch, &up_w);
+
+    Vec3d rel = vec3d_sub(anchor_pos_m, cam_pos_m);
+    Mat4f model = mat4f_mul(
+        mat4f_translate((float)rel.x, (float)rel.y, (float)rel.z),
+        sim_mat4f_from_quatd(q_patch));
+    Mat4f mvp = mat4f_mul(*vp_local, model);
+
+    Vec3d sun_dir_w = vec3d_norm(vec3d_sub(sun_pos_m, anchor_pos_m));
+    Quatd inv_q     = sim_quatd_conj(q_patch);
+    Vec3d l_loc     = quatd_rotate_vec3(inv_q, sun_dir_w);
+    Vec3d c_loc     = quatd_rotate_vec3(inv_q, vec3d_sub(cam_pos_m, anchor_pos_m));
+
+    double cam_alt = fmax(vec3d_len(vec3d_sub(cam_pos_m, b->pos_m)) - b->radius_m, 0.0);
+    double rho = 0.0, patm = 0.0;
+    sim_sample_atmosphere(bidx, cam_alt, &rho, &patm);
+    float atmo_vis = 0.0f;
+    if (b->surface_type == SIM_SURF_MARS_LIKE)       atmo_vis = sim_clampf((float)(patm / 0.006) * 0.50f, 0.0f, 0.55f);
+    else if (b->surface_type == SIM_SURF_VENUS_CLOUD) atmo_vis = sim_clampf((float)(patm / 18.0), 0.0f, 1.0f);
+    else if (b->atmo_height_m > 100.0)               atmo_vis = sim_clampf((float)patm, 0.0f, 1.0f);
+
+    SimCraftPush cpc = {0};
+    memcpy(cpc.mvp, mvp.m, sizeof(cpc.mvp));
+    cpc.light_dir[0] = (float)l_loc.x; cpc.light_dir[1] = (float)l_loc.y; cpc.light_dir[2] = (float)l_loc.z;
+    cpc.light_dir[3] = 0.35f;
+    cpc.cam_pos[0]   = (float)c_loc.x; cpc.cam_pos[1]   = (float)c_loc.y; cpc.cam_pos[2]   = (float)c_loc.z;
+    cpc.cam_pos[3]   = 2.0f + (float)b->surface_type;
+    cpc.up_dir[0]    = 0.0f; cpc.up_dir[1] = 1.0f; cpc.up_dir[2] = 0.0f;
+    cpc.up_dir[3]    = atmo_vis;
+    cpc.fx_params[0] = time_s;
+    cpc.fx_params[1] = run_shadows ? 1.0f : 0.0f;
+    cpc.fx_params[2] = 1.0f / (float)SIM_SHADOW_MAP_SIZE;
+    cpc.fx_params[3] = 0.0018f;
+
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, c->pbr_pipeline);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, c->pbr_pipe_layout,
+                            0, 1, &c->desc_sets[f], 0, NULL);
+    vkCmdPushConstants(cmd, c->pbr_pipe_layout,
+                       VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                       0, sizeof(SimCraftPush), &cpc);
+
+    VkDeviceSize off = 0;
+    vkCmdBindVertexBuffers(cmd, 0, 1, &c->scatter_vb[f].buffer, &off);
+    vkCmdBindIndexBuffer(cmd, c->scatter_ib[f].buffer, 0, VK_INDEX_TYPE_UINT32);
+    vkCmdDrawIndexed(cmd, c->scatter_index_count[f], 1, 0, 0, 0);
+}
+
 void craft_vk_draw_craters(const CraftVk *c,
                            VkCommandBuffer cmd,
                            uint32_t frame_idx,
@@ -1773,7 +1913,7 @@ void craft_vk_draw_craters(const CraftVk *c,
         cpc.fx_params[0] = time_s;
         cpc.fx_params[1] = 0.0f;
         cpc.fx_params[2] = (float)s->body_idx;
-        cpc.fx_params[3] = 0.0022f;
+        cpc.fx_params[3] = 0.0016f;
 
         if (!bound) {
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, c->pbr_pipeline);
@@ -1992,7 +2132,7 @@ void craft_vk_draw_iva(const CraftVk *c,
         cpc.fx_params[0] = time_s;
         cpc.fx_params[1] = 0.0f; /* Shadows disabled in IVA for 60 FPS on RPi 5 V3D */
         cpc.fx_params[2] = 1.0f / (float)SIM_SHADOW_MAP_SIZE;
-        cpc.fx_params[3] = 0.0022f;
+        cpc.fx_params[3] = 0.0016f;
 
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, c->pbr_pipeline);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, c->pbr_pipe_layout,
@@ -2012,10 +2152,10 @@ void craft_vk_draw_iva(const CraftVk *c,
         }
     }
 
-    /* 2. Draw Emissive 3D Layer (3 DU LCD planes, 6 Caution/Warning lamps, LEDs, floodlights, window glare) */
+    /* 2. Draw Emissive 3D Layer (3 DU LCD planes, 6 Caution/Warning lamps, LEDs, floodlights -> subtle HDR bloom!) */
     SimUnlitPush upc = {0};
     memcpy(upc.mvp, vp_cockpit->m, sizeof(upc.mvp));
-    upc.tint[0] = 1.0f; upc.tint[1] = 1.0f; upc.tint[2] = 1.0f; upc.tint[3] = 1.0f;
+    upc.tint[0] = 1.38f; upc.tint[1] = 1.38f; upc.tint[2] = 1.42f; upc.tint[3] = 1.0f;
 
     if (c->iva_emissive_tri_count[f] > 0 && unlit_solid_pipe && unlit_pipe_layout) {
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, unlit_solid_pipe);
@@ -2028,6 +2168,7 @@ void craft_vk_draw_iva(const CraftVk *c,
     }
 
     if (c->iva_emissive_line_count[f] > 0 && unlit_lines_pipe && unlit_pipe_layout) {
+        upc.tint[0] = 1.55f; upc.tint[1] = 1.55f; upc.tint[2] = 1.62f; upc.tint[3] = 1.0f;
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, unlit_lines_pipe);
         vkCmdPushConstants(cmd, unlit_pipe_layout,
                            VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
@@ -2043,6 +2184,7 @@ void craft_vk_shutdown(CraftVk *c) {
     sim_craft_mesh_free(&c->active_scratch);
     sim_terrain_mesh_free(&c->terrain_scratch);
     sim_terrain_patch_free(&c->terrain_patch);
+    sim_craft_mesh_free(&c->scatter_scratch);
     free(c->particle_scratch);
     c->particle_scratch = NULL;
 
@@ -2065,6 +2207,8 @@ void craft_vk_shutdown(CraftVk *c) {
         cvk_destroy_buf(c->device, &c->particle_vb[f]);
         cvk_destroy_buf(c->device, &c->terrain_vb[f]);
         cvk_destroy_buf(c->device, &c->terrain_ib[f]);
+        cvk_destroy_buf(c->device, &c->scatter_vb[f]);
+        cvk_destroy_buf(c->device, &c->scatter_ib[f]);
         cvk_destroy_buf(c->device, &c->iva_vb[f]);
         cvk_destroy_buf(c->device, &c->iva_ib[f]);
         cvk_destroy_buf(c->device, &c->iva_emissive_tri_vb[f]);

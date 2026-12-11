@@ -3,6 +3,8 @@
 
 #include "sim_core.h"
 #include "sim_solar.h"
+#include "sim_clouds.h"
+#include "sim_ocean.h"
 
 #include <math.h>
 #include <stdbool.h>
@@ -728,19 +730,8 @@ static inline bool sim_generate_planet_textures(SimPlanetTextures *out,
                 float polar_ice = sim_smoothstepf(0.84f, 0.91f, lat + cont * 0.07f);
 
                 if (cont < sea_level) {
-                    /* Deep navy abyss -> rich cobalt -> turquoise coastal shelf (zero flat cyan!) */
-                    float depth = sim_clampf((sea_level - cont) * 3.2f, 0.0f, 1.0f);
-                    float shelf = 1.0f - sim_smoothstepf(0.0f, 0.14f, depth);
-                    float mid   = 1.0f - sim_smoothstepf(0.10f, 0.55f, depth);
-                    r = sim_lerpf(0.012f, 0.024f, mid);
-                    g = sim_lerpf(0.044f, 0.115f, mid);
-                    b = sim_lerpf(0.145f, 0.275f, mid);
-                    r = sim_lerpf(r, 0.055f, shelf * 0.85f);
-                    g = sim_lerpf(g, 0.305f, shelf * 0.85f);
-                    b = sim_lerpf(b, 0.445f, shelf * 0.85f);
-                    /* Subtle ocean bathymetry nuance */
-                    float bathy = 0.94f + 0.06f * micro;
-                    r *= bathy; g *= bathy; b *= bathy;
+                    float depth_n = sim_clampf((sea_level - cont) / fmaxf(sea_level + 0.35f, 0.1f), 0.0f, 1.0f);
+                    sim_ocean_eval_bathymetry_rgb(depth_n, lat, micro, &r, &g, &b);
                     spec = 0.94f;
                     height_val = 0.24f;
                 } else {
@@ -814,12 +805,11 @@ static inline bool sim_generate_planet_textures(SimPlanetTextures *out,
                     night_val *= (1.0f - polar_ice);
                 }
 
-                /* Realistic curled global weather bands + mid-latitude cyclones */
-                float sw1 = sim_fbm3d(nx * 2.8f, ny * 3.4f, nz * 2.8f, 3, seed + 401U);
-                float sw2 = sim_fbm3d(nx * 2.8f + 4.3f, ny * 3.4f - 1.9f, nz * 2.8f, 2, seed + 433U);
-                float cl = sim_fbm3d(nx * 4.8f + sw1 * 1.25f, ny * 6.0f + sw2 * 0.65f, nz * 4.8f - sw1 * 1.25f, 5, seed + 467U);
-                float itcz = 0.08f * expf(-(lat * lat) / 0.025f) + 0.09f * expf(-((lat - 0.56f) * (lat - 0.56f)) / 0.032f);
-                cloud_val = sim_smoothstepf(0.05f, 0.48f, cl + itcz);
+                /* v8.0-S4 EVE-Class Earth Weather: 5 Spiral Cyclones, ITCZ & Baroclinic Storm Fronts */
+                float sw1 = sim_fbm3d(nx * 2.6f, ny * 3.2f, nz * 2.6f, 3, seed + 401U);
+                float sw2 = sim_fbm3d(nx * 2.6f + 4.3f, ny * 3.2f - 1.9f, nz * 2.6f, 2, seed + 433U);
+                float cl  = sim_fbm3d(nx * 5.2f + sw1 * 1.35f, ny * 6.4f + sw2 * 0.72f, nz * 5.2f - sw1 * 1.35f, 5, seed + 467U);
+                cloud_val = sim_clouds_eval_earth_macro(nx, ny, nz, sw1, sw2, cl);
                 break;
             }
 
@@ -866,27 +856,9 @@ static inline bool sim_generate_planet_textures(SimPlanetTextures *out,
 
             case SIM_SURF_GAS_JUPITER: {
                 float turb = sim_fbm3d(nx * 4.5f, ny * 7.0f, nz * 4.5f, 4, seed + 29U);
-                float y_w = ny + turb * 0.065f;
-                float band1 = sinf(y_w * 26.0f);
-                float band2 = cosf(y_w * 11.0f + 0.7f);
                 float eddy = sim_fbm3d(nx * 10.0f + turb * 1.4f, ny * 16.0f, nz * 10.0f, 4, seed + 61U);
-                float t = sim_clampf(0.50f + 0.28f * band1 + 0.14f * band2 + 0.14f * eddy, 0.0f, 1.0f);
-                r = sim_lerpf(0.54f, 0.92f, t);
-                g = sim_lerpf(0.35f, 0.82f, t);
-                b = sim_lerpf(0.22f, 0.66f, t);
-
-                float dlat = (ny + 0.37f) * 7.5f;
-                float dlon = (float)atan2((double)nx, (double)nz) - 0.55f;
-                if (dlon > (float)SIM_PI) dlon -= 2.0f * (float)SIM_PI;
-                if (dlon < -(float)SIM_PI) dlon += 2.0f * (float)SIM_PI;
-                float r_spot = sqrtf(dlat * dlat + (dlon * 3.8f) * (dlon * 3.8f));
-                if (r_spot < 1.15f) {
-                    float sp = 1.0f - sim_smoothstepf(0.35f, 1.15f, r_spot);
-                    float ring = 0.85f + 0.15f * sinf(r_spot * 12.0f + eddy * 3.0f);
-                    r = sim_lerpf(r, 0.84f * ring, sp);
-                    g = sim_lerpf(g, 0.28f * ring, sp);
-                    b = sim_lerpf(b, 0.16f * ring, sp);
-                }
+                float t = 0.5f;
+                sim_planet_eval_jupiter_rgb(nx, ny, nz, turb, eddy, &r, &g, &b, &t);
                 height_val = t;
                 cloud_val = sim_smoothstepf(0.45f, 0.90f, t);
                 break;
@@ -894,15 +866,8 @@ static inline bool sim_generate_planet_textures(SimPlanetTextures *out,
 
             case SIM_SURF_GAS_SATURN: {
                 float turb = sim_fbm3d(nx * 3.5f, ny * 5.0f, nz * 3.5f, 3, seed + 17U);
-                float y_w = ny + turb * 0.032f;
-                float band = 0.5f + 0.34f * sinf(y_w * 24.0f) + 0.16f * cosf(y_w * 9.0f);
-                float polar = sim_smoothstepf(0.84f, 0.96f, lat);
-                r = sim_lerpf(0.68f, 0.92f, band);
-                g = sim_lerpf(0.60f, 0.84f, band);
-                b = sim_lerpf(0.38f, 0.62f, band);
-                r = sim_lerpf(r, 0.45f, polar * 0.5f);
-                g = sim_lerpf(g, 0.52f, polar * 0.5f);
-                b = sim_lerpf(b, 0.56f, polar * 0.5f);
+                float band = 0.5f;
+                sim_planet_eval_saturn_rgb(nx, ny, nz, turb, &r, &g, &b, &band);
                 height_val = band;
                 cloud_val = sim_smoothstepf(0.55f, 0.92f, band);
                 break;

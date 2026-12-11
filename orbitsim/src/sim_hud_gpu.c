@@ -277,7 +277,7 @@ static bool hvk_upload_tex(const SimHudVk *h, uint32_t w, uint32_t height,
     return true;
 }
 
-static bool hvk_create_pipelines(SimHudVk *h, VkRenderPass main_render_pass, const char *shader_dir) {
+static bool hvk_create_pipelines(SimHudVk *h, VkRenderPass hud_render_pass, VkRenderPass hdr_render_pass, const char *shader_dir) {
     VkShaderModule hud_vs = VK_NULL_HANDLE, hud_fs = VK_NULL_HANDLE;
     VkShaderModule nb_vs  = VK_NULL_HANDLE, nb_fs  = VK_NULL_HANDLE;
     VkShaderModule bl_vs  = VK_NULL_HANDLE, bl_fs  = VK_NULL_HANDLE;
@@ -395,7 +395,7 @@ static bool hvk_create_pipelines(SimHudVk *h, VkRenderPass main_render_pass, con
     pci.pDepthStencilState = &ds;
     pci.pColorBlendState = &cb;
     pci.pDynamicState = &dyn;
-    pci.renderPass = main_render_pass;
+    pci.renderPass = hud_render_pass;
     pci.subpass = 0;
 
     /* 1. Single-batch SDF GPU HUD Pipeline */
@@ -437,6 +437,7 @@ static bool hvk_create_pipelines(SimHudVk *h, VkRenderPass main_render_pass, con
     empty_vi.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
     stages[0].module = bl_vs; stages[1].module = bl_fs;
     pci.pVertexInputState = &empty_vi;
+    pci.renderPass = hdr_render_pass;
     pci.layout = h->bloom_pipe_layout;
     cb.pAttachments = &cb_add;
     VkResult r2 = vkCreateGraphicsPipelines(h->device, VK_NULL_HANDLE, 1, &pci, NULL, &h->bloom_pipeline);
@@ -469,6 +470,22 @@ bool sim_hud_vk_init(SimHudVk *h,
                      float max_aniso,
                      bool mip_blit_ok,
                      const char *shader_dir) {
+    return sim_hud_vk_init_ex(h, phys, device, graphics_queue, cmd_pool,
+                              main_render_pass, main_render_pass,
+                              aniso_ok, max_aniso, mip_blit_ok, shader_dir);
+}
+
+bool sim_hud_vk_init_ex(SimHudVk *h,
+                        VkPhysicalDevice phys,
+                        VkDevice device,
+                        VkQueue graphics_queue,
+                        VkCommandPool cmd_pool,
+                        VkRenderPass hud_render_pass,
+                        VkRenderPass hdr_render_pass,
+                        bool aniso_ok,
+                        float max_aniso,
+                        bool mip_blit_ok,
+                        const char *shader_dir) {
     memset(h, 0, sizeof(*h));
     h->phys = phys;
     h->device = device;
@@ -565,7 +582,7 @@ bool sim_hud_vk_init(SimHudVk *h,
     vkUpdateDescriptorSets(h->device, 2, w, 0, NULL);
 
     /* 4. Pipelines */
-    if (!hvk_create_pipelines(h, main_render_pass, shader_dir)) return false;
+    if (!hvk_create_pipelines(h, hud_render_pass, hdr_render_pass, shader_dir)) return false;
 
     /* 5. Static 3D NavBall sphere + dynamic per-frame HUD VB + static CPU batch */
     SimNavBallMesh nb_cpu = {0};
@@ -1010,7 +1027,7 @@ void sim_hud_vk_draw_scene_bloom(const SimHudVk *h,
                 float scr_edge = 1.0f - sim_smoothstepf(0.92f, 1.42f, fmaxf(fabsf(sx), fabsf(sy)));
                 /* Diamond-ring grazing burst briefly amplifies crisp starburst spikes right at occlusion edge */
                 float base_int = (vis + edge_diff * 0.32f * sim_smoothstepf(0.02f, 0.25f, vis)) * scr_edge;
-                float inten = base_int * (0.88f + 0.34f * atmo_haze);
+                float inten = base_int * (0.68f + 0.24f * atmo_haze); /* HDR-calibrated for Dual-Kawase + AgX */
 
                 if (inten > 0.01f) {
                     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, h->bloom_pipeline);

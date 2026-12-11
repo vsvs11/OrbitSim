@@ -96,8 +96,40 @@ typedef struct {
     VkDeviceMemory depth_memory;
     VkImageView depth_view;
 
-    VkRenderPass render_pass;
+    VkRenderPass render_pass;          /* Final Swapchain Composite + Crisp HUD Pass (no depth) */
     VkFramebuffer *framebuffers;
+
+    /* v8.0 NextGen 16-bit HDR Offscreen + Dual-Kawase Bloom + AgX Filmic Pipeline */
+    VkFormat hdr_format;               /* VK_FORMAT_R16G16B16A16_SFLOAT */
+    VkRenderPass hdr_render_pass;      /* Full-res Linear HDR 3D Scene + Depth */
+    VkRenderPass bloom_render_pass;    /* 1/4 & 1/8-res HDR Bloom Ping-Pong */
+    VkExtent2D bloom_a_extent;
+    VkExtent2D bloom_b_extent;
+    VkImage hdr_image[MAX_FRAMES_IN_FLIGHT];
+    VkDeviceMemory hdr_mem[MAX_FRAMES_IN_FLIGHT];
+    VkImageView hdr_view[MAX_FRAMES_IN_FLIGHT];
+    VkFramebuffer hdr_fb[MAX_FRAMES_IN_FLIGHT];
+    VkImage bloom_a_image[MAX_FRAMES_IN_FLIGHT];
+    VkDeviceMemory bloom_a_mem[MAX_FRAMES_IN_FLIGHT];
+    VkImageView bloom_a_view[MAX_FRAMES_IN_FLIGHT];
+    VkFramebuffer bloom_a_fb[MAX_FRAMES_IN_FLIGHT];
+    VkImage bloom_b_image[MAX_FRAMES_IN_FLIGHT];
+    VkDeviceMemory bloom_b_mem[MAX_FRAMES_IN_FLIGHT];
+    VkImageView bloom_b_view[MAX_FRAMES_IN_FLIGHT];
+    VkFramebuffer bloom_b_fb[MAX_FRAMES_IN_FLIGHT];
+    VkSampler post_sampler;
+    VkDescriptorSetLayout post_bloom_desc_layout;
+    VkDescriptorSetLayout post_comp_desc_layout;
+    VkDescriptorPool post_desc_pool;
+    VkDescriptorSet post_extract_ds[MAX_FRAMES_IN_FLIGHT];
+    VkDescriptorSet post_down_ds[MAX_FRAMES_IN_FLIGHT];
+    VkDescriptorSet post_up_ds[MAX_FRAMES_IN_FLIGHT];
+    VkDescriptorSet post_comp_ds[MAX_FRAMES_IN_FLIGHT];
+    VkPipelineLayout post_bloom_pipe_layout;
+    VkPipelineLayout post_comp_pipe_layout;
+    VkPipeline pipeline_post_bloom;
+    VkPipeline pipeline_post_comp;
+    bool bloom_ready[MAX_FRAMES_IN_FLIGHT];
 
     VkDescriptorSetLayout planet_desc_layout;
     VkDescriptorPool planet_desc_pool;
@@ -144,6 +176,7 @@ typedef struct {
     CraftVk craft;
     SimHudVk hud;
     GpuMesh plume_mesh;
+    GpuMesh reentry_mesh;
     GpuBuffer traj_vb[MAX_FRAMES_IN_FLIGHT];
     GpuBuffer preview_vb[MAX_FRAMES_IN_FLIGHT];
     GpuBuffer vab_overlay_vb[MAX_FRAMES_IN_FLIGHT];
@@ -192,6 +225,7 @@ typedef struct {
     int32_t last_soi_body;
     Vec3d last_focus_pos_m;
     double last_focus_alt_m;
+    float cur_exposure;
 } SimViewState;
 
 typedef struct {
@@ -245,9 +279,10 @@ static float planet_shader_surface_mode(SimBodyId id) {
         return -1.0f;
     case SIM_BODY_IO:
         return 0.25f;
+    case SIM_BODY_SATURN:
+        return -0.35f; /* Gas giant + real banded ring shadow cast onto Saturn's globe! */
     case SIM_BODY_VENUS:
     case SIM_BODY_JUPITER:
-    case SIM_BODY_SATURN:
     case SIM_BODY_URANUS:
     case SIM_BODY_NEPTUNE:
         return -0.25f; /* Smooth atmosphere/cloud bands without rock micro-craters */
@@ -305,7 +340,7 @@ static void android_prepare_storage_and_assets(void) {
     mkdir("texturepacks", 0755);
 
     /* Refresh extracted assets whenever asset stamp version changes */
-    const char *stamp_file = ".orbitsim_assets_v070";
+    const char *stamp_file = ".orbitsim_assets_v080";
     struct stat st_chk;
     bool need_extract = (stat(stamp_file, &st_chk) != 0);
 
@@ -322,7 +357,9 @@ static void android_prepare_storage_and_assets(void) {
         "hud.vert.spv",      "hud.frag.spv",
         "hud_gpu.vert.spv",  "hud_gpu.frag.spv",
         "navball.vert.spv",  "navball.frag.spv",
-        "bloom.vert.spv",    "bloom.frag.spv"
+        "bloom.vert.spv",    "bloom.frag.spv",
+        "post.vert.spv",     "post_bloom.frag.spv",
+        "post_composite.frag.spv"
     };
     static const char *WAV_LIST[] = {
         "engine_roar.wav",
@@ -351,12 +388,12 @@ static void android_prepare_storage_and_assets(void) {
             snprintf(dst, sizeof(dst), "./assets/sounds/%s", WAV_LIST[i]);
             if (android_copy_rw_asset(src, dst)) wav_ok++;
         }
-        if (spv_ok >= 20) {
+        if (spv_ok >= 26) {
             FILE *sf = fopen(stamp_file, "wb");
-            if (sf) { fputs("0.6.1\n", sf); fclose(sf); }
+            if (sf) { fputs("8.0.0\n", sf); fclose(sf); }
         }
         __android_log_print(ANDROID_LOG_INFO, "OrbitSim",
-                            "Extracted Android assets to %s (SPV=%d/25, WAV=%d/10)",
+                            "Extracted Android assets to %s (SPV=%d/28, WAV=%d/10)",
                             base, spv_ok, wav_ok);
     }
 }
@@ -873,7 +910,70 @@ static bool create_logical_device(VkApp *app) {
     return true;
 }
 
+typedef struct {
+    float params[4];
+} SimPostBloomPush;
+
+typedef struct {
+    float params[4];
+    float extra[4];
+} SimPostCompPush;
+
+static bool create_hdr_target(VkApp *app, uint32_t w, uint32_t h, VkFormat fmt,
+                              VkImage *out_img, VkDeviceMemory *out_mem, VkImageView *out_view) {
+    VkImageCreateInfo ici = {0};
+    ici.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+    ici.imageType = VK_IMAGE_TYPE_2D;
+    ici.format = fmt;
+    ici.extent.width = (w > 0U) ? w : 1U;
+    ici.extent.height = (h > 0U) ? h : 1U;
+    ici.extent.depth = 1;
+    ici.mipLevels = 1;
+    ici.arrayLayers = 1;
+    ici.samples = VK_SAMPLE_COUNT_1_BIT;
+    ici.tiling = VK_IMAGE_TILING_OPTIMAL;
+    ici.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+    ici.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    VK_CHECK(vkCreateImage(app->device, &ici, NULL, out_img));
+
+    VkMemoryRequirements req;
+    vkGetImageMemoryRequirements(app->device, *out_img, &req);
+    uint32_t mem_idx = find_memory_type(app->phys_device, req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    if (mem_idx == UINT32_MAX) return false;
+    VkMemoryAllocateInfo mai = {0};
+    mai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+    mai.allocationSize = req.size;
+    mai.memoryTypeIndex = mem_idx;
+    VK_CHECK(vkAllocateMemory(app->device, &mai, NULL, out_mem));
+    VK_CHECK(vkBindImageMemory(app->device, *out_img, *out_mem, 0));
+
+    VkImageViewCreateInfo vci = {0};
+    vci.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+    vci.image = *out_img;
+    vci.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    vci.format = fmt;
+    vci.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    vci.subresourceRange.levelCount = 1;
+    vci.subresourceRange.layerCount = 1;
+    VK_CHECK(vkCreateImageView(app->device, &vci, NULL, out_view));
+    return true;
+}
+
+static void destroy_hdr_target(VkDevice dev, VkFramebuffer *fb, VkImageView *iv, VkImage *img, VkDeviceMemory *mem) {
+    if (*fb)  { vkDestroyFramebuffer(dev, *fb, NULL); *fb  = VK_NULL_HANDLE; }
+    if (*iv)  { vkDestroyImageView(dev, *iv, NULL);   *iv  = VK_NULL_HANDLE; }
+    if (*img) { vkDestroyImage(dev, *img, NULL);      *img = VK_NULL_HANDLE; }
+    if (*mem) { vkFreeMemory(dev, *mem, NULL);        *mem = VK_NULL_HANDLE; }
+}
+
 static void cleanup_swapchain(VkApp *app) {
+    for (uint32_t i = 0; i < MAX_FRAMES_IN_FLIGHT; ++i) {
+        app->bloom_ready[i] = false;
+        destroy_hdr_target(app->device, &app->hdr_fb[i],     &app->hdr_view[i],     &app->hdr_image[i],     &app->hdr_mem[i]);
+        destroy_hdr_target(app->device, &app->bloom_a_fb[i], &app->bloom_a_view[i], &app->bloom_a_image[i], &app->bloom_a_mem[i]);
+        destroy_hdr_target(app->device, &app->bloom_b_fb[i], &app->bloom_b_view[i], &app->bloom_b_image[i], &app->bloom_b_mem[i]);
+    }
     if (app->depth_view) {
         vkDestroyImageView(app->device, app->depth_view, NULL);
         app->depth_view = VK_NULL_HANDLE;
@@ -1081,63 +1181,222 @@ static bool create_swapchain_and_targets(VkApp *app, bool create_render_pass_nee
     dvci.subresourceRange.layerCount = 1;
     VK_CHECK(vkCreateImageView(app->device, &dvci, NULL, &app->depth_view));
 
+    app->hdr_format = VK_FORMAT_R16G16B16A16_SFLOAT;
+    app->bloom_a_extent.width  = (extent.width  >= 4U) ? (extent.width  / 4U) : 1U;
+    app->bloom_a_extent.height = (extent.height >= 4U) ? (extent.height / 4U) : 1U;
+    app->bloom_b_extent.width  = (extent.width  >= 8U) ? (extent.width  / 8U) : 1U;
+    app->bloom_b_extent.height = (extent.height >= 8U) ? (extent.height / 8U) : 1U;
+
+    for (uint32_t f = 0; f < MAX_FRAMES_IN_FLIGHT; ++f) {
+        if (!create_hdr_target(app, extent.width, extent.height, app->hdr_format,
+                               &app->hdr_image[f], &app->hdr_mem[f], &app->hdr_view[f]) ||
+            !create_hdr_target(app, app->bloom_a_extent.width, app->bloom_a_extent.height, app->hdr_format,
+                               &app->bloom_a_image[f], &app->bloom_a_mem[f], &app->bloom_a_view[f]) ||
+            !create_hdr_target(app, app->bloom_b_extent.width, app->bloom_b_extent.height, app->hdr_format,
+                               &app->bloom_b_image[f], &app->bloom_b_mem[f], &app->bloom_b_view[f])) {
+            return false;
+        }
+    }
+
     if (create_render_pass_needed) {
-        VkAttachmentDescription attachments[2];
-        memset(attachments, 0, sizeof(attachments));
+        /* 1. Full-Res 16-bit Linear HDR 3D Scene Render Pass (Color FP16 + Depth) */
+        VkAttachmentDescription h_att[2];
+        memset(h_att, 0, sizeof(h_att));
+        h_att[0].format = app->hdr_format;
+        h_att[0].samples = VK_SAMPLE_COUNT_1_BIT;
+        h_att[0].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+        h_att[0].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        h_att[0].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+        h_att[0].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        h_att[0].initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        h_att[0].finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 
-        attachments[0].format = app->swapchain_format;
-        attachments[0].samples = VK_SAMPLE_COUNT_1_BIT;
-        attachments[0].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-        attachments[0].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-        attachments[0].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-        attachments[0].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-        attachments[0].initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-        attachments[0].finalLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+        h_att[1].format = app->depth_format;
+        h_att[1].samples = VK_SAMPLE_COUNT_1_BIT;
+        h_att[1].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+        h_att[1].storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        h_att[1].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+        h_att[1].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        h_att[1].initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        h_att[1].finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
 
-        attachments[1].format = app->depth_format;
-        attachments[1].samples = VK_SAMPLE_COUNT_1_BIT;
-        attachments[1].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-        attachments[1].storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-        attachments[1].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-        attachments[1].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-        attachments[1].initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-        attachments[1].finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+        VkAttachmentReference h_cref = { 0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL };
+        VkAttachmentReference h_dref = { 1, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL };
+        VkSubpassDescription h_sp = {0};
+        h_sp.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+        h_sp.colorAttachmentCount = 1; h_sp.pColorAttachments = &h_cref;
+        h_sp.pDepthStencilAttachment = &h_dref;
 
-        VkAttachmentReference color_ref = { 0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL };
-        VkAttachmentReference depth_ref = { 1, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL };
+        VkSubpassDependency h_deps[2];
+        memset(h_deps, 0, sizeof(h_deps));
+        h_deps[0].srcSubpass = VK_SUBPASS_EXTERNAL; h_deps[0].dstSubpass = 0;
+        h_deps[0].srcStageMask  = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT;
+        h_deps[0].dstStageMask  = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT;
+        h_deps[0].srcAccessMask = VK_ACCESS_SHADER_READ_BIT;
+        h_deps[0].dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+        h_deps[1].srcSubpass = 0; h_deps[1].dstSubpass = VK_SUBPASS_EXTERNAL;
+        h_deps[1].srcStageMask  = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+        h_deps[1].dstStageMask  = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+        h_deps[1].srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        h_deps[1].dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
 
-        VkSubpassDescription subpass = {0};
-        subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
-        subpass.colorAttachmentCount = 1;
-        subpass.pColorAttachments = &color_ref;
-        subpass.pDepthStencilAttachment = &depth_ref;
+        VkRenderPassCreateInfo h_rpci = {0};
+        h_rpci.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
+        h_rpci.attachmentCount = 2; h_rpci.pAttachments = h_att;
+        h_rpci.subpassCount = 1; h_rpci.pSubpasses = &h_sp;
+        h_rpci.dependencyCount = 2; h_rpci.pDependencies = h_deps;
+        VK_CHECK(vkCreateRenderPass(app->device, &h_rpci, NULL, &app->hdr_render_pass));
 
-        VkSubpassDependency dep = {0};
-        dep.srcSubpass = VK_SUBPASS_EXTERNAL;
-        dep.dstSubpass = 0;
-        dep.srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT;
-        dep.dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT;
-        dep.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+        /* 2. HDR Dual-Kawase Bloom Ping-Pong Render Pass (Color FP16 only, no depth) */
+        VkAttachmentDescription b_att = {0};
+        b_att.format = app->hdr_format;
+        b_att.samples = VK_SAMPLE_COUNT_1_BIT;
+        b_att.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+        b_att.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        b_att.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+        b_att.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        b_att.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        b_att.finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        VkAttachmentReference b_cref = { 0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL };
+        VkSubpassDescription b_sp = {0};
+        b_sp.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+        b_sp.colorAttachmentCount = 1; b_sp.pColorAttachments = &b_cref;
+        VkRenderPassCreateInfo b_rpci = {0};
+        b_rpci.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
+        b_rpci.attachmentCount = 1; b_rpci.pAttachments = &b_att;
+        b_rpci.subpassCount = 1; b_rpci.pSubpasses = &b_sp;
+        b_rpci.dependencyCount = 2; b_rpci.pDependencies = h_deps;
+        VK_CHECK(vkCreateRenderPass(app->device, &b_rpci, NULL, &app->bloom_render_pass));
 
-        VkRenderPassCreateInfo rpci = {0};
-        rpci.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
-        rpci.attachmentCount = 2;
-        rpci.pAttachments = attachments;
-        rpci.subpassCount = 1;
-        rpci.pSubpasses = &subpass;
-        rpci.dependencyCount = 1;
-        rpci.pDependencies = &dep;
-        VK_CHECK(vkCreateRenderPass(app->device, &rpci, NULL, &app->render_pass));
+        /* 3. Final Swapchain Composite + Crisp HUD/Navball Render Pass (Color-only, zero depth bandwidth!) */
+        VkAttachmentDescription c_att = {0};
+        c_att.format = app->swapchain_format;
+        c_att.samples = VK_SAMPLE_COUNT_1_BIT;
+        c_att.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+        c_att.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        c_att.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+        c_att.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        c_att.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        c_att.finalLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+        VkAttachmentReference c_cref = { 0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL };
+        VkSubpassDescription c_sp = {0};
+        c_sp.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+        c_sp.colorAttachmentCount = 1; c_sp.pColorAttachments = &c_cref;
+        VkSubpassDependency c_dep = {0};
+        c_dep.srcSubpass = VK_SUBPASS_EXTERNAL; c_dep.dstSubpass = 0;
+        c_dep.srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+        c_dep.dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+        c_dep.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        VkRenderPassCreateInfo c_rpci = {0};
+        c_rpci.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
+        c_rpci.attachmentCount = 1; c_rpci.pAttachments = &c_att;
+        c_rpci.subpassCount = 1; c_rpci.pSubpasses = &c_sp;
+        c_rpci.dependencyCount = 1; c_rpci.pDependencies = &c_dep;
+        VK_CHECK(vkCreateRenderPass(app->device, &c_rpci, NULL, &app->render_pass));
+
+        /* 4. Post-Processing Linear Clamp Sampler + Descriptor Layouts + Pool */
+        VkSamplerCreateInfo psci = {0};
+        psci.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
+        psci.magFilter = VK_FILTER_LINEAR;
+        psci.minFilter = VK_FILTER_LINEAR;
+        psci.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+        psci.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        psci.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        psci.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        VK_CHECK(vkCreateSampler(app->device, &psci, NULL, &app->post_sampler));
+
+        VkDescriptorSetLayoutBinding b_bind = { 0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL };
+        VkDescriptorSetLayoutCreateInfo b_dlci = {0};
+        b_dlci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+        b_dlci.bindingCount = 1; b_dlci.pBindings = &b_bind;
+        VK_CHECK(vkCreateDescriptorSetLayout(app->device, &b_dlci, NULL, &app->post_bloom_desc_layout));
+
+        VkDescriptorSetLayoutBinding c_binds[2] = {
+            { 0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL },
+            { 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL }
+        };
+        VkDescriptorSetLayoutCreateInfo c_dlci = {0};
+        c_dlci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+        c_dlci.bindingCount = 2; c_dlci.pBindings = c_binds;
+        VK_CHECK(vkCreateDescriptorSetLayout(app->device, &c_dlci, NULL, &app->post_comp_desc_layout));
+
+        VkDescriptorPoolSize p_psz = { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 5U * MAX_FRAMES_IN_FLIGHT };
+        VkDescriptorPoolCreateInfo p_dpci = {0};
+        p_dpci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+        p_dpci.maxSets = 4U * MAX_FRAMES_IN_FLIGHT;
+        p_dpci.poolSizeCount = 1; p_dpci.pPoolSizes = &p_psz;
+        VK_CHECK(vkCreateDescriptorPool(app->device, &p_dpci, NULL, &app->post_desc_pool));
+
+        for (uint32_t f = 0; f < MAX_FRAMES_IN_FLIGHT; ++f) {
+            VkDescriptorSetLayout bl_arr[3] = { app->post_bloom_desc_layout, app->post_bloom_desc_layout, app->post_bloom_desc_layout };
+            VkDescriptorSet bl_out[3];
+            VkDescriptorSetAllocateInfo bai = {0};
+            bai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+            bai.descriptorPool = app->post_desc_pool;
+            bai.descriptorSetCount = 3; bai.pSetLayouts = bl_arr;
+            VK_CHECK(vkAllocateDescriptorSets(app->device, &bai, bl_out));
+            app->post_extract_ds[f] = bl_out[0];
+            app->post_down_ds[f]    = bl_out[1];
+            app->post_up_ds[f]      = bl_out[2];
+
+            VkDescriptorSetAllocateInfo cai = {0};
+            cai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+            cai.descriptorPool = app->post_desc_pool;
+            cai.descriptorSetCount = 1; cai.pSetLayouts = &app->post_comp_desc_layout;
+            VK_CHECK(vkAllocateDescriptorSets(app->device, &cai, &app->post_comp_ds[f]));
+        }
+    }
+
+    /* Create HDR & Bloom Framebuffers + Update Post Descriptor Sets (works cleanly on startup AND resize!) */
+    for (uint32_t f = 0; f < MAX_FRAMES_IN_FLIGHT; ++f) {
+        VkImageView h_views[2] = { app->hdr_view[f], app->depth_view };
+        VkFramebufferCreateInfo hfci = {0};
+        hfci.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
+        hfci.renderPass = app->hdr_render_pass;
+        hfci.attachmentCount = 2; hfci.pAttachments = h_views;
+        hfci.width = extent.width; hfci.height = extent.height; hfci.layers = 1;
+        VK_CHECK(vkCreateFramebuffer(app->device, &hfci, NULL, &app->hdr_fb[f]));
+
+        VkFramebufferCreateInfo afci = {0};
+        afci.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
+        afci.renderPass = app->bloom_render_pass;
+        afci.attachmentCount = 1; afci.pAttachments = &app->bloom_a_view[f];
+        afci.width = app->bloom_a_extent.width; afci.height = app->bloom_a_extent.height; afci.layers = 1;
+        VK_CHECK(vkCreateFramebuffer(app->device, &afci, NULL, &app->bloom_a_fb[f]));
+
+        VkFramebufferCreateInfo bfci = {0};
+        bfci.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
+        bfci.renderPass = app->bloom_render_pass;
+        bfci.attachmentCount = 1; bfci.pAttachments = &app->bloom_b_view[f];
+        bfci.width = app->bloom_b_extent.width; bfci.height = app->bloom_b_extent.height; bfci.layers = 1;
+        VK_CHECK(vkCreateFramebuffer(app->device, &bfci, NULL, &app->bloom_b_fb[f]));
+
+        VkDescriptorImageInfo ii_hdr = { app->post_sampler, app->hdr_view[f],     VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+        VkDescriptorImageInfo ii_ba  = { app->post_sampler, app->bloom_a_view[f], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+        VkDescriptorImageInfo ii_bb  = { app->post_sampler, app->bloom_b_view[f], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+
+        VkWriteDescriptorSet wr[5];
+        memset(wr, 0, sizeof(wr));
+        wr[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET; wr[0].dstSet = app->post_extract_ds[f]; wr[0].dstBinding = 0;
+        wr[0].descriptorCount = 1; wr[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; wr[0].pImageInfo = &ii_hdr;
+        wr[1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET; wr[1].dstSet = app->post_down_ds[f];    wr[1].dstBinding = 0;
+        wr[1].descriptorCount = 1; wr[1].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; wr[1].pImageInfo = &ii_ba;
+        wr[2].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET; wr[2].dstSet = app->post_up_ds[f];      wr[2].dstBinding = 0;
+        wr[2].descriptorCount = 1; wr[2].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; wr[2].pImageInfo = &ii_bb;
+        wr[3].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET; wr[3].dstSet = app->post_comp_ds[f];    wr[3].dstBinding = 0;
+        wr[3].descriptorCount = 1; wr[3].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; wr[3].pImageInfo = &ii_hdr;
+        wr[4].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET; wr[4].dstSet = app->post_comp_ds[f];    wr[4].dstBinding = 1;
+        wr[4].descriptorCount = 1; wr[4].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; wr[4].pImageInfo = &ii_ba;
+        vkUpdateDescriptorSets(app->device, 5, wr, 0, NULL);
     }
 
     app->framebuffers = (VkFramebuffer *)calloc(app->image_count, sizeof(VkFramebuffer));
     for (uint32_t i = 0; i < app->image_count; ++i) {
-        VkImageView fb_views[2] = { app->swapchain_views[i], app->depth_view };
         VkFramebufferCreateInfo fci = {0};
         fci.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
         fci.renderPass = app->render_pass;
-        fci.attachmentCount = 2;
-        fci.pAttachments = fb_views;
+        fci.attachmentCount = 1;
+        fci.pAttachments = &app->swapchain_views[i];
         fci.width = extent.width;
         fci.height = extent.height;
         fci.layers = 1;
@@ -1236,6 +1495,7 @@ static bool create_graphics_pipelines(VkApp *app) {
     VkShaderModule atmo_vs = VK_NULL_HANDLE, atmo_fs = VK_NULL_HANDLE;
     VkShaderModule unlit_vs = VK_NULL_HANDLE, unlit_fs = VK_NULL_HANDLE;
     VkShaderModule plume_vs = VK_NULL_HANDLE, plume_fs = VK_NULL_HANDLE;
+    VkShaderModule post_vs = VK_NULL_HANDLE, post_bl_fs = VK_NULL_HANDLE, post_cp_fs = VK_NULL_HANDLE;
 
     bool loaded =
         create_shader_module_from_file(app->device, "sky.vert.spv", &sky_vs) &&
@@ -1249,7 +1509,10 @@ static bool create_graphics_pipelines(VkApp *app) {
         create_shader_module_from_file(app->device, "unlit.vert.spv", &unlit_vs) &&
         create_shader_module_from_file(app->device, "unlit.frag.spv", &unlit_fs) &&
         create_shader_module_from_file(app->device, "plume.vert.spv", &plume_vs) &&
-        create_shader_module_from_file(app->device, "plume.frag.spv", &plume_fs);
+        create_shader_module_from_file(app->device, "plume.frag.spv", &plume_fs) &&
+        create_shader_module_from_file(app->device, "post.vert.spv", &post_vs) &&
+        create_shader_module_from_file(app->device, "post_bloom.frag.spv", &post_bl_fs) &&
+        create_shader_module_from_file(app->device, "post_composite.frag.spv", &post_cp_fs);
     if (!loaded) {
         if (sky_vs) vkDestroyShaderModule(app->device, sky_vs, NULL);
         if (sky_fs) vkDestroyShaderModule(app->device, sky_fs, NULL);
@@ -1263,6 +1526,9 @@ static bool create_graphics_pipelines(VkApp *app) {
         if (unlit_fs) vkDestroyShaderModule(app->device, unlit_fs, NULL);
         if (plume_vs) vkDestroyShaderModule(app->device, plume_vs, NULL);
         if (plume_fs) vkDestroyShaderModule(app->device, plume_fs, NULL);
+        if (post_vs) vkDestroyShaderModule(app->device, post_vs, NULL);
+        if (post_bl_fs) vkDestroyShaderModule(app->device, post_bl_fs, NULL);
+        if (post_cp_fs) vkDestroyShaderModule(app->device, post_cp_fs, NULL);
         return false;
     }
 
@@ -1301,6 +1567,22 @@ static bool create_graphics_pipelines(VkApp *app) {
         plci.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
         plci.pushConstantRangeCount = 1; plci.pPushConstantRanges = &pcr;
         VK_CHECK(vkCreatePipelineLayout(app->device, &plci, NULL, &app->plume_pipe_layout));
+    }
+    {
+        VkPushConstantRange pcr = { VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(SimPostBloomPush) };
+        VkPipelineLayoutCreateInfo plci = {0};
+        plci.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+        plci.setLayoutCount = 1; plci.pSetLayouts = &app->post_bloom_desc_layout;
+        plci.pushConstantRangeCount = 1; plci.pPushConstantRanges = &pcr;
+        VK_CHECK(vkCreatePipelineLayout(app->device, &plci, NULL, &app->post_bloom_pipe_layout));
+    }
+    {
+        VkPushConstantRange pcr = { VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(SimPostCompPush) };
+        VkPipelineLayoutCreateInfo plci = {0};
+        plci.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+        plci.setLayoutCount = 1; plci.pSetLayouts = &app->post_comp_desc_layout;
+        plci.pushConstantRangeCount = 1; plci.pPushConstantRanges = &pcr;
+        VK_CHECK(vkCreatePipelineLayout(app->device, &plci, NULL, &app->post_comp_pipe_layout));
     }
 
     VkPipelineViewportStateCreateInfo vp = {0};
@@ -1415,7 +1697,7 @@ static bool create_graphics_pipelines(VkApp *app) {
     pci.pDepthStencilState = &ds;
     pci.pColorBlendState = &cb;
     pci.pDynamicState = &dyn;
-    pci.renderPass = app->render_pass;
+    pci.renderPass = app->hdr_render_pass;
     pci.subpass = 0;
 
     /* 1. Procedural Night Sky */
@@ -1479,7 +1761,22 @@ static bool create_graphics_pipelines(VkApp *app) {
     VkResult r6 = VK_SUCCESS;
     VkResult r7 = vkCreateGraphicsPipelines(app->device, VK_NULL_HANDLE, 1, &pci, NULL, &app->pipeline_plume);
 
-    VkResult r8 = VK_SUCCESS;
+    /* 8. Fullscreen HDR Dual-Kawase Bloom & AgX Filmic Composite Pipelines */
+    stages[0].module = post_vs; stages[1].module = post_bl_fs;
+    pci.pVertexInputState = &empty_vi;
+    pci.renderPass = app->bloom_render_pass;
+    pci.layout = app->post_bloom_pipe_layout;
+    ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    rs.cullMode = VK_CULL_MODE_NONE;
+    ds.depthTestEnable = VK_FALSE; ds.depthWriteEnable = VK_FALSE;
+    cb.pAttachments = &cb_opaque;
+    VkResult r8 = vkCreateGraphicsPipelines(app->device, VK_NULL_HANDLE, 1, &pci, NULL, &app->pipeline_post_bloom);
+
+    stages[0].module = post_vs; stages[1].module = post_cp_fs;
+    pci.renderPass = app->render_pass;
+    pci.layout = app->post_comp_pipe_layout;
+    VkResult r9 = vkCreateGraphicsPipelines(app->device, VK_NULL_HANDLE, 1, &pci, NULL, &app->pipeline_post_comp);
+    if (r8 == VK_SUCCESS) r8 = r9;
 
     vkDestroyShaderModule(app->device, sky_vs, NULL);
     vkDestroyShaderModule(app->device, sky_fs, NULL);
@@ -1493,6 +1790,9 @@ static bool create_graphics_pipelines(VkApp *app) {
     vkDestroyShaderModule(app->device, unlit_fs, NULL);
     vkDestroyShaderModule(app->device, plume_vs, NULL);
     vkDestroyShaderModule(app->device, plume_fs, NULL);
+    vkDestroyShaderModule(app->device, post_vs, NULL);
+    vkDestroyShaderModule(app->device, post_bl_fs, NULL);
+    vkDestroyShaderModule(app->device, post_cp_fs, NULL);
 
     if (r0 || r1 || r2 || r3 || r4 || r5 || r6 || r7 || r8) {
         fprintf(stderr, "[Vulkan ERROR] Pipeline creation failed\n");
@@ -1614,7 +1914,7 @@ static bool reload_planet_textures(VkApp *app, const SimSolarSystem *sys, const 
         }
         vkUpdateDescriptorSets(app->device, 2, writes, 0, NULL);
     }
-    fprintf(stdout, "[OrbitSim 6.0] Hot-reloaded planetary textures (pack: %s)\n",
+    fprintf(stdout, "[OrbitSim 8.0] Hot-reloaded planetary textures (pack: %s)\n",
             (mods && mods->active_pack_idx >= 0) ? mods->packs[mods->active_pack_idx].name : "Stock");
     return true;
 }
@@ -1622,7 +1922,7 @@ static bool reload_planet_textures(VkApp *app, const SimSolarSystem *sys, const 
 static bool upload_all_assets(VkApp *app, const SimSolarSystem *sys, SimVessel *vessel,
                               const SimModManager *mods) {
     uint64_t t_start = SDL_GetPerformanceCounter();
-    fprintf(stdout, "[OrbitSim 6.0] Building LODs + %u-lane parallel HD textures & PBR atlas...\n",
+    fprintf(stdout, "[OrbitSim 8.0] Building LODs + %u-lane parallel HD textures & PBR atlas...\n",
             sim_jobs_thread_count(&app->jobs));
     fflush(stdout);
 
@@ -1743,15 +2043,15 @@ static bool upload_all_assets(VkApp *app, const SimSolarSystem *sys, SimVessel *
     if (!ok_beacon) return false;
 
     if (!craft_vk_init_ex(&app->craft, app->phys_device, app->device, app->graphics_queue,
-                          app->cmd_pool, app->render_pass, app->anisotropy_supported,
+                          app->cmd_pool, app->hdr_render_pass, app->anisotropy_supported,
                           app->max_anisotropy, app->mip_blit_supported, SIM_SHADER_DIR,
                           vessel, &app->jobs)) {
         return false;
     }
     if (vessel) vessel->mesh_dirty = true; /* First craft_vk_sync_world populates live-TVC active_vb */
 
-    if (!sim_hud_vk_init(&app->hud, app->phys_device, app->device, app->graphics_queue,
-                         app->cmd_pool, app->render_pass, app->anisotropy_supported,
+    if (!sim_hud_vk_init_ex(&app->hud, app->phys_device, app->device, app->graphics_queue,
+                            app->cmd_pool, app->render_pass, app->hdr_render_pass, app->anisotropy_supported,
                          app->max_anisotropy, app->mip_blit_supported, SIM_SHADER_DIR)) {
         return false;
     }
@@ -1761,6 +2061,12 @@ static bool upload_all_assets(VkApp *app, const SimSolarSystem *sys, SimVessel *
     bool ok_plume = upload_mesh(app, &plume, &app->plume_mesh);
     sim_mesh_free(&plume);
     if (!ok_plume) return false;
+
+    SimMesh reentry_m = {0};
+    if (!sim_vessel_build_reentry_mesh(&reentry_m)) return false;
+    bool ok_reentry = upload_mesh(app, &reentry_m, &app->reentry_mesh);
+    sim_mesh_free(&reentry_m);
+    if (!ok_reentry) return false;
 
     VkMemoryPropertyFlags host_flags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
     for (uint32_t i = 0; i < MAX_FRAMES_IN_FLIGHT; ++i) {
@@ -1775,7 +2081,7 @@ static bool upload_all_assets(VkApp *app, const SimSolarSystem *sys, SimVessel *
     }
 
     double load_ms = (double)(SDL_GetPerformanceCounter() - t_start) * 1000.0 / (double)SDL_GetPerformanceFrequency();
-    fprintf(stdout, "[OrbitSim 6.0] Ready in %.0f ms! (%u CPU lanes | VAB/SPH + Mods + WAV Audio + Replay + Menu | Aniso:%.0fx)\n",
+    fprintf(stdout, "[OrbitSim 8.0] Ready in %.0f ms! (%u CPU lanes | VAB/SPH + Mods + WAV Audio + Replay + Menu | Aniso:%.0fx)\n",
             load_ms, sim_jobs_thread_count(&app->jobs), app->max_anisotropy);
     return true;
 }
@@ -1805,7 +2111,7 @@ static bool vk_app_init(VkApp *app, const SimSolarSystem *sys, SimVessel *vessel
     uint32_t wflags = SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_SHOWN |
                       (init_fs ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0U);
     app->window = SDL_CreateWindow(
-        "OrbitSim [7.2-ApolloLRV] | 3D VAB/SPH Hangar, Mods, Texturepacks & Orbital Docking",
+        "OrbitSim [8.0 NextGen FINAL] | 3D VAB/SPH Hangar, Mods, Texturepacks & Orbital Docking",
         SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
         (init_w >= 640) ? init_w : 1280, (init_h >= 400) ? init_h : 720,
         wflags
@@ -1827,9 +2133,9 @@ static bool vk_app_init(VkApp *app, const SimSolarSystem *sys, SimVessel *vessel
     VkApplicationInfo ai = {0};
     ai.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
     ai.pApplicationName = "OrbitSim";
-    ai.applicationVersion = VK_MAKE_VERSION(0, 6, 0);
+    ai.applicationVersion = VK_MAKE_VERSION(8, 0, 0);
     ai.pEngineName = "OrbitSimC11";
-    ai.engineVersion = VK_MAKE_VERSION(0, 6, 0);
+    ai.engineVersion = VK_MAKE_VERSION(8, 0, 0);
 #ifdef __ANDROID__
     /* Use Vulkan 1.1 on Android for maximum phone GPU compatibility (Adreno/Mali/PowerVR/Xclipse) */
     ai.apiVersion = VK_API_VERSION_1_1;
@@ -2309,6 +2615,9 @@ static bool draw_frame(VkApp *app, const SimCamera *map_cam, SimWorld *world,
                                        ref_surf_vel, sys->bodies[SIM_BODY_SUN].pos_m, &app->jobs)) {
             return false;
         }
+        if (!craft_vk_sync_scatter(&app->craft, frame, world, ref_soi, ref_pos_m, ref_alt_m)) {
+            return false;
+        }
     }
 
     /* Stage 5.0.3: Compact 182 m concrete launchpad seated flush on Earth sphere (visible within 6 km) */
@@ -2343,9 +2652,29 @@ static bool draw_frame(VkApp *app, const SimCamera *map_cam, SimWorld *world,
     SimCraftShadowUBO shadow_ubo;
     memset(&shadow_ubo, 0, sizeof(shadow_ubo));
     Vec3d shadow_anchor_m = ref_pos_m;
+    bool run_vab_shadows = (in_vab && vstate->enable_shadows && vab && vab->part_count > 0);
     bool run_shadows = (!in_menu && !in_vab && !in_iva && !vstate->map_view_active && vstate->enable_shadows && (vessel != NULL || pad_ground_active));
     bool need_ubo_update = (!in_menu && !in_vab && !in_iva && !vstate->map_view_active);
-    if (need_ubo_update) {
+    Vec3d vab_studio_key = vec3d_norm(vec3d_make(0.42, 0.84, 0.36));
+    if (in_vab) {
+        Vec3d c_org = (vab->mode == SIM_VAB_MODE_SPH) ? vec3d_make(0.0, 2.5, 0.0) : vec3d_make(0.0, 0.0, 0.0);
+        double vh = fmax(vab->report.total_height_m, 12.0);
+        double vr = fmax(vab->report.max_radius_m, 3.0);
+        Vec3d vab_anc = (vab->mode == SIM_VAB_MODE_SPH)
+                            ? vec3d_make(0.0, 2.5, vh * 0.42)
+                            : vec3d_make(0.0, vh * 0.44, 0.0);
+        double vab_ext = fmax(vh * 0.62, vr * 4.2);
+        if (vab_ext < 22.0) vab_ext = 22.0;
+        if (vab_ext > 95.0) vab_ext = 95.0;
+        sim_shadow_build_matrices_ex(vab_studio_key, vab_anc, c_org, vab_preview_v.att,
+                                     vec3d_make(0.0, 0.0, 0.0), quatd_identity(),
+                                     false, vec3d_make(0.0, 0.0, 0.0), quatd_identity(),
+                                     vab_ext, 240.0, &shadow_ubo,
+                                     &app->craft.shadow_light_eye_m, &app->craft.shadow_light_vp);
+        if (!craft_vk_update_shadows(&app->craft, frame, &shadow_ubo)) {
+            return false;
+        }
+    } else if (need_ubo_update) {
         Vec3d sh_pos = vessel ? vessel->pos_m : pad_pos_m;
         Quatd sh_att = vessel ? vessel->att   : pad_q;
         Vec3d sun_dir_s = vec3d_norm(vec3d_sub(sys->bodies[SIM_BODY_SUN].pos_m, sh_pos));
@@ -2397,9 +2726,15 @@ static bool draw_frame(VkApp *app, const SimCamera *map_cam, SimWorld *world,
             float thr_f = sim_clampf((float)vessel->throttle, 0.15f, 1.0f);
             float p_f   = sim_clampf((float)ref_patm, 0.0f, 1.0f);
             bool has_srb = false;
+            uint8_t dom_fuel = 0U;
             for (int pi = 0; pi < vessel->bp.part_count; ++pi) {
-                if (vessel->bp.parts[pi].stage_idx == vessel->current_stage &&
-                    vessel->bp.parts[pi].type == SIM_PART_BOOSTER) { has_srb = true; break; }
+                const SimPartSpec *pp = &vessel->bp.parts[pi];
+                if (pp->stage_idx == vessel->current_stage) {
+                    if (pp->type == SIM_PART_BOOSTER) { has_srb = true; dom_fuel = 3U; break; }
+                    if (pp->type == SIM_PART_ENGINE && pp->thrust_vac_n > 1.0) {
+                        dom_fuel = sim_craft_classify_fuel(vessel, pp, false);
+                    }
+                }
             }
             Vec3d nose_w = quatd_rotate_vec3(vessel->att, vec3d_make(0.0, 1.0, 0.0));
             Vec3d pl_w   = vec3d_sub(vessel->pos_m, vec3d_scale(nose_w, 3.8));
@@ -2420,11 +2755,23 @@ static bool draw_frame(VkApp *app, const SimCamera *map_cam, SimWorld *world,
             shadow_ubo.plume_light_ves[0] = 0.0f;
             shadow_ubo.plume_light_ves[1] = -3.8f;
             shadow_ubo.plume_light_ves[2] = 0.0f;
-            /* SRB = blinding warm white-amber, SL LFO = rich orange-gold, Vacuum = bright warm-blue plasma */
-            float warm = has_srb ? 1.0f : fmaxf(p_f, 0.35f);
-            shadow_ubo.plume_color[0] = sim_lerpf(0.68f, 1.00f, warm);
-            shadow_ubo.plume_color[1] = sim_lerpf(0.76f, has_srb ? 0.78f : 0.56f, warm);
-            shadow_ubo.plume_color[2] = sim_lerpf(1.00f, has_srb ? 0.42f : 0.16f, warm);
+            /* Propellant-accurate dynamic engine illumination on launchpad, legs & terrain! */
+            if (dom_fuel == 4U) {
+                shadow_ubo.plume_color[0] = 0.28f; shadow_ubo.plume_color[1] = 0.76f; shadow_ubo.plume_color[2] = 1.00f;
+            } else if (dom_fuel == 1U) {
+                shadow_ubo.plume_color[0] = sim_lerpf(0.65f, 0.92f, p_f);
+                shadow_ubo.plume_color[1] = sim_lerpf(0.62f, 0.68f, p_f);
+                shadow_ubo.plume_color[2] = sim_lerpf(1.00f, 0.96f, p_f);
+            } else if (dom_fuel == 2U || dom_fuel == 5U) {
+                shadow_ubo.plume_color[0] = sim_lerpf(0.55f, 0.84f, p_f);
+                shadow_ubo.plume_color[1] = sim_lerpf(0.78f, 0.82f, p_f);
+                shadow_ubo.plume_color[2] = 1.00f;
+            } else {
+                float warm = has_srb ? 1.0f : fmaxf(p_f, 0.35f);
+                shadow_ubo.plume_color[0] = sim_lerpf(0.68f, 1.00f, warm);
+                shadow_ubo.plume_color[1] = sim_lerpf(0.76f, has_srb ? 0.78f : 0.56f, warm);
+                shadow_ubo.plume_color[2] = sim_lerpf(1.00f, has_srb ? 0.42f : 0.16f, warm);
+            }
         }
 
         /* Evaluate real 3D planetary eclipse (Earth->Moon Blood Moon, Jupiter->Io/Europa, Moon->Earth!) */
@@ -2448,7 +2795,9 @@ static bool draw_frame(VkApp *app, const SimCamera *map_cam, SimWorld *world,
     cbi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
     VK_CHECK(vkBeginCommandBuffer(cmd, &cbi));
 
-    if (run_shadows) {
+    if (run_vab_shadows) {
+        craft_vk_record_shadow_pass(&app->craft, cmd, &shadow_ubo, false);
+    } else if (run_shadows) {
         craft_vk_record_shadow_pass_world(&app->craft, cmd, frame, &shadow_ubo, world, shadow_anchor_m, pad_ground_active);
     }
 
@@ -2462,8 +2811,8 @@ static bool draw_frame(VkApp *app, const SimCamera *map_cam, SimWorld *world,
 
     VkRenderPassBeginInfo rpbi = {0};
     rpbi.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
-    rpbi.renderPass = app->render_pass;
-    rpbi.framebuffer = app->framebuffers[img_idx];
+    rpbi.renderPass = app->hdr_render_pass;
+    rpbi.framebuffer = app->hdr_fb[frame];
     rpbi.renderArea.offset.x = 0;
     rpbi.renderArea.offset.y = 0;
     rpbi.renderArea.extent = app->swapchain_extent;
@@ -2505,37 +2854,61 @@ static bool draw_frame(VkApp *app, const SimCamera *map_cam, SimWorld *world,
     Vec3d sun_pos_m = sys->bodies[SIM_BODY_SUN].pos_m;
     double sim_days = sys->sim_time_s / SIM_DAY_S;
 
-    /* 1a. Clean Deep-Space Starfield + Milky Way (skipped in VAB hangar) */
+    /* 1a. v8.0 NextGen Deep-Space 4-Layer Spectral Starfield + Volumetric Milky Way + Nebulae */
     if (!in_vab) {
         float star_vis = 1.0f;
-        if (!vstate->map_view_active && vstate->show_atmosphere) {
+        float atmo_twinkle = 0.0f;
+        float mw_strength = 0.96f;
+        float star_exp = 1.08f;
+
+        Vec3d sun_w = vec3d_norm(vec3d_sub(sun_pos_m, cam_pos_m));
+        Vec3d cam_fwd_w = vec3d_make(-(double)view_mat.m[2], -(double)view_mat.m[6], -(double)view_mat.m[10]);
+
+        if (!vstate->map_view_active) {
             const SimCelestialBody *sb = &sys->bodies[ref_soi];
             Vec3d rel_cam = vec3d_sub(cam_pos_m, sb->pos_m);
             double cam_alt = vec3d_len(rel_cam) - sb->radius_m;
-            double cam_rho = 0.0, cam_p = 0.0;
-            sim_sample_atmosphere(ref_soi, cam_alt, &cam_rho, &cam_p);
-            if (cam_p > 1.0e-5) {
-                Vec3d up_c = vec3d_norm(rel_cam);
-                Vec3d sun_c = vec3d_norm(vec3d_sub(sun_pos_m, cam_pos_m));
-                float sun_el = (float)vec3d_dot(up_c, sun_c);
-                float day_bright = sim_smoothstepf(-0.18f, 0.14f, sun_el);
-                float sky_glare = sim_clampf((float)cam_p * 8.5f * day_bright, 0.0f, 1.0f);
-                star_vis = 1.0f - sky_glare;
+            Vec3d up_c = vec3d_norm(rel_cam);
+            float sun_el = (float)vec3d_dot(up_c, sun_w);
+
+            if (vstate->show_atmosphere) {
+                double cam_rho = 0.0, cam_p = 0.0;
+                sim_sample_atmosphere(ref_soi, cam_alt, &cam_rho, &cam_p);
+                if (cam_p > 1.0e-5) {
+                    float day_bright = sim_smoothstepf(-0.18f, 0.14f, sun_el);
+                    float sky_glare  = sim_clampf((float)cam_p * 8.5f * day_bright, 0.0f, 1.0f);
+                    star_vis = 1.0f - sky_glare;
+                    /* Gentle atmospheric star scintillation ONLY inside night/twilight atmosphere */
+                    atmo_twinkle = sim_clampf((float)cam_p * 1.35f, 0.0f, 1.0f) * star_vis;
+                    /* Light pollution / airglow softens faint Milky Way slightly near sea level */
+                    mw_strength *= (1.0f - 0.35f * sim_clampf((float)cam_p, 0.0f, 1.0f));
+                }
             }
+
+            /* Realistic Camera Eye Adaptation: subtle star dimming when looking into Sun or bright sunlit lunar ground */
+            float sun_look = sim_smoothstepf(0.70f, 0.99f, (float)vec3d_dot(cam_fwd_w, sun_w));
+            float sunlit_close = (cam_alt < sb->radius_m * 0.25 && sun_el > 0.05f)
+                                     ? (sim_smoothstepf(0.05f, 0.45f, sun_el) * 0.26f)
+                                     : 0.0f;
+            float glare_adapt = sim_clampf(1.0f - 0.58f * sun_look - sunlit_close, 0.24f, 1.0f);
+            star_exp *= glare_adapt;
+            mw_strength *= sim_clampf(1.0f - 0.72f * sun_look - sunlit_close * 1.15f, 0.12f, 1.0f);
         }
 
         float tan_half_fov = tanf((float)(fov_y_deg * 0.5 * SIM_DEG2RAD));
-        Vec3d sun_w = vec3d_norm(vec3d_sub(sun_pos_m, cam_pos_m));
-
         SimSkyPush spc = {0};
-        spc.cam_right[0] = view_mat.m[0];  spc.cam_right[1] = view_mat.m[4];  spc.cam_right[2] = view_mat.m[8];
-        spc.cam_right[3] = aspect * tan_half_fov;
-        spc.cam_up[0]    = view_mat.m[1];  spc.cam_up[1]    = view_mat.m[5];  spc.cam_up[2]    = view_mat.m[9];
-        spc.cam_up[3]    = tan_half_fov;
-        spc.cam_fwd[0]   = -view_mat.m[2]; spc.cam_fwd[1]   = -view_mat.m[6]; spc.cam_fwd[2]   = -view_mat.m[10];
-        spc.cam_fwd[3]   = star_vis;
-        spc.sun_dir[0]   = (float)sun_w.x; spc.sun_dir[1]   = (float)sun_w.y; spc.sun_dir[2]   = (float)sun_w.z;
-        spc.sun_dir[3]   = 0.85f;
+        spc.cam_right[0]  = view_mat.m[0];  spc.cam_right[1]  = view_mat.m[4];  spc.cam_right[2]  = view_mat.m[8];
+        spc.cam_right[3]  = aspect * tan_half_fov;
+        spc.cam_up[0]     = view_mat.m[1];  spc.cam_up[1]     = view_mat.m[5];  spc.cam_up[2]     = view_mat.m[9];
+        spc.cam_up[3]     = tan_half_fov;
+        spc.cam_fwd[0]    = (float)cam_fwd_w.x; spc.cam_fwd[1] = (float)cam_fwd_w.y; spc.cam_fwd[2] = (float)cam_fwd_w.z;
+        spc.cam_fwd[3]    = star_vis;
+        spc.sun_dir[0]    = (float)sun_w.x; spc.sun_dir[1]    = (float)sun_w.y; spc.sun_dir[2]    = (float)sun_w.z;
+        spc.sun_dir[3]    = mw_strength;
+        spc.sky_params[0] = (float)vstate->real_time_s;
+        spc.sky_params[1] = atmo_twinkle;
+        spc.sky_params[2] = 0.88f; /* Refined deep-space H-II / reflection nebulae intensity */
+        spc.sky_params[3] = star_exp;
 
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, app->pipeline_sky);
         vkCmdPushConstants(cmd, app->sky_pipe_layout,
@@ -2689,40 +3062,61 @@ static bool draw_frame(VkApp *app, const SimCamera *map_cam, SimWorld *world,
             bool terrain_covers = (low_alt_soi && ref_alt_m < 3500.0);
             ppc.aux_params[1] = (vstate->enable_detail && !terrain_covers) ? 1.0f : -1.0f;
         }
+        SimCloudConfig cl_cfg = sim_clouds_config_for_body((SimBodyId)idx);
+        float drift_u0 = (cl_cfg.layer_count > 0)
+                             ? sim_clouds_eval_drift_u(sim_days, vstate->real_time_s, ac->cloud_speed, cl_cfg.layers[0].speed_mul)
+                             : 0.0f;
+
         ppc.aux_params[2] = vstate->enable_bump ? ac->bump_strength : 0.0f;
-        ppc.aux_params[3] = vstate->show_clouds_lights ? ac->night_strength : 0.0f;
+        /* Pack live Earth cloudDriftU into aux_params[3] (1.0 + drift_u0) so planet.frag cloud shadows match 1:1! */
+        if (vstate->show_clouds_lights && idx == SIM_BODY_EARTH) {
+            ppc.aux_params[3] = 1.0f + drift_u0;
+        } else {
+            ppc.aux_params[3] = vstate->show_clouds_lights ? ac->night_strength : 0.0f;
+        }
 
         vkCmdPushConstants(cmd, app->planet_pipe_layout,
                            VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
                            0, sizeof(SimPlanetPush), &ppc);
         draw_mesh_cmd(cmd, &app->planet_lod[lod]);
 
-        /* 1c. Translucent 3D Cloud Deck (skipped below 3.8 km on pad for 60 FPS, vivid by 12+ km) */
-        float cloud_alt_fade = (!vstate->map_view_active && idx == ref_soi)
-                                   ? sim_smoothstepf(3800.0f, 12000.0f, (float)ref_alt_m)
-                                   : 1.0f;
-        float eff_cloud_op = ac->cloud_opacity * cloud_alt_fade;
-        if (vstate->show_clouds_lights && eff_cloud_op > 0.015f && angular_rad > 0.004) {
-            float cloud_ratio = (idx == SIM_BODY_EARTH) ? 1.00145f : 1.0024f;
-            double cloud_rad_r = ((dist_r > 70000.0) ? eff_rad_r : true_rad_r) * (double)cloud_ratio;
-            Mat4f cloud_model = mat4f_mul(tr_mat, mat4f_scale((float)cloud_rad_r, (float)cloud_rad_r, (float)cloud_rad_r));
-            Mat4f cloud_mvp = mat4f_mul(vp_macro, cloud_model);
+        /* 1c. v8.0-S4 Multi-Layer Volumetric Parallax 3D Clouds (Cumulus + High Cirrus, visible right from 0 m pad!) */
+        if (vstate->show_clouds_lights && cl_cfg.layer_count > 0 && angular_rad > 0.004) {
+            /* Sort back-to-front relative to camera altitude: from ground draw Cirrus(1) then Cumulus(0); from orbit draw 0 then 1! */
+            bool cam_below_top = (cl_cfg.layer_count > 1 && eff_cam_radii < (double)cl_cfg.layers[1].alt_ratio);
+            int l_start = cam_below_top ? (cl_cfg.layer_count - 1) : 0;
+            int l_step  = cam_below_top ? -1 : 1;
+            int cl_lod  = (low_alt_soi && ref_alt_m < 30000.0) ? 1 : lod;
 
-            bool inside_clouds = (eff_cam_radii < (double)cloud_ratio);
-            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                              inside_clouds ? app->pipeline_clouds_inner : app->pipeline_clouds);
-            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, app->planet_pipe_layout,
-                                    0, 1, &app->body_desc_sets[idx], 0, NULL);
+            for (int li = 0; li < cl_cfg.layer_count; ++li) {
+                int lidx = l_start + li * l_step;
+                const SimCloudLayer *ly = &cl_cfg.layers[lidx];
+                if (!ly->enabled || ly->opacity <= 0.01f) continue;
 
-            SimPlanetPush cpc = ppc;
-            memcpy(cpc.mvp, cloud_mvp.m, sizeof(cpc.mvp));
-            cpc.cam_pos[3] = cloud_ratio;
-            cpc.aux_params[0] = (float)fmod(sim_days * (double)ac->cloud_speed + vstate->real_time_s * 0.00015, 1.0);
-            cpc.aux_params[1] = eff_cloud_op;
-            vkCmdPushConstants(cmd, app->planet_pipe_layout,
-                               VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
-                               0, sizeof(SimPlanetPush), &cpc);
-            draw_mesh_cmd(cmd, &app->planet_lod[low_alt_soi ? 1 : lod]);
+                float cloud_ratio = ly->alt_ratio;
+                double cloud_rad_r = ((dist_r > 70000.0) ? eff_rad_r : true_rad_r) * (double)cloud_ratio;
+                Mat4f cloud_model = mat4f_mul(tr_mat, mat4f_scale((float)cloud_rad_r, (float)cloud_rad_r, (float)cloud_rad_r));
+                Mat4f cloud_mvp = mat4f_mul(vp_macro, cloud_model);
+
+                bool inside_clouds = (eff_cam_radii < (double)cloud_ratio);
+                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                  inside_clouds ? app->pipeline_clouds_inner : app->pipeline_clouds);
+                vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, app->planet_pipe_layout,
+                                        0, 1, &app->body_desc_sets[idx], 0, NULL);
+
+                SimPlanetPush cpc = ppc;
+                memcpy(cpc.mvp, cloud_mvp.m, sizeof(cpc.mvp));
+                cpc.cam_pos[3]    = cloud_ratio;
+                cpc.atmo_tint[3]  = 0.04f + 0.96f * body_ec_vis; /* Eclipse illumination */
+                cpc.aux_params[0] = sim_clouds_eval_drift_u(sim_days, vstate->real_time_s, ac->cloud_speed, ly->speed_mul);
+                cpc.aux_params[1] = ly->opacity;
+                cpc.aux_params[2] = ly->kind;
+                cpc.aux_params[3] = ly->parallax_thick;
+                vkCmdPushConstants(cmd, app->planet_pipe_layout,
+                                   VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                                   0, sizeof(SimPlanetPush), &cpc);
+                draw_mesh_cmd(cmd, &app->planet_lod[cl_lod]);
+            }
         }
 
         /* 1d. Physical Rayleigh + Mie Atmosphere Shell (LOD1 + 2-step sky when Alt < 50 km) */
@@ -2885,18 +3279,17 @@ static bool draw_frame(VkApp *app, const SimCamera *map_cam, SimWorld *world,
         {
             Mat4f h_model = mat4f_translate((float)-cam_pos_m.x, (float)-cam_pos_m.y, (float)-cam_pos_m.z);
             Mat4f h_mvp   = mat4f_mul(vp_local, h_model);
-            Vec3d h_key   = vec3d_norm(vec3d_make(0.32, 0.88, 0.36));
             SimCraftPush hpc = {0};
             memcpy(hpc.mvp, h_mvp.m, sizeof(hpc.mvp));
-            hpc.light_dir[0] = (float)h_key.x; hpc.light_dir[1] = (float)h_key.y; hpc.light_dir[2] = (float)h_key.z;
+            hpc.light_dir[0] = (float)vab_studio_key.x; hpc.light_dir[1] = (float)vab_studio_key.y; hpc.light_dir[2] = (float)vab_studio_key.z;
             hpc.cam_pos[0]   = (float)cam_pos_m.x; hpc.cam_pos[1] = (float)cam_pos_m.y; hpc.cam_pos[2] = (float)cam_pos_m.z;
-            hpc.cam_pos[3]   = 1.0f; /* Pad/Hangar architectural material mode */
+            hpc.cam_pos[3]   = 1.0f; /* Pad/Hangar architectural material mode (uses lightMVP[1]) */
             hpc.up_dir[0]    = 0.0f; hpc.up_dir[1] = 1.0f; hpc.up_dir[2] = 0.0f;
-            hpc.up_dir[3]    = 0.62f; /* Balanced matte-friendly studio fill */
+            hpc.up_dir[3]    = 0.68f; /* Soft studio fill + silky PCSS penumbra */
             hpc.fx_params[0] = (float)vstate->real_time_s;
-            hpc.fx_params[1] = 0.0f;
+            hpc.fx_params[1] = run_vab_shadows ? 1.0f : 0.0f;
             hpc.fx_params[2] = 1.0f / (float)SIM_SHADOW_MAP_SIZE;
-            hpc.fx_params[3] = 0.0022f;
+            hpc.fx_params[3] = 0.0018f;
             craft_vk_draw_hangar(&app->craft, cmd, frame, &hpc);
         }
 
@@ -2923,7 +3316,7 @@ static bool draw_frame(VkApp *app, const SimCamera *map_cam, SimWorld *world,
                                     sim_mat4f_from_quatd(vab_preview_v.att));
             Mat4f mvp = mat4f_mul(vp_local, model);
             Quatd inv_q = sim_quatd_conj(vab_preview_v.att);
-            Vec3d key_l = quatd_rotate_vec3(inv_q, vec3d_norm(vec3d_make(0.55, 0.72, 0.42)));
+            Vec3d key_l = quatd_rotate_vec3(inv_q, vab_studio_key);
             Vec3d c_loc = quatd_rotate_vec3(inv_q, vec3d_sub(cam_pos_m, c_origin));
             Vec3d u_loc = quatd_rotate_vec3(inv_q, vec3d_make(0.0, 1.0, 0.0));
 
@@ -2933,11 +3326,11 @@ static bool draw_frame(VkApp *app, const SimCamera *map_cam, SimWorld *world,
             cpc.cam_pos[0]   = (float)c_loc.x; cpc.cam_pos[1]   = (float)c_loc.y; cpc.cam_pos[2]   = (float)c_loc.z;
             cpc.cam_pos[3]   = 0.0f;
             cpc.up_dir[0]    = (float)u_loc.x; cpc.up_dir[1]    = (float)u_loc.y; cpc.up_dir[2]    = (float)u_loc.z;
-            cpc.up_dir[3]    = 0.58f; /* Crisp KSP studio contrast */
+            cpc.up_dir[3]    = 0.64f; /* Crisp KSP studio contrast + soft self-shadowing */
             cpc.fx_params[0] = (float)vstate->real_time_s;
-            cpc.fx_params[1] = 0.0f;
+            cpc.fx_params[1] = run_vab_shadows ? 1.0f : 0.0f;
             cpc.fx_params[2] = 1.0f / (float)SIM_SHADOW_MAP_SIZE;
-            cpc.fx_params[3] = 0.0022f;
+            cpc.fx_params[3] = 0.0016f;
             craft_vk_draw_vessel(&app->craft, cmd, frame, &cpc);
         }
     } else if (!in_menu && !vstate->map_view_active) {
@@ -2964,6 +3357,8 @@ static bool draw_frame(VkApp *app, const SimCamera *map_cam, SimWorld *world,
         /* Stage 5.0.4: Draw curved local planetary terrain clipmap (0..180 km) for ALL planets & moons */
         craft_vk_draw_terrain(&app->craft, cmd, frame, sys, cam_pos_m,
                               &vp_local, sun_pos_m, (float)vstate->real_time_s);
+        craft_vk_draw_scatter(&app->craft, cmd, frame, sys, cam_pos_m,
+                              &vp_local, sun_pos_m, run_shadows, (float)vstate->real_time_s);
 
         if (pad_ground_active) {
             Vec3d pad_rel = vec3d_sub(pad_pos_m, cam_pos_m);
@@ -2988,7 +3383,7 @@ static bool draw_frame(VkApp *app, const SimCamera *map_cam, SimWorld *world,
             cpc.fx_params[0] = (float)vstate->real_time_s;
             cpc.fx_params[1] = run_shadows ? 1.0f : 0.0f;
             cpc.fx_params[2] = 1.0f / (float)SIM_SHADOW_MAP_SIZE;
-            cpc.fx_params[3] = 0.0022f;
+            cpc.fx_params[3] = 0.0016f;
             craft_vk_draw_pad(&app->craft, cmd, frame, &cpc);
         }
 
@@ -3017,11 +3412,11 @@ static bool draw_frame(VkApp *app, const SimCamera *map_cam, SimWorld *world,
 
             float thr = (float)vessel->throttle;
             float t_now = (float)vstate->real_time_s;
-            float vac_flare = 1.0f + (1.0f - p_atm_clamped) * 1.45f;
+            float vac_flare = 1.0f + (1.0f - p_atm_clamped) * 1.55f;
             float y_shift = (float)sim_vessel_active_bottom_y(vessel);
             bool plume_bound = false;
 
-            /* Render individual supersonic volumetric plumes directly out of EVERY nozzle bell (ZERO gap!) */
+            /* v8.0-S9 Waterfall-Class Volumetric Plumes (throat pinned flush to bell + Prandtl-Meyer vacuum bloom!) */
             const SimWorldEntity *act_pl = sim_world_active_const(world);
             for (int pi = 0; pi < vessel->bp.part_count; ++pi) {
                 const SimPartSpec *pp = &vessel->bp.parts[pi];
@@ -3043,17 +3438,18 @@ static bool draw_frame(VkApp *app, const SimCamera *map_cam, SimWorld *world,
 
                 for (int ni = 0; ni < n_cnt; ++ni) {
                     const SimNozzlePlumePoint *np = &nozs[ni];
-                    bool is_srb = np->is_srb;
-                    float sx = np->r_bell * (0.62f + 0.42f * thr) *
-                               (is_srb ? (1.0f + (1.0f - p_atm_clamped) * 0.72f) : vac_flare);
+                    bool is_srb = (np->fuel_type == 3U);
+                    bool is_ion = (np->fuel_type == 4U);
+                    /* Keep nozzle exit radius pinned cleanly to r_bell (expansion handled in plume.vert!) */
+                    float sx = np->r_bell * (is_ion ? 0.85f : (0.78f + 0.24f * thr));
                     float sy = (0.34f + 1.18f * thr) *
-                               (is_srb ? 1.40f : (vessel->current_stage == 0 ? 1.38f : 0.90f)) *
-                               (0.68f + 0.58f * fminf(np->r_bell * 1.45f, 1.9f)) *
-                               (1.0f + (1.0f - p_atm_clamped) * 0.32f);
+                               (is_ion ? 0.62f : (is_srb ? 1.42f : (vessel->current_stage == 0 ? 1.38f : 0.96f))) *
+                               (0.68f + 0.58f * fminf(np->r_bell * 1.45f, 1.9f));
 
                     float phase = (float)(pi * 11 + ni * 5) * 0.79f;
-                    float flicker = 0.94f + 0.07f * sinf(t_now * 62.0f + phase) +
-                                    0.04f * cosf(t_now * 109.0f - phase);
+                    float flicker = is_ion ? 1.0f
+                                           : (0.94f + 0.07f * sinf(t_now * 62.0f + phase) +
+                                              0.04f * cosf(t_now * 109.0f - phase));
                     float sy_i = sy * flicker;
 
                     float gp_p = (act_pl && np->gimbal) ? act_pl->tvc.pitch_rad : 0.0f;
@@ -3072,17 +3468,104 @@ static bool draw_frame(VkApp *app, const SimCamera *map_cam, SimWorld *world,
                     plpc.cam_pos[0] = (float)(c_pl.x / fmax((double)sx, 0.05));
                     plpc.cam_pos[1] = (float)(c_pl.y / fmax((double)sy_i, 0.05));
                     plpc.cam_pos[2] = (float)(c_pl.z / fmax((double)sx, 0.05));
-                    plpc.cam_pos[3] = is_srb ? -sy_i : sy_i;
+                    plpc.cam_pos[3] = (float)np->fuel_type;
                     plpc.plume_params[0] = t_now + phase;
-                    plpc.plume_params[1] = (is_srb ? fminf(thr * 1.15f + 0.15f, 1.25f) : thr) * cluster_att;
+                    plpc.plume_params[1] = (is_srb ? fminf(thr * 1.15f + 0.15f, 1.25f) : thr);
                     plpc.plume_params[2] = is_srb ? fmaxf(p_atm_clamped, 0.72f) : p_atm_clamped;
                     plpc.plume_params[3] = vac_flare;
+                    plpc.extra[0] = 0.0f; /* Mode 0: Volumetric Rocket Engine Plume */
+                    plpc.extra[1] = is_srb ? 0.85f : (vessel->current_stage == 0 ? 1.85f : 2.35f);
+                    plpc.extra[2] = 0.0f;
+                    plpc.extra[3] = cluster_att;
 
                     vkCmdPushConstants(cmd, app->plume_pipe_layout,
                                        VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
                                        0, sizeof(SimPlumePush), &plpc);
                     draw_mesh_cmd(cmd, &app->plume_mesh);
                 }
+            }
+        }
+
+        /* v8.0-S9: 3D Volumetric Hypersonic Reentry Plasma Bow-Shock Cocoon + Transonic Mach 1.0 Vapor Cone! */
+        if (!in_iva && vessel && vessel->state == SIM_FLIGHT_FLYING &&
+            vessel->surf_speed_mps > 210.0 && app->reentry_mesh.index_count > 0) {
+            const SimCelestialBody *ab = &sys->bodies[vessel->soi_body];
+            double a_sound = (ab->surface_type == SIM_SURF_MARS_LIKE) ? 240.0
+                           : ((ab->surface_type == SIM_SURF_VENUS_CLOUD) ? 410.0
+                                                                         : fmax(295.0, 340.0 - vessel->altitude_m * 0.004));
+            float mach_now = (float)(vessel->surf_speed_mps / a_sound);
+            float rh_now   = sim_clampf((float)vessel->reentry_heat, 0.0f, 1.0f);
+            float vapor_w  = 0.0f;
+            if (ab->surface_type == SIM_SURF_EARTH_LIKE && vessel->atmo_pressure_atm > 0.10 &&
+                mach_now > 0.86f && mach_now < 1.18f && rh_now < 0.05f) {
+                float dm = fabsf(mach_now - 1.00f);
+                vapor_w = (1.0f - sim_smoothstepf(0.02f, 0.16f, dm)) * sim_clampf((float)vessel->atmo_pressure_atm * 1.4f, 0.0f, 1.0f);
+            }
+
+            if (rh_now > 0.03f || vapor_w > 0.02f) {
+                Vec3d v_dir = vec3d_norm(vessel->surf_vel_mps);
+                Vec3d ref_up = (fabs(v_dir.y) < 0.90) ? vec3d_make(0.0, 1.0, 0.0) : vec3d_make(1.0, 0.0, 0.0);
+                Vec3d ax_x = vec3d_norm(vec3d_cross(ref_up, v_dir));
+                Vec3d ax_z = vec3d_norm(vec3d_cross(v_dir, ax_x));
+                Quatd q_vel = sim_quatd_from_basis(ax_x, v_dir, ax_z);
+
+                double bot_y = sim_vessel_active_bottom_y(vessel);
+                double top_y = vessel->bp.stage_top_y_m[vessel->bp.stage_count - 1];
+                double act_h = fmax(top_y - bot_y, 3.0);
+                float max_r  = 1.6f;
+                for (int pi = 0; pi < vessel->bp.part_count; ++pi) {
+                    const SimPartSpec *pp = &vessel->bp.parts[pi];
+                    if (pp->stage_idx < vessel->current_stage) continue;
+                    float er = fmaxf(pp->radius_m, pp->top_radius_m) + pp->radial_offset_m;
+                    if (er > max_r) max_r = er;
+                }
+
+                Vec3d nose_w = quatd_rotate_vec3(vessel->att, vec3d_make(0.0, 1.0, 0.0));
+                double align = vec3d_dot(nose_w, v_dir);
+                double mid_y = act_h * 0.45;
+                Vec3d mid_w  = vec3d_add(vessel->pos_m, vec3d_scale(nose_w, mid_y));
+
+                bool is_vapor = (rh_now <= 0.03f);
+                /* Place bow-shock apex right ahead of leading stagnation face (heatshield if retrograde, nose if prograde) */
+                double lead_dist = is_vapor ? (act_h * 0.25) : (fabs(align) * (act_h * 0.48) + (1.0 - fabs(align)) * (double)max_r + 0.55);
+                Vec3d apex_w = vec3d_add(mid_w, vec3d_scale(v_dir, lead_dist));
+                Vec3d rel_ap = vec3d_sub(apex_w, cam_pos_m);
+
+                float rad_sc = max_r * (is_vapor ? 1.15f : (1.18f + 0.28f * rh_now));
+                float len_sc = is_vapor ? fmaxf(max_r * 1.4f, 2.2f)
+                                        : fmaxf((float)act_h * 0.36f, max_r * 1.85f) * (0.75f + 0.45f * rh_now);
+
+                Mat4f sh_mod = mat4f_mul(mat4f_mul(mat4f_translate((float)rel_ap.x, (float)rel_ap.y, (float)rel_ap.z),
+                                                   sim_mat4f_from_quatd(q_vel)),
+                                         mat4f_scale(rad_sc, len_sc, rad_sc));
+                Mat4f sh_mvp = mat4f_mul(vp_local, sh_mod);
+                Vec3d c_sh   = quatd_rotate_vec3(sim_quatd_conj(q_vel), vec3d_sub(cam_pos_m, apex_w));
+
+                float atmo_chem = (ab->surface_type == SIM_SURF_MARS_LIKE) ? 1.0f
+                                : ((ab->surface_type == SIM_SURF_VENUS_CLOUD) ? 2.0f
+                                : ((ab->surface_type == SIM_SURF_GAS_JUPITER || ab->surface_type == SIM_SURF_GAS_SATURN ||
+                                    ab->surface_type == SIM_SURF_ICE_URANUS || ab->surface_type == SIM_SURF_ICE_NEPTUNE) ? 3.0f : 0.0f));
+
+                SimPlumePush spc = {0};
+                memcpy(spc.mvp, sh_mvp.m, sizeof(spc.mvp));
+                spc.cam_pos[0] = (float)(c_sh.x / fmax((double)rad_sc, 0.1));
+                spc.cam_pos[1] = (float)(c_sh.y / fmax((double)len_sc, 0.1));
+                spc.cam_pos[2] = (float)(c_sh.z / fmax((double)rad_sc, 0.1));
+                spc.cam_pos[3] = atmo_chem;
+                spc.plume_params[0] = (float)vstate->real_time_s;
+                spc.plume_params[1] = is_vapor ? vapor_w : rh_now;
+                spc.plume_params[2] = p_atm_clamped;
+                spc.plume_params[3] = sim_clampf((mach_now - 3.0f) / 18.0f, 0.0f, 1.0f);
+                spc.extra[0] = is_vapor ? 2.0f : 1.0f;
+                spc.extra[1] = 1.0f;
+                spc.extra[2] = mach_now;
+                spc.extra[3] = is_vapor ? 0.85f : 1.15f;
+
+                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, app->pipeline_plume);
+                vkCmdPushConstants(cmd, app->plume_pipe_layout,
+                                   VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                                   0, sizeof(SimPlumePush), &spc);
+                draw_mesh_cmd(cmd, &app->reentry_mesh);
             }
         }
 
@@ -3115,13 +3598,149 @@ static bool draw_frame(VkApp *app, const SimCamera *map_cam, SimWorld *world,
             }
         }
     }
-    if (draw_hud_now) {
-        sim_hud_vk_render(&app->hud, cmd, frame, (in_menu || in_vab || (replay && replay->crash.active)) ? NULL : vessel, sys,
-                          (float)app->swapchain_extent.width,
-                          (float)app->swapchain_extent.height);
+    /* End Linear 16-bit HDR 3D Scene Pass (hdr_image[frame] transitions -> SHADER_READ_ONLY_OPTIMAL) */
+    vkCmdEndRenderPass(cmd);
+
+    /* ========================================================================
+     * LAYER 3B: MULTI-PASS DUAL-KAWASE HDR BLOOM (1/4 Karis -> 1/8 Down -> 1/4 Up)
+     * Skipped completely when Bloom is OFF (after 1st-frame layout init) for max V3D/Mobile FPS!
+     * ======================================================================== */
+    if (vstate->enable_bloom || !app->bloom_ready[frame]) {
+        app->bloom_ready[frame] = true;
+        VkRenderPassBeginInfo brp = {0};
+        brp.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+        brp.renderPass = app->bloom_render_pass;
+
+        VkViewport bvp = { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f };
+        VkRect2D   bsc = { {0, 0}, {0, 0} };
+        SimPostBloomPush bpc;
+
+        /* Pass 3: Karis-Weighted Bright Extract (Full HDR -> Bloom A 1/4 res) */
+        brp.framebuffer = app->bloom_a_fb[frame];
+        brp.renderArea.extent = app->bloom_a_extent;
+        vkCmdBeginRenderPass(cmd, &brp, VK_SUBPASS_CONTENTS_INLINE);
+        bvp.width = (float)app->bloom_a_extent.width; bvp.height = (float)app->bloom_a_extent.height;
+        bsc.extent = app->bloom_a_extent;
+        vkCmdSetViewport(cmd, 0, 1, &bvp);
+        vkCmdSetScissor(cmd, 0, 1, &bsc);
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, app->pipeline_post_bloom);
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, app->post_bloom_pipe_layout,
+                                0, 1, &app->post_extract_ds[frame], 0, NULL);
+        bpc.params[0] = 1.0f / (float)app->swapchain_extent.width;
+        bpc.params[1] = 1.0f / (float)app->swapchain_extent.height;
+        bpc.params[2] = 0.0f; /* Mode 0: Karis Bright Extract */
+        bpc.params[3] = in_vab ? 1.45f : 1.05f;
+        vkCmdPushConstants(cmd, app->post_bloom_pipe_layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(bpc), &bpc);
+        vkCmdDraw(cmd, 3, 1, 0, 0);
+        vkCmdEndRenderPass(cmd);
+
+        /* Pass 4: Dual-Kawase Downsample (Bloom A 1/4 -> Bloom B 1/8 res) */
+        brp.framebuffer = app->bloom_b_fb[frame];
+        brp.renderArea.extent = app->bloom_b_extent;
+        vkCmdBeginRenderPass(cmd, &brp, VK_SUBPASS_CONTENTS_INLINE);
+        bvp.width = (float)app->bloom_b_extent.width; bvp.height = (float)app->bloom_b_extent.height;
+        bsc.extent = app->bloom_b_extent;
+        vkCmdSetViewport(cmd, 0, 1, &bvp);
+        vkCmdSetScissor(cmd, 0, 1, &bsc);
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, app->pipeline_post_bloom);
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, app->post_bloom_pipe_layout,
+                                0, 1, &app->post_down_ds[frame], 0, NULL);
+        bpc.params[0] = 1.0f / (float)app->bloom_a_extent.width;
+        bpc.params[1] = 1.0f / (float)app->bloom_a_extent.height;
+        bpc.params[2] = 1.0f; /* Mode 1: Dual-Kawase Down */
+        bpc.params[3] = 1.15f;
+        vkCmdPushConstants(cmd, app->post_bloom_pipe_layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(bpc), &bpc);
+        vkCmdDraw(cmd, 3, 1, 0, 0);
+        vkCmdEndRenderPass(cmd);
+
+        /* Pass 5: Dual-Kawase Smooth Upsample (Bloom B 1/8 -> Bloom A 1/4 res) */
+        brp.framebuffer = app->bloom_a_fb[frame];
+        brp.renderArea.extent = app->bloom_a_extent;
+        vkCmdBeginRenderPass(cmd, &brp, VK_SUBPASS_CONTENTS_INLINE);
+        bvp.width = (float)app->bloom_a_extent.width; bvp.height = (float)app->bloom_a_extent.height;
+        bsc.extent = app->bloom_a_extent;
+        vkCmdSetViewport(cmd, 0, 1, &bvp);
+        vkCmdSetScissor(cmd, 0, 1, &bsc);
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, app->pipeline_post_bloom);
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, app->post_bloom_pipe_layout,
+                                0, 1, &app->post_up_ds[frame], 0, NULL);
+        bpc.params[0] = 1.0f / (float)app->bloom_b_extent.width;
+        bpc.params[1] = 1.0f / (float)app->bloom_b_extent.height;
+        bpc.params[2] = 2.0f; /* Mode 2: Dual-Kawase Up */
+        bpc.params[3] = 1.25f;
+        vkCmdPushConstants(cmd, app->post_bloom_pipe_layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(bpc), &bpc);
+        vkCmdDraw(cmd, 3, 1, 0, 0);
+        vkCmdEndRenderPass(cmd);
     }
 
-    vkCmdEndRenderPass(cmd);
+    /* ========================================================================
+     * LAYER 4: FINAL SWAPCHAIN AgX FILMIC COMPOSITE + CRISP 2D/3D HUD OVERLAY
+     * ======================================================================== */
+    {
+        /* Smooth Auto-Exposure (Eye Adaptation) based on sun glare, reentry plasma & hangar lighting */
+        float tgt_exp = in_vab ? 1.10f : (vstate->map_view_active ? 1.06f : 1.02f);
+        if (!in_vab && !vstate->map_view_active) {
+            Vec3d cam_fwd_w = vec3d_make(-(double)view_mat.m[2], -(double)view_mat.m[6], -(double)view_mat.m[10]);
+            Vec3d to_sun_w  = vec3d_norm(vec3d_sub(sun_pos_m, cam_pos_m));
+            double sun_dot  = vec3d_dot(cam_fwd_w, to_sun_w);
+            if (sun_dot > 0.78) {
+                tgt_exp -= (float)((sun_dot - 0.78) / 0.22) * 0.16f;
+            }
+            if (vessel && vessel->reentry_heat > 0.15) {
+                tgt_exp -= (float)vessel->reentry_heat * 0.14f;
+            }
+            if (vessel && vessel->current_thrust_n > 10.0 && vessel->altitude_m < 600.0) {
+                tgt_exp -= 0.06f * (float)vessel->throttle;
+            }
+        }
+        if (vstate->cur_exposure < 0.2f) vstate->cur_exposure = tgt_exp;
+        vstate->cur_exposure += (tgt_exp - vstate->cur_exposure) * 0.06f;
+
+        VkRenderPassBeginInfo frp = {0};
+        frp.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+        frp.renderPass = app->render_pass;
+        frp.framebuffer = app->framebuffers[img_idx];
+        frp.renderArea.extent = app->swapchain_extent;
+        vkCmdBeginRenderPass(cmd, &frp, VK_SUBPASS_CONTENTS_INLINE);
+        vkCmdSetViewport(cmd, 0, 1, &vp);
+        vkCmdSetScissor(cmd, 0, 1, &sc);
+
+        bool is_srgb_sc = (app->swapchain_format == VK_FORMAT_B8G8R8A8_SRGB ||
+                           app->swapchain_format == VK_FORMAT_R8G8B8A8_SRGB);
+        SimPostCompPush cpc = {0};
+        cpc.params[0] = vstate->cur_exposure;
+        cpc.params[1] = vstate->enable_bloom ? (in_vab ? 0.10f : 0.26f) : 0.0f;
+        cpc.params[2] = (in_menu || in_vab || vstate->map_view_active) ? 0.04f : 0.13f;
+        cpc.params[3] = is_srgb_sc ? 1.0f : 0.0f;
+        cpc.extra[0]  = (float)vstate->real_time_s;
+        float chroma_amt = 0.0f;
+        if (!in_menu && !in_vab && !vstate->map_view_active) {
+            chroma_amt = in_iva ? 0.10f : 0.14f;
+            if (vessel && vessel->reentry_heat > 0.05) {
+                chroma_amt += (float)vessel->reentry_heat * 0.42f;
+            }
+            if (vessel && vessel->cam_shake > 0.05) {
+                chroma_amt += (float)vessel->cam_shake * 0.24f;
+            }
+            if (chroma_amt > 0.65f) chroma_amt = 0.65f;
+        }
+        cpc.extra[1]  = 1.08f; /* Rich filmic color saturation */
+        cpc.extra[2]  = 1.04f; /* Crisp micro-contrast */
+        cpc.extra[3]  = chroma_amt;
+
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, app->pipeline_post_comp);
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, app->post_comp_pipe_layout,
+                                0, 1, &app->post_comp_ds[frame], 0, NULL);
+        vkCmdPushConstants(cmd, app->post_comp_pipe_layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(cpc), &cpc);
+        vkCmdDraw(cmd, 3, 1, 0, 0);
+
+        if (draw_hud_now) {
+            sim_hud_vk_render(&app->hud, cmd, frame, (in_menu || in_vab || (replay && replay->crash.active)) ? NULL : vessel, sys,
+                              (float)app->swapchain_extent.width,
+                              (float)app->swapchain_extent.height);
+        }
+        vkCmdEndRenderPass(cmd);
+    }
     VK_CHECK(vkEndCommandBuffer(cmd));
 
     VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
@@ -3175,6 +3794,7 @@ static void vk_app_shutdown(VkApp *app) {
         craft_vk_shutdown(&app->craft);
         sim_hud_vk_shutdown(&app->hud);
         destroy_gpu_mesh(app, &app->plume_mesh);
+        destroy_gpu_mesh(app, &app->reentry_mesh);
         for (int i = 0; i < SIM_BODY_COUNT; ++i) {
             destroy_gpu_mesh(app, &app->orbit_meshes[i]);
             destroy_gpu_texture(app, &app->body_albedo[i]);
@@ -3215,7 +3835,17 @@ static void vk_app_shutdown(VkApp *app) {
         if (app->plume_pipe_layout) vkDestroyPipelineLayout(app->device, app->plume_pipe_layout, NULL);
 
         cleanup_swapchain(app);
-        if (app->render_pass) vkDestroyRenderPass(app->device, app->render_pass, NULL);
+        if (app->pipeline_post_bloom) vkDestroyPipeline(app->device, app->pipeline_post_bloom, NULL);
+        if (app->pipeline_post_comp)  vkDestroyPipeline(app->device, app->pipeline_post_comp, NULL);
+        if (app->post_bloom_pipe_layout) vkDestroyPipelineLayout(app->device, app->post_bloom_pipe_layout, NULL);
+        if (app->post_comp_pipe_layout)  vkDestroyPipelineLayout(app->device, app->post_comp_pipe_layout, NULL);
+        if (app->post_desc_pool) vkDestroyDescriptorPool(app->device, app->post_desc_pool, NULL);
+        if (app->post_bloom_desc_layout) vkDestroyDescriptorSetLayout(app->device, app->post_bloom_desc_layout, NULL);
+        if (app->post_comp_desc_layout)  vkDestroyDescriptorSetLayout(app->device, app->post_comp_desc_layout, NULL);
+        if (app->post_sampler) vkDestroySampler(app->device, app->post_sampler, NULL);
+        if (app->hdr_render_pass)   vkDestroyRenderPass(app->device, app->hdr_render_pass, NULL);
+        if (app->bloom_render_pass) vkDestroyRenderPass(app->device, app->bloom_render_pass, NULL);
+        if (app->render_pass)       vkDestroyRenderPass(app->device, app->render_pass, NULL);
         vkDestroyDevice(app->device, NULL);
     }
     if (app->surface) vkDestroySurfaceKHR(app->instance, app->surface, NULL);
@@ -3390,6 +4020,7 @@ int main(int argc, char **argv) {
     vstate.show_help = !mobile_mode;
     vstate.mobile_layout = mobile_mode;
     vstate.fps = 60.0;
+    vstate.cur_exposure = 1.02f;
 
     SimTouchState touch;
     sim_touch_init(&touch, mobile_mode);
@@ -4269,7 +4900,7 @@ int main(int argc, char **argv) {
             act = sim_world_active(world);
             char title[256];
             snprintf(title, sizeof(title),
-                     "OrbitSim [7.2-ApolloLRV] | %.0f FPS | %s (%u) | %s | %s | Shd:%s | Blm:%s",
+                     "OrbitSim [8.0 NextGen FINAL] | %.0f FPS | %s (%u) | %s | %s | Shd:%s | Blm:%s",
                      vstate.fps, world->name, sim_world_count_active(world),
                      in_menu ? "MENU" : (in_vab ? "VAB/SPH" : (act ? act->name : "CRATER")),
                      sim_cam_mode_name(interact.cam.mode),

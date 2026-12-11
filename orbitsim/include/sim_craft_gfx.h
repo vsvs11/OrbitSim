@@ -12,10 +12,10 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define SIM_CRAFT_ATLAS_SIZE 1024U
+#define SIM_CRAFT_ATLAS_SIZE 2048U
 #define SIM_CRAFT_TILE_GRID  4U
-#define SIM_CRAFT_TILE_PX    256U
-#define SIM_SHADOW_MAP_SIZE  1024U
+#define SIM_CRAFT_TILE_PX    (SIM_CRAFT_ATLAS_SIZE / SIM_CRAFT_TILE_GRID)
+#define SIM_SHADOW_MAP_SIZE  2048U
 
 /* ============================================================================
  * GPU Structs for Stage 4.5C (Vulkan 1.2 / ARM VideoCore VII)
@@ -92,8 +92,11 @@ typedef enum {
     SIM_TILE_TOWER_WHT  = 8,
     SIM_TILE_CONCRETE   = 9,
     SIM_TILE_ASPHALT    = 10,
+    SIM_TILE_CHUTE_WHT  = 10,
     SIM_TILE_GRASS      = 11,
+    SIM_TILE_GOLD_MLI   = 11,
     SIM_TILE_SAND       = 12,
+    SIM_TILE_CHUTE_ORG  = 12,
     SIM_TILE_WATER      = 13,
     SIM_TILE_SOLAR_CELL = 13,
     SIM_TILE_VAB_WALL   = 14,
@@ -139,7 +142,7 @@ static inline void sim_craft_tile_uv(SimCraftTileId tile, float u_local, float v
     uint32_t tx = (uint32_t)tile % SIM_CRAFT_TILE_GRID;
     uint32_t ty = (uint32_t)tile / SIM_CRAFT_TILE_GRID;
     const float cell = 1.0f / (float)SIM_CRAFT_TILE_GRID;
-    const float pad = 4.0f / (float)SIM_CRAFT_ATLAS_SIZE; /* Prevents mipmap bleed across tiles */
+    const float pad = 8.0f / (float)SIM_CRAFT_ATLAS_SIZE; /* Prevents mipmap bleed across tiles */
     float span = cell - 2.0f * pad;
     *out_u = (float)tx * cell + pad + sim_clampf(u_local, 0.0f, 1.0f) * span;
     *out_v = (float)ty * cell + pad + sim_clampf(v_local, 0.0f, 1.0f) * span;
@@ -265,21 +268,22 @@ static inline void sim_craft_bake_tile(SimCraftAtlas *atlas, SimCraftTileId tile
             case SIM_TILE_HULL_WHITE: {
                 float sx = fabsf(fmodf(u * 4.0f, 1.0f) - 0.5f);
                 float sy = fabsf(fmodf(v * 6.0f, 1.0f) - 0.5f);
-                float seam = (sx > 0.475f || sy > 0.465f) ? 1.0f : 0.0f;
-                /* Rivets along horizontal panel seams */
-                float rx = fabsf(fmodf(u * 32.0f, 1.0f) - 0.5f);
-                float ry = fabsf(sy - 0.41f);
-                float rivet = (rx < 0.14f && ry < 0.03f) ? 1.0f : 0.0f;
+                float seam = (sx > 0.482f || sy > 0.474f) ? 1.0f : 0.0f;
+                float edge_wear = ((sx > 0.455f && sx <= 0.482f) || (sy > 0.445f && sy <= 0.474f))
+                                      ? sim_smoothstepf(0.45f, 0.78f, n_hi) : 0.0f;
+                float rx = fabsf(fmodf(u * 48.0f, 1.0f) - 0.5f);
+                float ry = fabsf(sy - 0.425f);
+                float rivet = (rx < 0.13f && ry < 0.022f) ? 1.0f : 0.0f;
+                float n_micro = sim_fbm2p(u, v, 64, 2, seed + 193U);
                 float pid = (float)(sim_hash2p((int32_t)(u * 4.0f), (int32_t)(v * 6.0f), 16, seed) & 0xFFU) / 255.0f;
-                float tone = 0.88f + 0.06f * pid + 0.03f * n_lo - 0.18f * seam - 0.05f * rivet;
-                /* Subtle vertical soot streaks near bottom */
-                float grime = sim_smoothstepf(0.35f, 0.0f, v) * sim_clampf(0.4f + 0.6f * n_lo, 0.0f, 1.0f) * 0.20f;
-                tone -= grime;
-                cr = tone; cg = tone * 1.005f; cb = tone * 1.015f;
-                ao = 1.0f - 0.42f * seam - 0.12f * grime;
-                rough = 0.58f + 0.20f * seam + 0.22f * grime + 0.08f * n_hi;
-                metal = 0.03f;
-                h = 0.50f - 0.32f * seam + 0.14f * rivet + 0.04f * n_hi;
+                float tone = 0.87f + 0.065f * pid + 0.03f * n_lo + 0.015f * n_micro - 0.22f * seam - 0.06f * rivet;
+                float grime = sim_smoothstepf(0.36f, 0.0f, v) * sim_clampf(0.35f + 0.65f * n_lo, 0.0f, 1.0f) * 0.22f;
+                tone = sim_lerpf(tone - grime, 0.62f, edge_wear * 0.45f);
+                cr = tone; cg = tone * 1.005f; cb = tone * 1.018f;
+                ao = 1.0f - 0.48f * seam - 0.14f * grime;
+                rough = sim_lerpf(0.56f + 0.20f * seam + 0.22f * grime + 0.08f * n_hi, 0.30f, edge_wear * 0.65f);
+                metal = sim_lerpf(0.03f, 0.68f, edge_wear * 0.55f);
+                h = 0.50f - 0.36f * seam + 0.16f * rivet + 0.04f * n_micro;
                 break;
             }
             case SIM_TILE_INTERSTAGE: {
@@ -367,14 +371,17 @@ static inline void sim_craft_bake_tile(SimCraftAtlas *atlas, SimCraftTileId tile
                 break;
             }
             case SIM_TILE_STEEL: {
-                /* Brushed dark titanium/steel for grid fins, pipes, clamps & blast deflector */
-                float brush = sim_fbm2p(u * 0.25f, v * 3.0f, 16, 3, seed);
-                float base = 0.26f + 0.08f * brush + 0.04f * n_hi;
-                cr = base; cg = base * 1.02f; cb = base * 1.07f;
-                ao = 0.85f + 0.15f * brush;
-                rough = 0.36f + 0.16f * n_lo + 0.05f * n_hi;
-                metal = 0.88f;
-                h = 0.50f + 0.15f * brush + 0.08f * n_hi;
+                float brush = sim_fbm2p(u * 0.22f, v * 6.0f, 24, 3, seed);
+                float weld_ring = (fabsf(fmodf(v * 6.0f, 1.0f) - 0.5f) > 0.482f) ? 1.0f : 0.0f;
+                float ring_id = (float)(sim_hash2p(1, (int32_t)(v * 6.0f), 16, seed + 17U) & 0xFFU) / 255.0f;
+                float base = 0.32f + 0.08f * ring_id + 0.09f * brush + 0.03f * n_hi - 0.12f * weld_ring;
+                cr = base * (1.02f + 0.08f * weld_ring);
+                cg = base * 1.01f;
+                cb = base * (1.06f - 0.05f * weld_ring);
+                ao = (0.84f + 0.16f * brush) * (1.0f - 0.32f * weld_ring);
+                rough = 0.28f + 0.14f * n_lo + 0.08f * (1.0f - brush) + 0.22f * weld_ring;
+                metal = 0.92f - 0.18f * weld_ring;
+                h = 0.50f + 0.16f * brush + 0.14f * weld_ring + 0.06f * n_hi;
                 break;
             }
             case SIM_TILE_TOWER_RED:
@@ -406,36 +413,40 @@ static inline void sim_craft_bake_tile(SimCraftAtlas *atlas, SimCraftTileId tile
                 h = 0.50f - 0.35f * joint + 0.18f * n_hi + 0.10f * n_lo;
                 break;
             }
-            case SIM_TILE_ASPHALT: {
-                float stripe = (fabsf(u - 0.5f) < 0.03f && fmodf(v * 4.0f, 1.0f) < 0.55f) ? 1.0f : 0.0f;
-                float base = 0.18f + 0.06f * n_hi + 0.04f * n_lo;
-                cr = sim_lerpf(base, 0.85f, stripe);
-                cg = sim_lerpf(base * 1.02f, 0.85f, stripe);
-                cb = sim_lerpf(base * 1.05f, 0.84f, stripe);
-                rough = 0.92f;
+            case SIM_TILE_CHUTE_WHT:
+            case SIM_TILE_CHUTE_ORG: {
+                bool is_org = (tile == SIM_TILE_CHUTE_ORG);
+                float gx = fabsf(fmodf(u * 48.0f, 1.0f) - 0.5f);
+                float gy = fabsf(fmodf(v * 48.0f, 1.0f) - 0.5f);
+                float rip_grid = (gx > 0.42f || gy > 0.42f) ? 1.0f : 0.0f;
+                float weave = sinf(u * 192.0f * (float)(2.0 * SIM_PI)) * sinf(v * 192.0f * (float)(2.0 * SIM_PI));
+                float gore_tape = (u < 0.045f || u > 0.955f || fabsf(fmodf(v * 5.0f, 1.0f) - 0.5f) > 0.47f) ? 1.0f : 0.0f;
+                float fold_var = 0.92f + 0.10f * n_lo + 0.04f * n_hi;
+                if (is_org) { cr = 0.90f * fold_var; cg = 0.31f * fold_var; cb = 0.10f * fold_var; }
+                else        { cr = 0.90f * fold_var; cg = 0.91f * fold_var; cb = 0.92f * fold_var; }
+                if (gore_tape > 0.5f) { cr *= 0.82f; cg *= 0.82f; cb *= 0.84f; }
+                ao = (1.0f - 0.16f * gore_tape) * (0.94f + 0.06f * rip_grid);
+                rough = 0.78f + 0.08f * rip_grid + 0.06f * n_hi;
                 metal = 0.00f;
-                h = 0.50f + 0.22f * n_hi;
+                h = 0.50f + 0.10f * rip_grid + 0.04f * weave + 0.14f * gore_tape + 0.06f * n_lo;
                 break;
             }
-            case SIM_TILE_GRASS: {
-                /* Even organic meadow grain (macro color variation applied in world space to prevent tiling grid) */
-                float tuft = 0.5f + 0.30f * n_lo + 0.42f * n_hi;
-                cr = 0.155f + 0.055f * tuft;
-                cg = 0.285f + 0.085f * tuft;
-                cb = 0.105f + 0.032f * tuft;
-                rough = 0.90f + 0.05f * n_hi;
-                metal = 0.0f;
-                h = 0.50f + 0.14f * n_lo + 0.20f * n_hi;
-                break;
-            }
-            case SIM_TILE_SAND: {
-                float rip = sinf((u * 14.0f + n_lo * 0.8f) * (float)(2.0 * SIM_PI));
-                cr = 0.68f + 0.06f * rip + 0.04f * n_hi;
-                cg = 0.60f + 0.05f * rip + 0.04f * n_hi;
-                cb = 0.42f + 0.04f * rip + 0.03f * n_hi;
-                rough = 0.86f;
-                metal = 0.0f;
-                h = 0.50f + 0.18f * rip + 0.12f * n_hi;
+            case SIM_TILE_GOLD_MLI: {
+                float c1 = fabsf(sim_fbm2p(u, v, 10, 3, seed) - 0.5f) * 2.0f;
+                float c2 = fabsf(sim_fbm2p(u + 0.37f, v + 0.19f, 22, 3, seed + 53U) - 0.5f) * 2.0f;
+                float c3 = fabsf(sim_fbm2p(u + 0.11f, v + 0.61f, 44, 2, seed + 131U) - 0.5f) * 2.0f;
+                float crinkle = 1.0f - (0.48f * c1 + 0.34f * c2 + 0.18f * c3);
+                float tape = (fabsf(fmodf(u * 4.0f, 1.0f) - 0.5f) > 0.482f ||
+                              fabsf(fmodf(v * 4.0f, 1.0f) - 0.5f) > 0.482f) ? 1.0f : 0.0f;
+                float foil_tint = 0.84f + 0.24f * crinkle;
+                cr = sim_clampf(0.95f * foil_tint, 0.0f, 1.0f);
+                cg = sim_clampf(0.68f * foil_tint, 0.0f, 1.0f);
+                cb = sim_clampf(0.16f * foil_tint, 0.0f, 1.0f);
+                if (tape > 0.5f) { cr *= 0.72f; cg *= 0.58f; cb *= 0.32f; }
+                ao = 0.68f + 0.32f * crinkle;
+                rough = 0.20f + 0.24f * (1.0f - crinkle) + 0.20f * tape;
+                metal = 0.95f - 0.25f * tape;
+                h = 0.18f + 0.72f * crinkle - 0.12f * tape;
                 break;
             }
             case SIM_TILE_SOLAR_CELL: {
@@ -1095,7 +1106,7 @@ static inline void sim_craft_add_engine_plumbing(SimCraftMesh *m, float cx, floa
         for (int c = 0; c < 2; ++c) {
             float sgn = (c == 0) ? 1.0f : -1.0f;
             sim_craft_add_sphere(m, cx + sgn * c_rad * 0.56f, y_top - cr * 0.42f, cz - c_rad * 0.70f,
-                                 cr, 6, 10, SIM_TILE_ORANGE);
+                                 cr, 6, 10, SIM_TILE_GOLD_MLI);
         }
         sim_craft_add_box(m, cx, y_top - cr * 0.55f, cz + c_rad * 0.68f, cr * 1.4f, cr * 0.9f, cr * 0.8f, SIM_TILE_STEEL);
     }
@@ -1514,7 +1525,7 @@ static inline void sim_craft_add_parachute_canopy_ex(SimCraftMesh *m,
                 } else if (ry == rings) {
                     gore_tile = SIM_TILE_STEEL;
                 } else {
-                    gore_tile = (((ix / 2U) & 1U) == 0U) ? SIM_TILE_BOOSTER : SIM_TILE_TOWER_WHT;
+                    gore_tile = (((ix / 2U) & 1U) == 0U) ? SIM_TILE_CHUTE_ORG : SIM_TILE_CHUTE_WHT;
                 }
                 float tu, tv;
                 sim_craft_tile_uv(gore_tile, 0.14f + 0.72f * fmodf(ul * 16.0f, 1.0f), 0.12f + 0.76f * vt, &tu, &tv);
@@ -2595,8 +2606,8 @@ static inline void sim_craft_add_rover_mesh(SimCraftMesh *m, const SimVessel *v)
         sim_craft_add_box(m, 0.0f, 0.58f,  1.38f, 1.16f, 0.07f, 0.08f, SIM_TILE_STEEL);
         sim_craft_add_box(m, 0.0f, 0.58f, -1.28f, 1.18f, 0.07f, 0.08f, SIM_TILE_STEEL);
 
-        sim_craft_add_box(m,  0.26f, 0.78f, 1.02f, 0.44f, 0.36f, 0.52f, SIM_TILE_ORANGE);
-        sim_craft_add_box(m, -0.26f, 0.78f, 1.02f, 0.44f, 0.36f, 0.52f, SIM_TILE_ORANGE);
+        sim_craft_add_box(m,  0.26f, 0.78f, 1.02f, 0.44f, 0.36f, 0.52f, SIM_TILE_GOLD_MLI);
+        sim_craft_add_box(m, -0.26f, 0.78f, 1.02f, 0.44f, 0.36f, 0.52f, SIM_TILE_GOLD_MLI);
         sim_craft_add_box(m,  0.00f, 0.97f, 1.02f, 0.94f, 0.04f, 0.48f, SIM_TILE_STEEL);
 
         for (int s = -1; s <= 1; s += 2) {
@@ -2613,7 +2624,7 @@ static inline void sim_craft_add_rover_mesh(SimCraftMesh *m, const SimVessel *v)
             sim_craft_add_box(m, sx, 0.84f,  0.18f, 0.30f, 0.16f, 0.36f, SIM_TILE_HULL_WHITE);
             sim_craft_add_box(m, sx, 0.72f,  0.44f, 0.28f, 0.24f, 0.18f, SIM_TILE_STEEL);
             sim_craft_add_sphere(m, sx, 1.44f, -0.04f, 0.165f, 8, 12, SIM_TILE_HULL_WHITE);
-            sim_craft_add_sphere(m, sx, 1.44f,  0.045f, 0.125f, 6, 10, SIM_TILE_ORANGE);
+            sim_craft_add_sphere(m, sx, 1.44f,  0.045f, 0.125f, 6, 10, SIM_TILE_GOLD_MLI);
             if (s > 0) {
                 sim_craft_add_box(m, sx, 1.59f, -0.04f, 0.06f, 0.04f, 0.22f, SIM_TILE_TOWER_RED);
             }
@@ -2629,7 +2640,7 @@ static inline void sim_craft_add_rover_mesh(SimCraftMesh *m, const SimVessel *v)
         Vec3f hg0 = { -0.46f, 0.96f, 1.10f };
         Vec3f hg1 = { -0.50f, 1.88f, 1.12f };
         sim_craft_add_strut(m, hg0, hg1, 0.032f, 6, SIM_TILE_STEEL);
-        sim_craft_add_frustum(m, hg1.x, hg1.y - 0.06f, hg1.z, 0.10f, 0.54f, 0.22f, 16, SIM_TILE_ORANGE, false, false);
+        sim_craft_add_frustum(m, hg1.x, hg1.y - 0.06f, hg1.z, 0.10f, 0.54f, 0.22f, 16, SIM_TILE_GOLD_MLI, false, false);
         sim_craft_add_frustum(m, hg1.x, hg1.y + 0.04f, hg1.z, 0.04f, 0.025f, 0.32f, 8, SIM_TILE_STEEL, true, true);
         for (int rb = 0; rb < 8; ++rb) {
             double ra = 2.0 * SIM_PI * (double)rb / 8.0;
@@ -2835,7 +2846,7 @@ static inline void sim_craft_add_station_mesh(SimCraftMesh *m, const SimVessel *
 
     if (v->station_variant == 1U) {
         /* ==================== LUNAR GATEWAY (DEEP-SPACE LUNAR STATION) ==================== */
-        sim_craft_add_frustum(m, 0.0f, 0.0f, 0.0f, 1.55f, 1.68f, 4.4f, 24, SIM_TILE_ORANGE, true, true);
+        sim_craft_add_frustum(m, 0.0f, 0.0f, 0.0f, 1.55f, 1.68f, 4.4f, 24, SIM_TILE_GOLD_MLI, true, true);
         sim_craft_add_frustum(m, 0.0f, 0.0f, 0.0f, 1.62f, 1.62f, 0.25f, 24, SIM_TILE_STEEL, true, true);
         for (int ie = 0; ie < 4; ++ie) {
             double ea = 0.25 * SIM_PI + 0.5 * SIM_PI * (double)ie;
@@ -3195,7 +3206,7 @@ static inline bool sim_craft_build_vessel_mesh_sys(const SimVessel *v,
             } else if (p->type == SIM_PART_TANK) {
                 if (v->preset_idx == 12 && p->stage_idx == 0) {
                     /* Apollo LM "Eagle/Falcon": Octagonal Gold Kapton MLI Foil Descent Stage + Porch & Ladder! */
-                    sim_craft_add_frustum(out, cx, y0, cz, p->radius_m, p->top_radius_m, p->height_m, 8, SIM_TILE_ORANGE, true, true);
+                    sim_craft_add_frustum(out, cx, y0, cz, p->radius_m, p->top_radius_m, p->height_m, 8, SIM_TILE_GOLD_MLI, true, true);
                     for (int k = 0; k < 4; ++k) {
                         double a = 0.25 * SIM_PI + 0.5 * SIM_PI * (double)k;
                         float ca = (float)cos(a), sa = (float)sin(a);
@@ -3658,12 +3669,24 @@ static inline bool sim_craft_build_vessel_mesh_sys(const SimVessel *v,
 
 /* Collects exact 3D nozzle exit coordinates & radii for EVERY individual engine bell on a part,
  * matching sim_craft_build_vessel_mesh_tvc 1:1 so fire exits EVERY nozzle with ZERO gap! */
+/* Propellant exhaust spectral classes for Waterfall-style volumetric plumes:
+ * 0=RP-1/LOX, 1=Methalox CH4/LOX (Starship Raptor), 2=Hydrolox LH2/LOX, 3=SRB, 4=Xenon Ion, 5=NERVA Nuclear */
 typedef struct {
-    float x, y, z;
-    float r_bell;
-    bool  is_srb;
-    bool  gimbal;
+    float   x, y, z;
+    float   r_bell;
+    bool    is_srb;
+    bool    gimbal;
+    uint8_t fuel_type;
 } SimNozzlePlumePoint;
+
+static inline uint8_t sim_craft_classify_fuel(const SimVessel *v, const SimPartSpec *p, bool is_srb) {
+    if (is_srb) return 3U;
+    if (p->isp_vac_s >= 1500.0) return 4U; /* Hall / Dawn Xenon Ion */
+    if (p->isp_vac_s >= 700.0)  return 5U; /* NERVA / DRACO Nuclear Thermal */
+    if (v && v->preset_idx == 9) return 1U; /* SpaceX Starship Raptor Methalox */
+    if (p->isp_vac_s >= 395.0 || (v && v->preset_idx == 1 && p->stage_idx >= 1)) return 2U; /* Hydrolox J-2 / RL10 */
+    return 0U; /* RP-1 / LOX (F-1, Merlin, RD-107/108) */
+}
 
 static inline int sim_craft_collect_part_nozzles(const SimVessel *v,
                                                  const SimPartSpec *p,
@@ -3690,12 +3713,12 @@ static inline int sim_craft_collect_part_nozzles(const SimVessel *v,
                     double ea = 0.25 * SIM_PI + 0.5 * SIM_PI * (double)e;
                     out[cnt++] = (SimNozzlePlumePoint){
                         cx + rr * (float)cos(ea), y0 - 0.95f + rb * 0.28f, cz + rr * (float)sin(ea),
-                        rb * 1.04f, false, false
+                        rb * 1.04f, false, false, 0U
                     };
                 }
             } else {
                 float rb = p->radius_m * 0.72f;
-                out[cnt++] = (SimNozzlePlumePoint){ cx, y0 - 1.25f + rb * 0.26f, cz, rb * 1.04f, true, true };
+                out[cnt++] = (SimNozzlePlumePoint){ cx, y0 - 1.25f + rb * 0.26f, cz, rb * 1.04f, true, true, 0U };
             }
             continue;
         }
@@ -3707,14 +3730,14 @@ static inline int sim_craft_collect_part_nozzles(const SimVessel *v,
                 double ea = 2.0 * SIM_PI * (double)e / 3.0;
                 out[cnt++] = (SimNozzlePlumePoint){
                     cx + r_bulk * 0.24f * (float)cos(ea), y0 + rb * 0.28f, cz + r_bulk * 0.24f * (float)sin(ea),
-                    rb * 1.04f, false, true
+                    rb * 1.04f, false, true, 0U
                 };
             }
             for (int e = 0; e < 10 && cnt < max_out; ++e) {
                 double ea = 2.0 * SIM_PI * (double)e / 10.0;
                 out[cnt++] = (SimNozzlePlumePoint){
                     cx + r_bulk * 0.72f * (float)cos(ea), y0 + rb * 0.28f, cz + r_bulk * 0.72f * (float)sin(ea),
-                    rb * 1.00f, false, true
+                    rb * 1.00f, false, true, 0U
                 };
             }
         } else if (v->preset_idx == 9 && p->stage_idx == 1) {
@@ -3726,11 +3749,11 @@ static inline int sim_craft_collect_part_nozzles(const SimVessel *v,
                 double ev = ea + SIM_PI / 3.0;
                 out[cnt++] = (SimNozzlePlumePoint){
                     cx + r_bulk * 0.22f * (float)cos(ea), y0 + 0.35f + r_sl * 0.26f, cz + r_bulk * 0.22f * (float)sin(ea),
-                    r_sl * 1.04f, false, true
+                    r_sl * 1.04f, false, true, 0U
                 };
                 out[cnt++] = (SimNozzlePlumePoint){
                     cx + r_bulk * 0.58f * (float)cos(ev), y0 + r_vac * 0.26f, cz + r_bulk * 0.58f * (float)sin(ev),
-                    r_vac * 1.04f, false, false
+                    r_vac * 1.04f, false, false, 0U
                 };
             }
         } else if (v->preset_idx == 10 && (p->stage_idx == 1 || p->stage_idx == 2)) {
@@ -3741,32 +3764,32 @@ static inline int sim_craft_collect_part_nozzles(const SimVessel *v,
                 double ea = 0.25 * SIM_PI + 0.5 * SIM_PI * (double)e;
                 out[cnt++] = (SimNozzlePlumePoint){
                     cx + rr * (float)cos(ea), y0 + rb * 0.28f, cz + rr * (float)sin(ea),
-                    rb * 1.04f, false, false
+                    rb * 1.04f, false, false, 0U
                 };
             }
         } else if (p->stage_idx == 0 && p->thrust_vac_n > 6.5e6 && r_bulk >= 1.65f &&
                    v->preset_idx != 1 && v->preset_idx != 3 && p->isp_vac_s < 700.0) {
             /* Falcon-9 / Octa-9: 1 center + 8 outer = 9 individual Merlin plumes */
             float rb = r_bulk * 0.245f;
-            out[cnt++] = (SimNozzlePlumePoint){ cx, y0 + rb * 0.28f, cz, rb * 1.04f, false, true };
+            out[cnt++] = (SimNozzlePlumePoint){ cx, y0 + rb * 0.28f, cz, rb * 1.04f, false, true, 0U };
             float rr = r_bulk * 0.62f;
             for (int e = 0; e < 8 && cnt < max_out; ++e) {
                 double ea = 2.0 * SIM_PI * (double)e / 8.0;
                 out[cnt++] = (SimNozzlePlumePoint){
                     cx + rr * (float)cos(ea), y0 + rb * 0.28f, cz + rr * (float)sin(ea),
-                    rb * 1.02f, false, true
+                    rb * 1.02f, false, true, 0U
                 };
             }
         } else if (p->stage_idx <= 1 && v->preset_idx == 1) {
             /* Saturn V (Lunar-V): 1 center + 4 outer = 5 individual F-1 / J-2 plumes */
             float rb = r_bulk * 0.295f;
-            out[cnt++] = (SimNozzlePlumePoint){ cx, y0 + rb * 0.28f, cz, rb * 1.04f, false, false };
+            out[cnt++] = (SimNozzlePlumePoint){ cx, y0 + rb * 0.28f, cz, rb * 1.04f, false, false, 0U };
             float rr = r_bulk * 0.68f;
             for (int e = 0; e < 4 && cnt < max_out; ++e) {
                 double ea = 0.25 * SIM_PI + 0.5 * SIM_PI * (double)e;
                 out[cnt++] = (SimNozzlePlumePoint){
                     cx + rr * (float)cos(ea), y0 + rb * 0.28f, cz + rr * (float)sin(ea),
-                    rb * 1.04f, false, true
+                    rb * 1.04f, false, true, 0U
                 };
             }
         } else if (p->stage_idx == 0 && v->preset_idx == 2) {
@@ -3777,14 +3800,17 @@ static inline int sim_craft_collect_part_nozzles(const SimVessel *v,
                 double ea = 2.0 * SIM_PI * (double)e / 3.0;
                 out[cnt++] = (SimNozzlePlumePoint){
                     cx + rr * (float)cos(ea), y0 + rb * 0.28f, cz + rr * (float)sin(ea),
-                    rb * 1.04f, false, true
+                    rb * 1.04f, false, true, 0U
                 };
             }
         } else {
             /* Single core / vacuum / nuclear / ion nozzle */
             float rb = fmaxf(p->radius_m * 0.85f, 0.22f);
-            out[cnt++] = (SimNozzlePlumePoint){ cx, y0 + rb * 0.26f, cz, rb * 1.02f, false, true };
+            out[cnt++] = (SimNozzlePlumePoint){ cx, y0 + rb * 0.26f, cz, rb * 1.02f, false, true, 0U };
         }
+    }
+    for (int k = 0; k < cnt; ++k) {
+        out[k].fuel_type = sim_craft_classify_fuel(v, p, out[k].is_srb);
     }
     return cnt;
 }
